@@ -18,7 +18,6 @@ describe('settings changed since they were read', () => {
   it.each([
     ['the order of return origins', { checkoutReturnOrigins: ['https://a.example.test', 'https://b.example.test'] }, { checkoutReturnOrigins: ['https://b.example.test', 'https://a.example.test'] }],
     ['the spelling of a return origin', { checkoutReturnOrigins: [' https://A.Example.Test:443/ '] }, { checkoutReturnOrigins: ['https://a.example.test'] }],
-    ['the order of delivery options', { shippingRates: [courier, locker] }, { shippingRates: [locker, courier] }],
     ['the order inside a delivery option', { shippingRates: [courier] }, { shippingRates: [{ ...courier, shipsTo: ['DE', 'PL'], unlockedByCouponIds: ['coupon-2', 'coupon-1'] }] }],
     ['spaces around a delivery label', { shippingRates: [{ ...locker, label: ' Parcel locker ' }] }, { shippingRates: [locker] }],
     ['the order of appearance fields', { checkoutAppearance: { displayName: 'Studio', buttonColor: '#123456' } }, { checkoutAppearance: { buttonColor: '#123456', displayName: 'Studio' } }],
@@ -35,10 +34,26 @@ describe('settings changed since they were read', () => {
     ['shippingRates', { shippingRates: [locker] }, { shippingRates: [{ ...locker, amountCents: 1599 }] }],
     ['shippingRates', { shippingRates: [courier] }, { shippingRates: [{ ...courier, unlockedByCouponIds: ['coupon-1'] }] }],
     ['shippingRates', { shippingRates: [locker] }, { shippingRates: [locker, courier] }],
+    ['shippingRates', { shippingRates: [courier, locker] }, { shippingRates: [locker, courier] }],
+    ['shippingRates', { shippingRates: [locker] }, { shippingRates: [{ ...locker, id: 'locker-2' }] }],
+    ['shippingRates', { shippingRates: [courier] }, { shippingRates: [{ ...courier, shipsTo: ['PL', 'CZ'] }] }],
+    ['shippingRates', { shippingRates: [courier] }, { shippingRates: [{ ...courier, shipsTo: 'all' }] }],
     ['checkoutAppearance', { checkoutAppearance: {} }, { checkoutAppearance: { displayName: 'Studio' } }],
     ['checkoutAppearance', { checkoutAppearance: { logoUrl: 'https://cdn.example.test/a.png' } }, { checkoutAppearance: { iconUrl: 'https://cdn.example.test/a.png' } }],
   ])('names a changed %s', (field, startedFrom, current) => {
     expect(changedFields(startedFrom, current)).toEqual([field]);
+  });
+
+  it('normalizes the stored value before the comparison', () => {
+    const storedEarlier = { checkoutReturnOrigins: ['https://A.Example.Test:443/'], shippingRates: [{ ...locker, label: ' Parcel locker ', active: true }] };
+    const startedFrom = settingsStartedFromSchema.parse({ checkoutReturnOrigins: ['https://a.example.test'], shippingRates: [locker] });
+    expect(settingsChangedSince(startedFrom, storedEarlier)).toEqual([]);
+  });
+
+  it('leaves the lists of the caller in their order', () => {
+    const { shippingRates } = settingsStartedFromSchema.parse({ shippingRates: [courier] });
+    expect(settingsChangedSince({ shippingRates }, { shippingRates })).toEqual([]);
+    expect(shippingRates).toMatchObject([{ shipsTo: ['PL', 'DE'], unlockedByCouponIds: ['coupon-1', 'coupon-2'] }]);
   });
 
   it('compares only the fields that were named', () => {

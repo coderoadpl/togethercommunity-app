@@ -163,6 +163,7 @@ export const TENANT_SCOPE_EXCEPTIONS: Readonly<Record<string, string>> = {
 
 export const NON_DATA_PORTS: Readonly<Record<string, string>> = {
   AuthenticationMethodsProps: 'UI component callbacks with no persistence access.',
+  WholeValueDraftOptions: 'Settings panel comparison callbacks with no persistence access.',
   InlineConfirmLock: 'Checkout page confirmation lock shared by UI components, with no persistence access.',
   ApiClientOptions: 'HTTP client callback configuration with no persistence access.',
   ShopManagementClientOptions: 'Shop management HTTP client configuration with no persistence access.',

@@ -244,6 +244,64 @@ describe('updateTenantSettings', () => {
     expect(service).not.toHaveBeenCalled();
   });
 
+  describe('with a starting point', () => {
+    const read = { ...settings, shippingRates: [inpost] };
+    const newer = { ...settings, shippingRates: [{ ...inpost, amountCents: 1500 }] };
+    const edited = { shippingRates: [inpost, { ...broker, unlockedByCouponIds: [unlockingCoupon.id] }] };
+    const conflict = { ok: false, error: { code: 'conflict', message: 'Settings changed since they were read: shippingRates' } };
+    const countingDeps = (tenants: TenantSettingsDeps['tenants']) => {
+      const service = vi.fn(async () => err(carrierUnavailable));
+      const findById = vi.fn(async () => unlockingCoupon);
+      const findSettings = vi.fn(tenants.findSettings);
+      return {
+        service, findById, findSettings,
+        deps: { ...deps, tenants: { ...tenants, findSettings }, coupons: { findById }, furgonetkaCheckout: { service } },
+      };
+    };
+
+    it('refuses an outdated copy before it reads a coupon or asks the carrier directory', async () => {
+      const outdated = countingDeps(tenantsReading(newer));
+      expect(await updateTenantSettings(adminCtx, { ...edited, startedFrom: { shippingRates: read.shippingRates } }, outdated.deps)).toMatchObject(conflict);
+      expect(outdated.service).not.toHaveBeenCalled();
+      expect(outdated.findById).not.toHaveBeenCalled();
+    });
+
+    it('answers a conflict instead of a coupon refusal for an outdated copy', async () => {
+      const outdated = countingDeps(tenantsReading(newer));
+      expect(await updateTenantSettings(adminCtx, { ...edited, startedFrom: { shippingRates: read.shippingRates } }, {
+        ...outdated.deps, coupons: { findById: async () => null },
+      })).toMatchObject(conflict);
+    });
+
+    it('checks coupons and the carrier directory for a current copy', async () => {
+      const current = countingDeps(tenantsReading(read));
+      expect(await updateTenantSettings(adminCtx, { ...edited, startedFrom: { shippingRates: read.shippingRates } }, current.deps)).toEqual(err(carrierUnavailable));
+      expect(current.findById).toHaveBeenCalledOnce();
+      expect(current.service).toHaveBeenCalledOnce();
+    });
+
+    it('still refuses under the lock when another session saves after the first comparison', async () => {
+      const overtaken = countingDeps({ ...tenantsReading(read), changeSettings: inMemoryChangeSettings(() => newer) });
+      expect(await updateTenantSettings(adminCtx, {
+        shippingRates: [{ ...inpost, label: 'Renamed' }], startedFrom: { shippingRates: read.shippingRates },
+      }, overtaken.deps)).toMatchObject(conflict);
+      expect(overtaken.findSettings).toHaveBeenCalledOnce();
+    });
+
+    it('reads nothing before the write for a request without a starting point', async () => {
+      const plain = countingDeps(tenantsReading(newer));
+      expect(await updateTenantSettings(adminCtx, { shippingRates: read.shippingRates }, plain.deps)).toMatchObject({ ok: true });
+      expect(plain.findSettings).not.toHaveBeenCalled();
+    });
+
+    it('checks the permission before the comparison', async () => {
+      const refused = countingDeps(tenantsReading(newer));
+      expect(await updateTenantSettings({ identity: identity(null) }, { ...edited, startedFrom: { shippingRates: read.shippingRates } }, refused.deps))
+        .toMatchObject({ ok: false, error: { code: 'forbidden' } });
+      expect(refused.findSettings).not.toHaveBeenCalled();
+    });
+  });
+
   it('stores, preserves and clears the optional light accent', async () => {
     const saved = await updateTenantSettings(adminCtx, { accentLight: '#786000' }, deps);
     expect(saved).toMatchObject({ ok: true, value: { accentLight: '#786000', accentColor: null } });

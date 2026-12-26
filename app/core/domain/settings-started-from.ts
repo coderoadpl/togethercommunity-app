@@ -16,19 +16,21 @@ type ComparableSettings = z.output<typeof comparableSettingsSchema>;
 
 type Stored<Value> = Value | null | undefined;
 
+const sorted = (values: readonly string[]): string[] => [...values].sort();
+
 const sameWhenOrdered = (left: readonly string[], right: readonly string[]): boolean =>
-  JSON.stringify([...left].sort()) === JSON.stringify([...right].sort());
+  JSON.stringify(sorted(left)) === JSON.stringify(sorted(right));
 
 export const sameCheckoutReturnOrigins = (left: Stored<readonly string[]>, right: Stored<readonly string[]>): boolean =>
   sameWhenOrdered(left ?? [], right ?? []);
 
 const comparableRate = (rate: StoredShippingRate): string => {
   const { unlockedByCouponIds, shipsTo, ...terms } = shippingRateTermsFrom(rate);
-  return JSON.stringify([rate.id, terms, unlockedByCouponIds?.sort(), Array.isArray(shipsTo) ? shipsTo.sort() : shipsTo]);
+  return JSON.stringify([rate.id, terms, unlockedByCouponIds && sorted(unlockedByCouponIds), Array.isArray(shipsTo) ? sorted(shipsTo) : shipsTo]);
 };
 
 export const sameShippingRates = (left: Stored<readonly StoredShippingRate[]>, right: Stored<readonly StoredShippingRate[]>): boolean =>
-  sameWhenOrdered((left ?? []).map(comparableRate), (right ?? []).map(comparableRate));
+  JSON.stringify((left ?? []).map(comparableRate)) === JSON.stringify((right ?? []).map(comparableRate));
 
 const chosenAppearance = (appearance: Stored<CheckoutAppearance>): string[] =>
   Object.entries(appearance ?? {}).filter(([, value]) => value).map((field) => JSON.stringify(field));

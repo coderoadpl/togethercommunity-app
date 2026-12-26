@@ -1781,7 +1781,7 @@ describe('settings replaced as a whole from an outdated copy', () => {
 
     it('refuses the second of two overlapping sessions that started from the same copy', async () => {
       const { second, results } = await interleave(
-        (repository) => save({ ...newer, startedFrom: read }, repository),
+        (repository) => save({ ...newer, startedFrom: read }, { ...repository, findSettings: createTenantRepository(database.db).findSettings }),
         (repository) => save({ ...edited, startedFrom: read }, repository),
       );
 
@@ -1797,14 +1797,27 @@ describe('settings replaced as a whole from an outdated copy', () => {
     });
   });
 
-  it('accepts a copy that differs from the stored lists only in order', async () => {
-    expect(await save({ checkoutReturnOrigins: ['https://a.example.test', 'https://b.example.test'], shippingRates: [locker, courier] })).toMatchObject({ ok: true });
+  it('accepts a copy that differs from the stored lists only where the order does not count', async () => {
+    const abroad = { ...courier, shipsTo: ['PL', 'DE'] } satisfies NonNullable<WholeSettings['shippingRates']>[number];
+    expect(await save({ checkoutReturnOrigins: ['https://a.example.test', 'https://b.example.test'], shippingRates: [locker, abroad] })).toMatchObject({ ok: true });
 
     expect(await save({
       checkoutReturnOrigins: ['https://a.example.test'],
-      startedFrom: { checkoutReturnOrigins: ['https://B.example.test/', 'https://a.example.test'], shippingRates: [courier, locker] },
+      startedFrom: { checkoutReturnOrigins: ['https://B.example.test/', 'https://a.example.test'], shippingRates: [locker, { ...abroad, shipsTo: ['DE', 'PL'] }] },
     })).toMatchObject({ ok: true });
-    expect(await storedSettings()).toMatchObject({ checkoutReturnOrigins: ['https://a.example.test'], shippingRates: [locker, courier] });
+    expect(await storedSettings()).toMatchObject({ checkoutReturnOrigins: ['https://a.example.test'], shippingRates: [locker, abroad] });
+  });
+
+  it('keeps the order of delivery options and refuses a copy from before a reorder', async () => {
+    expect(await save({ shippingRates: [locker, courier] })).toMatchObject({ ok: true });
+    expect((await storedSettings()).shippingRates?.map((rate) => rate.id)).toEqual(['locker', 'courier']);
+
+    expect(await save({ shippingRates: [courier, locker], startedFrom: { shippingRates: [locker, courier] } })).toMatchObject({ ok: true });
+    expect((await storedSettings()).shippingRates?.map((rate) => rate.id)).toEqual(['courier', 'locker']);
+
+    expect(await save({ shippingRates: [{ ...locker, amountCents: 1799 }, courier], startedFrom: { shippingRates: [locker, courier] } }))
+      .toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect((await storedSettings()).shippingRates?.map((rate) => rate.id)).toEqual(['courier', 'locker']);
   });
 
   it('refuses a starting point sent with a shop management key', async () => {

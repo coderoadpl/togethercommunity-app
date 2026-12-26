@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import {
   Alert,
   Autocomplete,
@@ -18,7 +17,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import type { FurgonetkaService } from '#core/domain/furgonetka.js';
 import { furgonetkaPointTypeSchema, priceMajorSchema, sameShippingRates, SHIPPING_RATES_MAX, SHIPPING_EU_COUNTRIES, SUPPORTED_SHIPPING_COUNTRIES, shippingCarrierSchema, shippingRatesSchema, type StoredShippingRate } from '#core/domain/index.js';
@@ -26,8 +25,11 @@ import { furgonetkaPointTypeSchema, priceMajorSchema, sameShippingRates, SHIPPIN
 import { actions } from '../../../api.js';
 import { ResponsiveTable, SectionCard, StatusView } from '../../../components/layout/index.js';
 import { useToastOutcome } from '../../../components/ui/Toast.js';
-import { errorCodeOf, localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
+import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { StoredValueChangedNotice } from './StoredValueChangedNotice.js';
+import { sameTrimmedText } from './use-setting-draft.js';
+import { useWholeValueDraft } from './use-whole-value-draft.js';
+import { useWholeValueSave } from './use-whole-value-save.js';
 
 type RateDraft = {
   id: string;
@@ -44,8 +46,6 @@ type RateDraft = {
   unlockedByCouponIds: string[];
   shipsTo?: StoredShippingRate['shipsTo'];
 };
-
-type RatesDraft = { rates: RateDraft[]; baseline: StoredShippingRate[] };
 
 const toDraft = (rate: StoredShippingRate): RateDraft => ({
   id: rate.id,
@@ -95,11 +95,7 @@ const ratesMatch = (entered: RateDraft[], rates: StoredShippingRate[]): boolean 
   return parsed.success && sameShippingRates(parsed.data, rates);
 };
 
-const draftAgainstStored = (draft: RatesDraft | null, stored: StoredShippingRate[]): RatesDraft | null => {
-  if (draft === null) return null;
-  if (ratesMatch(draft.rates, stored)) return ratesMatch(draft.rates, draft.baseline) ? draft : { ...draft, baseline: stored };
-  return ratesMatch(draft.rates, draft.baseline) ? null : draft;
-};
+const toDrafts = (rates: StoredShippingRate[]): RateDraft[] => rates.map(toDraft);
 
 const supportedCountry = (country: string): country is typeof SUPPORTED_SHIPPING_COUNTRIES[number] => SUPPORTED_SHIPPING_COUNTRIES.some((supported) => supported === country);
 
@@ -180,49 +176,33 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
-  const [previousRatesDraft, setRatesDraft] = useState<RatesDraft | null>(null);
-  const [tokenDraft, setTokenDraft] = useState<string | null>(null);
-  const [storedRequested, setStoredRequested] = useState(false);
-  const [invalid, setInvalid] = useState(false);
-  const storedRates = settings.data?.settings.shippingRates ?? [];
-  const ratesDraft = draftAgainstStored(previousRatesDraft, storedRates);
-  if (ratesDraft !== previousRatesDraft) setRatesDraft(ratesDraft);
-  const changedElsewhere = ratesDraft !== null && !sameShippingRates(ratesDraft.baseline, storedRates);
-  const showingStored = changedElsewhere && storedRequested;
-  const savedToken = settings.data?.settings.inpostGeowidgetToken ?? '';
-  const value = {
-    rates: ratesDraft === null || showingStored ? storedRates.map(toDraft) : ratesDraft.rates,
-    token: tokenDraft ?? savedToken,
-  };
-  const coupons = useQuery({ ...actions.couponOptions, enabled: value.rates.length > 0 });
-  const setRates = (rates: RateDraft[]) => {
-    setInvalid(false);
-    setRatesDraft({ rates, baseline: ratesDraft === null ? storedRates : ratesDraft.baseline });
-  };
-  const settleRates = (next: RatesDraft | null) => {
-    setRatesDraft(next);
-    setStoredRequested(false);
-    setInvalid(false);
-  };
-  const update = useMutation({
-    ...actions.updateTenantSettings,
-    onSuccess: async () => {
-      await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
-      await queryClient.invalidateQueries(actions.publicPaymentConfig);
-      setRatesDraft(null);
-      setTokenDraft(null);
-    },
-    onError: async (error) => {
-      if (errorCodeOf(error) === 'conflict') await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
-    },
+  const rates = useWholeValueDraft({
+    stored: settings.data?.settings.shippingRates ?? [],
+    toEntered: toDrafts,
+    matches: ratesMatch,
+    sameStored: sameShippingRates,
   });
-  const unavailable = !settings.isSuccess || update.isPending;
+  const token = useWholeValueDraft({
+    stored: settings.data?.settings.inpostGeowidgetToken ?? '',
+    toEntered: (stored: string) => stored,
+    matches: sameTrimmedText,
+    sameStored: sameTrimmedText,
+  });
+  const coupons = useQuery({ ...actions.couponOptions, enabled: rates.shown.length > 0 });
+  const save = useWholeValueSave({
+    editOpen: rates.edit !== null || token.edit !== null,
+    clearSubmitted: () => {
+      rates.clearSubmitted();
+      token.clearSubmitted();
+    },
+    onStored: () => queryClient.invalidateQueries(actions.publicPaymentConfig),
+  });
+  const unavailable = !settings.isSuccess || save.saving;
   const disabled = !canEdit || unavailable;
-  const ratesDisabled = disabled || showingStored;
-  useToastOutcome(update.isSuccess, t.common.saved, update.error === null ? null
-    : errorCodeOf(update.error) === 'conflict' ? t.common.changedElsewhere.refused : localizePanelError(update.error, t));
+  const ratesDisabled = disabled || rates.showingStored;
+  useToastOutcome(save.saved, t.common.saved, save.error === null ? null : localizePanelError(save.error, t));
   const setRate = (index: number, patch: Partial<RateDraft>) => {
-    setRates(value.rates.map((rate, position) => position === index ? { ...rate, ...patch,
+    rates.enter(rates.shown.map((rate, position) => position === index ? { ...rate, ...patch,
       ...(patch.carrier !== undefined || patch.pickupPoint !== undefined ? { shipsTo: undefined } : {}),
     } : rate));
   };
@@ -232,25 +212,25 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       title={t.shipping.settingsHeading}
       description={t.shipping.settingsIntro}
       data-testid="shipping-settings"
-      actions={canEdit ? <Button type="submit" variant="contained" disabled={unavailable || changedElsewhere}>{t.common.save}</Button> : undefined}
+      actions={canEdit ? <Button type="submit" variant="contained" disabled={unavailable || rates.changedElsewhere}>{t.common.save}</Button> : undefined}
       onSubmit={(event) => {
         event.preventDefault();
-        if (disabled || changedElsewhere) return;
-        const token = tokenDraft?.trim();
-        const tokenPatch = token === undefined || token === savedToken.trim() ? {} : { inpostGeowidgetToken: token === '' ? null : token };
-        if (ratesDraft === null || ratesMatch(ratesDraft.rates, ratesDraft.baseline)) {
-          if ('inpostGeowidgetToken' in tokenPatch) update.mutate(tokenPatch);
+        if (disabled || rates.changedElsewhere) return;
+        const enteredToken = token.edit?.entered.trim();
+        const tokenChange = enteredToken === undefined ? {} : { inpostGeowidgetToken: enteredToken === '' ? null : enteredToken };
+        if (rates.edit === null) {
+          if (token.edit !== null) save.submit(tokenChange);
           return;
         }
-        const rates = parseRates(ratesDraft.rates);
-        if (!rates.success) {
-          setInvalid(true);
+        const parsed = parseRates(rates.edit.entered);
+        if (!parsed.success) {
+          rates.markInvalid();
           return;
         }
-        update.mutate({ ...tokenPatch, shippingRates: rates.data, startedFrom: { shippingRates: ratesDraft.baseline } });
+        save.submit({ ...tokenChange, shippingRates: parsed.data, startedFrom: { shippingRates: rates.edit.baseline } });
       }}
     >
-      {value.rates.length === 0 ? <Typography color="text.secondary">{t.shipping.noRates}</Typography> : (
+      {rates.shown.length === 0 ? <Typography color="text.secondary">{t.shipping.noRates}</Typography> : (
         <ResponsiveTable data-testid="shipping-rates">
           <Table size="small">
             <TableHead>
@@ -270,7 +250,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
               </TableRow>
             </TableHead>
             <TableBody>
-              {value.rates.map((rate, index) => (
+              {rates.shown.map((rate, index) => (
                 <TableRow key={index}>
                   <TableCell>
                     <TextField size="small" value={rate.id} disabled={ratesDisabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateId} ${index + 1}`, maxLength: 40 } }}
@@ -325,7 +305,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                         : <MenuItem value="inpost_locker">{t.shipping.pickupPoints.inpost_locker}</MenuItem>}
                       {rate.pickupPoint === 'dpd_pickup' ? <MenuItem value="dpd_pickup" disabled>{t.shipping.orderDpdPickupPoint}</MenuItem> : null}
                     </TextField>
-                    {rate.carrier === 'other' && rate.pickupPoint === 'none' ? <ShippingDestinationFields rate={rate} disabled={ratesDisabled} showError={invalid} setRate={(patch) => setRate(index, patch)} /> : null}
+                    {rate.carrier === 'other' && rate.pickupPoint === 'none' ? <ShippingDestinationFields rate={rate} disabled={ratesDisabled} showError={rates.invalid} setRate={(patch) => setRate(index, patch)} /> : null}
                   </TableCell>
                   <TableCell>
                     <TextField size="small" value={rate.estimateMin} disabled={ratesDisabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateEstimateMin} ${index + 1}`, inputMode: 'numeric' } }}
@@ -364,7 +344,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                   </TableCell>
                   <TableCell>
                     <Button size="small" color="error" disabled={ratesDisabled} aria-label={`${t.shipping.removeRate} ${index + 1}`}
-                      onClick={() => setRates(value.rates.filter((_rate, position) => position !== index))}>
+                      onClick={() => rates.enter(rates.shown.filter((_rate, position) => position !== index))}>
                       {t.common.remove}
                     </Button>
                   </TableCell>
@@ -374,33 +354,26 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
           </Table>
         </ResponsiveTable>
       )}
-      {value.rates.length === 0 ? null : <FormHelperText id="shipping-free-from-hint">{t.shipping.rateFreeFromHint}</FormHelperText>}
+      {rates.shown.length === 0 ? null : <FormHelperText id="shipping-free-from-hint">{t.shipping.rateFreeFromHint}</FormHelperText>}
       {canEdit ? (
         <Stack direction="row" useFlexGap spacing="0.75rem" sx={{ alignItems: 'center' }}>
-          <Button variant="outlined" disabled={ratesDisabled || value.rates.length >= SHIPPING_RATES_MAX}
-            onClick={() => setRates([...value.rates, emptyRate(value.rates.length)])}>
+          <Button variant="outlined" disabled={ratesDisabled || rates.shown.length >= SHIPPING_RATES_MAX}
+            onClick={() => rates.enter([...rates.shown, emptyRate(rates.shown.length)])}>
             {t.shipping.addRate}
           </Button>
-          {value.rates.length >= SHIPPING_RATES_MAX ? <FormHelperText>{t.shipping.maxRates}</FormHelperText> : null}
+          {rates.shown.length >= SHIPPING_RATES_MAX ? <FormHelperText>{t.shipping.maxRates}</FormHelperText> : null}
         </Stack>
       ) : null}
-      {changedElsewhere ? (
-        <StoredValueChangedNotice
-          showingStored={showingStored}
-          onShowStored={setStoredRequested}
-          onUseStored={() => settleRates(null)}
-          onKeepEdit={() => settleRates({ ...ratesDraft, baseline: storedRates })}
-        />
-      ) : null}
-      {invalid ? <Alert severity="error" role="alert">{t.errors.messageValidation}</Alert> : null}
+      <StoredValueChangedNotice draft={rates} save={save} />
+      {rates.invalid ? <Alert severity="error" role="alert">{t.errors.messageValidation}</Alert> : null}
       <FormControl fullWidth>
         <FormLabel htmlFor="shipping-geowidget-token">{t.shipping.geowidgetToken}</FormLabel>
         <OutlinedInput
           id="shipping-geowidget-token"
-          value={value.token}
+          value={token.shown}
           disabled={disabled}
           inputProps={{ 'aria-describedby': 'shipping-geowidget-token-hint' }}
-          onChange={(event) => setTokenDraft(event.target.value)}
+          onChange={(event) => token.enter(event.target.value)}
         />
         <FormHelperText id="shipping-geowidget-token-hint">{t.shipping.geowidgetTokenHint}</FormHelperText>
       </FormControl>

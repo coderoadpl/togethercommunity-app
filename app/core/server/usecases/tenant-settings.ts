@@ -168,6 +168,11 @@ export const checkSettingsCouponRead = async (
   return introducesUnlockingCoupon(parsed.data.shippingRates, current.shippingRates) ? err(couponReadRequired()) : ok(null);
 };
 
+const outdatedCopyRefusal = (startedFrom: Parameters<typeof settingsChangedSince>[0], current: TenantSettings): AppError | null => {
+  const changed = settingsChangedSince(startedFrom, current);
+  return changed.length === 0 ? null : appError('conflict', `Settings changed since they were read: ${changed.join(', ')}`);
+};
+
 export const updateTenantSettings = async (
   ctx: Ctx,
   input: UpdateTenantSettingsInput,
@@ -186,6 +191,13 @@ export const updateTenantSettings = async (
   }
   if (ctx.machineActor !== undefined && !keyGrantCoversPatch(options.shopManagementKeyGrant, parsed.data)) {
     return err(forbidden('tenant:settings:write is not permitted for a shop management key on a field its operation does not name'));
+  }
+  const { startedFrom, ...requestedChanges } = parsed.data;
+  if (startedFrom !== undefined) {
+    const current = await deps.tenants.findSettings(tenant.value);
+    if (current === null) return err(tenantNotFound());
+    const outdated = outdatedCopyRefusal(startedFrom, current);
+    if (outdated !== null) return err(outdated);
   }
   const storefront = await checkStorefrontExternalOrigin(tenant.value, parsed.data.storefront?.externalOrigin ?? null, deps);
   if (!storefront.ok) return storefront;
@@ -206,12 +218,9 @@ export const updateTenantSettings = async (
     if (!bindings.ok) return bindings;
     verifiedBindings = bindings.value;
   }
-  const { startedFrom, ...requestedChanges } = parsed.data;
   const changed = await deps.tenants.changeSettings(tenant.value, async (current, locked) => {
-    const changedSinceRead = startedFrom === undefined ? [] : settingsChangedSince(startedFrom, current);
-    if (changedSinceRead.length > 0) {
-      return err(appError('conflict', `Settings changed since they were read: ${changedSinceRead.join(', ')}`));
-    }
+    const outdated = startedFrom === undefined ? null : outdatedCopyRefusal(startedFrom, current);
+    if (outdated !== null) return err(outdated);
     if (shippingRates !== undefined) {
       if (lacksCouponRead(ctx) && introducesUnlockingCoupon(shippingRates, current.shippingRates)) return err(couponReadRequired());
       const requested = newFurgonetkaRateBindings(shippingRates, current.shippingRates);

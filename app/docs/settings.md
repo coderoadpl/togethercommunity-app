@@ -100,15 +100,32 @@ for the request rules and error answers.
 whole. `POST /api/tenant/settings` accepts an optional `startedFrom` object with
 the values of these fields that the edit started from. When a value named there
 differs from the stored one, the request is refused with `conflict` (HTTP 409)
-and nothing in it is saved. The comparison runs while the settings row is
-locked, so it also covers two saves sent at the same time. The order of a list
-and differences in formatting only, such as letter case in an origin, do not
-count as a change.
+and nothing in it is saved. A request without `startedFrom` replaces the
+supplied field as before and is not compared. Shop management keys and the shop
+manifest do not accept `startedFrom`.
+
+What counts as a difference:
+
+- `shippingRates`: the order of the delivery options counts, because the
+  Checkout shows them in the stored order. The order inside
+  `unlockedByCouponIds` and `shipsTo` does not count.
+- `checkoutReturnOrigins`: neither the order of the list nor letter case counts.
+- Differences in formatting only do not count for any of the three fields.
+
+The values are compared twice. The first comparison runs after the permission
+checks and before coupons are checked or a carrier directory is asked, so a
+request that is already outdated reaches neither. The second one runs while the
+settings row is locked, so it also covers two saves sent at the same time. When
+another session saves between the two, the coupon check and the carrier directory
+may still run, and a coupon or carrier error may be answered instead of
+`conflict`; the outdated value is not saved in either case.
 
 Studio sends `startedFrom` for these three fields. After a refusal it keeps the
-unsaved edit and offers the newer stored version. A request without
-`startedFrom` replaces the supplied field as before. Shop management keys and
-the shop manifest do not accept `startedFrom`.
+unsaved edit, reads the settings again and offers the saved version. The refusal
+says only that the saved settings differ from the version the edit started from:
+an earlier save whose answer was lost gives the same refusal. It disappears once
+the saved value equals the edit or the edit is taken back. A browser tab opened
+before this behaviour was released sends no `startedFrom` until it is reloaded.
 
 ## Surfaces
 

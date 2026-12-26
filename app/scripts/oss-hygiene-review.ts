@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { findEvaluatedRanges, githubApi, parseEvaluatedRanges, PROMPT_PATH, RELEASE_BASES, serializeEvaluatedRanges, uncheckedRemainder } from './oss-hygiene-evidence.js';
-import type { EvaluatedRange } from './oss-hygiene-evidence.js';
+import type { EvaluatedRange, FitsAlone } from './oss-hygiene-evidence.js';
 import { collectDiffByCommit, detectors, InvalidPathError, isUtf8, logLocation, parsePolicy } from './oss-hygiene.js';
 import type { Change, CollectedChange, LogOrigin, Patch, Policy } from './oss-hygiene.js';
 
@@ -12,7 +12,9 @@ export const INPUT_BYTE_CAP = 150_000;
 export const MAX_PARTS = 8;
 const PATCH_BATCH_BYTES = 12_000;
 const MAX_LOGGED_LINE = 999_999;
-const PARTS_RESERVED_FOR_PULL_REQUEST_TEXT = 2;
+const SPARE_PARTS = 2;
+const GITHUB_TITLE_LIMIT = 256;
+const GITHUB_BODY_LIMIT = 65_536;
 export const findingCategories: readonly string[] = [...detectors, 'deployment', 'personal-data', 'private-repository', 'incomplete-input'];
 export const verdictSchema = {
   type: 'object', additionalProperties: false,
@@ -208,8 +210,11 @@ async function releaseEvidence({ root, base, head, policy }: ChangeInput): Promi
   const repository = process.env.GITHUB_REPOSITORY ?? '';
   if (token === '' || !isReleasePullRequest(eventInput(), process.env.GITHUB_EVENT_NAME ?? '', repository)) return '';
   const read = githubApi(token, process.env.GITHUB_API_URL ?? 'https://api.github.com');
-  const fitsAlone = (range: EvaluatedRange) =>
-    fitsReview(collectDiffByCommit(root, range.base, range.head, '', policy).change, MAX_PARTS - PARTS_RESERVED_FOR_PULL_REQUEST_TEXT);
+  const fitsAlone: FitsAlone = (range, pullRequest) => {
+    const { change } = collectDiffByCommit(root, range.base, range.head, pullRequest, policy);
+    const longestText = change.pullRequest.padEnd(GITHUB_TITLE_LIMIT + GITHUB_BODY_LIMIT + 1, 'x');
+    return fitsReview({ ...change, pullRequest: longestText }, MAX_PARTS - SPARE_PARTS);
+  };
   const { ranges, failedLookups } = await findEvaluatedRanges({ root, base, head, repository, trustedPrompt: readFileSync(join(root, PROMPT_PATH)), read, fitsAlone });
   if (failedLookups > 0) console.log(`OSS hygiene AI: evidence lookups that failed: ${String(failedLookups)}.`);
   const evidence = serializeEvaluatedRanges(ranges);

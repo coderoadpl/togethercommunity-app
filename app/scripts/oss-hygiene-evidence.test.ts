@@ -89,7 +89,7 @@ class Project {
 
   recordPull(branch: string, head: string, merge: string, overrides: Fixture = {}) {
     this.pulls.push({
-      number: this.pulls.length + 1, merged_at: day(4), merge_commit_sha: merge,
+      number: this.pulls.length + 1, title: 'Example change', body: null, merged_at: day(4), merge_commit_sha: merge,
       head: { ref: branch, sha: head, repo: { full_name: repository } }, base: this.pullBase('staging-next', this.git(['rev-parse', `${merge}^1`])), ...overrides,
     });
   }
@@ -634,6 +634,33 @@ describe('planning and preparing a release pull request', () => {
     expect((await review(project, 'plan', { head: 'staging' })).status).toBe(0);
     project.runs.set(evaluated, [project.run('feature/large', evaluated, { conclusion: 'failure' })]);
     expect((await review(project, 'plan', { head: 'staging' })).status).toBe(1);
+  });
+
+  it.each([
+    ['a body of many bytes', 65_000, '€'.repeat(30_000)],
+    ['a long body shortened after the evaluation', 106_000, 'Short body'],
+  ])('withdraws a composed pull request whose commit messages and text did not fit together: %s', async (_name, messageLength, body) => {
+    const project = new Project();
+    const message = `Evaluated message ${'m'.repeat(messageLength)}`;
+    project.git(['checkout', '-q', '-b', 'feature/one', 'staging-next']);
+    project.write('one.txt', 'evaluated text\n');
+    const evaluated = project.commit(message);
+    project.recordPull('feature/one', evaluated, project.merge('feature/one', 'staging-next'));
+    project.git(['branch', 'staging', 'main']);
+    project.git(['branch', 'release/composed', 'staging-next']);
+    const composed = project.git(['rev-parse', 'release/composed']);
+    project.recordPull('release/composed', composed, project.merge('release/composed', 'staging'), { base: project.pullBase('staging'), title: 'Composed release', body });
+    project.runs.set(composed, [project.run('release/composed', composed)]);
+    project.runs.set(evaluated, [project.run('feature/one', evaluated, { conclusion: 'failure' })]);
+    project.mergedPull('feature/large', { 'large.txt': large });
+    project.merge('staging-next', 'staging');
+    const plan = await review(project, 'plan', { head: 'staging' });
+    expect(plan.status, plan.log).toBe(0);
+    const parts = plan.outputs.get('count') ?? '';
+    const prepared = await review(project, 'prepare', { head: 'staging', env: { PART: '1', PART_COUNT: parts, EVIDENCE: plan.outputs.get('evidence') ?? '' } });
+    const input = join(prepared.temporary, 'oss-hygiene-input');
+    expect(readFileSync(join(input, 'commit-messages.txt'), 'utf8').includes(message)).toBe(true);
+    expect(readFileSync(join(input, 'patches', '0001.patch'), 'utf8')).toContain('+evaluated text');
   });
 
   it('reports failed lookups by count and refuses', async () => {

@@ -1,4 +1,4 @@
-import { blobId, decodeText, git } from './oss-hygiene.js';
+import { blobContent, blobId, decodeText, git } from './oss-hygiene.js';
 import type { Change, CollectedChange, Patch } from './oss-hygiene.js';
 
 export const PROMPT_PATH = '.github/oss-hygiene/PROMPT.txt';
@@ -20,7 +20,8 @@ const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 export type EvaluatedRange = { base: string; head: string };
 export type ReadApi = (path: string) => Promise<unknown>;
 export type Evidence = { ranges: EvaluatedRange[]; failedLookups: number };
-type Candidate = { number: number; branch: string; head: string; merge: string; baseRef: string; baseTip: string };
+type Candidate = { number: number; branch: string; head: string; merge: string; baseRef: string; baseTip: string; text: string };
+export type FitsAlone = (range: EvaluatedRange, pullRequest: string) => boolean;
 
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -59,13 +60,16 @@ function mergedCandidates(pulls: readonly unknown[], repository: string, inRange
     const branch = field(pull, 'head', 'ref');
     const head = field(pull, 'head', 'sha');
     const merge = field(pull, 'merge_commit_sha');
+    const title = field(pull, 'title');
+    const body = field(pull, 'body');
     const baseRef = field(pull, 'base', 'ref');
     const baseTip = field(pull, 'base', 'sha');
     if (typeof number !== 'number' || typeof branch !== 'string' || !sha(head) || !sha(merge) || !sha(baseTip)
       || !inRange.has(head) || !timestamp(field(pull, 'merged_at')) || typeof baseRef !== 'string' || !TRUSTED_BASES.includes(baseRef)
+      || typeof title !== 'string' || (body !== null && typeof body !== 'string')
       || field(pull, 'base', 'repo', 'full_name') !== repository) return [];
     const branchIsReused = ownPulls.some((other) => other !== pull && field(other, 'head', 'ref') === branch);
-    return branchIsReused ? [] : [{ number, branch, head, merge, baseRef, baseTip }];
+    return branchIsReused ? [] : [{ number, branch, head, merge, baseRef, baseTip, text: JSON.stringify({ title, body }) }];
   });
 }
 
@@ -122,7 +126,7 @@ async function hasPassingRun(read: ReadApi, repository: string, candidate: Candi
 }
 
 export async function findEvaluatedRanges({ root, base, head, repository, trustedPrompt, read, fitsAlone }: {
-  root: string; base: string; head: string; repository: string; trustedPrompt: Buffer; read: ReadApi; fitsAlone: (range: EvaluatedRange) => boolean;
+  root: string; base: string; head: string; repository: string; trustedPrompt: Buffer; read: ReadApi; fitsAlone: FitsAlone;
 }): Promise<Evidence> {
   const inRange = new Set(revisions(root, [`${base}..${head}`]));
   const pulls = await everyPage(read, `repos/${repository}/pulls?state=all&sort=created&direction=asc`).catch(() => undefined);
@@ -139,7 +143,7 @@ export async function findEvaluatedRanges({ root, base, head, repository, truste
   const ranges = passed.flatMap((candidate) => {
     try {
       const range = evaluatedRange(root, candidate, trustedPrompt);
-      return range === undefined || (RELEASE_BASES.includes(candidate.baseRef) && !fitsAlone(range)) ? [] : [range];
+      return range === undefined || (RELEASE_BASES.includes(candidate.baseRef) && !fitsAlone(range, candidate.text)) ? [] : [range];
     } catch { failedLookups += 1; return []; }
   });
   return { ranges: ranges.sort((left, right) => left.head.localeCompare(right.head)), failedLookups };
@@ -239,7 +243,7 @@ class EvaluatedText {
 
   showedWholeFile(head: string, path: string): boolean {
     const blob = blobId(this.root, head, path);
-    if (blob === undefined || decodeText(git(this.root, ['cat-file', 'blob', blob])) !== undefined) return false;
+    if (blob === undefined || decodeText(blobContent(this.root, blob)) !== undefined) return false;
     return this.ranges.some((range) => blobId(this.root, range.head, path) === blob && blobId(this.root, range.base, path) !== blob
       && this.shownLines(range, path) === undefined);
   }

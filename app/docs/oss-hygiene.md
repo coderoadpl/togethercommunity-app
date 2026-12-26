@@ -137,11 +137,14 @@ request's merge base and its exact final head. All of these must hold:
 - The prompt is byte for byte the same in every revision of that stretch of the base
   line and equals the prompt in force on the release pull request's base. Commit dates
   play no part.
-- A pull request into `main` or `staging` must fit in six parts without its title and
-  body, which leaves two parts for that text. Otherwise its own run may have relied on
-  earlier evidence, so it gives none. Its commits count through their own pull requests
-  and the rest is evaluated again. Withdrawn evidence therefore never survives in a
-  later release pull request.
+- A pull request into `main` or `staging` must fit by itself: its commit messages, paths,
+  skipped inventory, title and body in the first part, and everything in six parts, two
+  fewer than allowed. The title and body are measured as GitHub lists them now, and never
+  as shorter than 65793 bytes, the longest title and body in single-byte characters.
+  Otherwise its own run may have relied on earlier evidence, so it gives none: its
+  commits count through their own pull requests and the rest is evaluated again. A
+  release pull request that relied on evidence therefore does not keep it alive after
+  that evidence is withdrawn, within the limits below.
 
 Anything missing, expired, unexpected or unreadable (an API error, a rate limit, an
 incomplete page) means no evidence for that pull request; if the list of pull requests
@@ -185,7 +188,12 @@ Limits to know:
   branch. A direct push that rewrites or replaces that line is outside this proof; a
   force push recorded for an open pull request counts as a base change. When a base
   branch is reset or deleted, pull requests merged into its old line lose their evidence.
-- The six-part rule uses the current scripts and policy, not those of the old run.
+- Whether an old release pull request fitted by itself is measured again, because GitHub
+  does not record it. Its commits and base are certain. Three inputs are not: a title or
+  body edited after the last evaluation without a new run is measured with the edited
+  text, which matters only when the evaluated text was longer than 65793 bytes; the size
+  limits and the way the input is assembled are those of the current scripts; and the
+  current policy decides how the skipped inventory labels a file.
 
 The plan step reads pull requests, workflow runs and issue events with the workflow's
 own read-only token. The log shows only counts: evaluated pull requests, commits left to

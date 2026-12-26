@@ -315,6 +315,13 @@ function gitTree(root: string, sha: string): Tree {
 const treeEntries = (root: string, sha: string) => gitTree(root, sha).entries;
 export const blobId = (root: string, sha: string, path: string): string | undefined =>
   treeEntries(root, sha).find((entry) => entry.path === path && entry.kind === 'blob')?.oid;
+const blobCache = new Map<string, Buffer>();
+export function blobContent(root: string, oid: string): Buffer {
+  const key = `${root}:${oid}`;
+  const content = blobCache.get(key) ?? git(root, ['cat-file', 'blob', oid]);
+  blobCache.set(key, content);
+  return content;
+}
 const withoutByteOrderMark = (text: string) => text.replace(/^\uFEFF/, '');
 
 function contentLines(root: string, sha: string, path: string, policy: Policy, skipped: Set<string>): TextLine[] {
@@ -328,7 +335,7 @@ function contentLines(root: string, sha: string, path: string, policy: Policy, s
   const manifest = lockManifest(path);
   const isLock = manifest !== undefined && entries.some((item) => item.path === manifest && item.kind === 'blob');
   if (manifest !== undefined && !isLock) skipped.add(`lockfile-without-manifest:${path}`);
-  const data = git(root, ['cat-file', 'blob', entry.oid]);
+  const data = blobContent(root, entry.oid);
   const decoded = decodeText(data);
   const allowed = (policy.binaryExtensions ?? []).some((extension) => path.toLowerCase().endsWith(extension));
   if (decoded === undefined) skipped.add(`${allowed ? 'binary' : 'unscanned'}:${path}`);

@@ -4,6 +4,7 @@ import {
   destinationChoiceBindingEnds,
   err,
   forbidden,
+  mergeCrossBorderVatSettings,
   ok,
   resolveInvoiceVat,
   tenantNotFound,
@@ -221,6 +222,8 @@ export const updateTenantSettings = async (
     for (const [key, value] of Object.entries(parsed.data)) {
       if (value !== undefined) Object.assign(patch, { [key]: value });
     }
+    const crossBorderVat = parsed.data.crossBorderVat;
+    if (crossBorderVat != null) patch.crossBorderVat = mergeCrossBorderVatSettings(current.crossBorderVat, crossBorderVat);
     const storefrontRefusal = await storefrontModeRefusal(tenant.value, current, patch, locked);
     if (storefrontRefusal !== null) return err(storefrontRefusal);
     const merged: TenantSettings = { ...current, ...patch };

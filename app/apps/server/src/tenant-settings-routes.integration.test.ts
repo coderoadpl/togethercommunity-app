@@ -1,0 +1,90 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+
+import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
+import { tenantAdmins, tenants } from '#adapters/db/schema.js';
+import { createTestDatabase } from '#adapters/db/test-database-name.js';
+import { API_PATHS } from '#core/contract/index.js';
+import { crossBorderVatSettingsSchema, ok } from '#core/domain/index.js';
+
+import { buildApp } from './app.js';
+import { createDeps } from './composition.js';
+import { envSchema } from './env.js';
+
+const base = 'http://localhost:48730';
+const acmeOrigin = 'http://acme.localhost:48730';
+const beforeRegistration = {
+  enabled: true, destinationTaxationChosen: false, ossRegistered: false, courseSupplyClassification: 'electronic_service', vatUeRegistered: false,
+} as const;
+
+let database: Awaited<ReturnType<typeof createTestDatabase>>;
+let deps: ReturnType<typeof createDeps>;
+let app: ReturnType<typeof buildApp>;
+let ownerToken: string;
+
+const signInOwner = async (): Promise<string> => {
+  const credentials = { email: 'acme-owner@example.net', password: 'synthetic-settings-session-password' };
+  const headers = { host: 'localhost:48730', origin: base, 'content-type': 'application/json', 'x-test-client-ip': '192.0.2.1' };
+  const signup = await app.request(`${base}${BETTER_AUTH_SIGN_UP_PATH}`, { method: 'POST', headers, body: JSON.stringify({ ...credentials, name: 'Owner' }) });
+  const { user: { id } } = z.object({ user: z.object({ id: z.string().regex(/^[A-Za-z0-9_-]+$/) }) }).parse(await signup.json());
+  await database.db.execute(`update "user" set email_verified = true where id = '${id}'`);
+  await database.db.insert(tenantAdmins).values({ id: 'acme-owner', tenantId: 'acme', userId: id, role: 'owner' });
+  const signin = await app.request(`${base}${BETTER_AUTH_PASSWORD_SIGN_IN_PATH}`, { method: 'POST', headers, body: JSON.stringify(credentials) });
+  return z.object({ token: z.string().min(1) }).parse(await signin.json()).token;
+};
+
+const ownerHeaders = () => ({ host: new URL(acmeOrigin).host, origin: acmeOrigin, authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' });
+
+const saveCrossBorderVat = (crossBorderVat: unknown) => app.request(`${acmeOrigin}${API_PATHS.tenantSettingsUpdate}`, {
+  method: 'POST', headers: ownerHeaders(), body: JSON.stringify({ crossBorderVat }),
+});
+
+const readCrossBorderVat = async () => {
+  const response = await app.request(`${acmeOrigin}${API_PATHS.tenantSettings}`, { headers: ownerHeaders() });
+  return z.object({ data: z.object({ settings: z.object({ crossBorderVat: crossBorderVatSettingsSchema.nullable() }) }) })
+    .parse(await response.json()).data.settings.crossBorderVat;
+};
+
+beforeAll(async () => {
+  database = await createTestDatabase('together_settings_routes_it', z.string().url().parse(process.env['DATABASE_URL']));
+  deps = createDeps(envSchema.parse({
+    NODE_ENV: 'test', DATABASE_URL: database.url, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: base,
+    APP_BASE_DOMAIN: 'localhost', AUTH_TRUSTED_PROXY_HEADER: 'x-test-client-ip',
+  }), { db: database.db, clock: { nowIso: () => '2027-03-01T10:00:00.000Z' } });
+  app = buildApp(deps);
+  await database.db.insert(tenants).values({
+    id: 'acme', slug: 'acme', name: 'Workspace', createdAt: '2026-01-01T00:00:00.000Z', invoiceVatMode: 'rate', invoiceVatRatePercent: 23,
+  });
+  ownerToken = await signInOwner();
+});
+
+beforeEach(async () => {
+  await deps.tenants.changeSettings('acme', async () => ok({ crossBorderVat: beforeRegistration }));
+});
+
+afterAll(async () => {
+  await database?.close();
+});
+
+describe('cross-border VAT settings over HTTP', () => {
+  it('keeps a registration recorded through the API between the read and the save of one field', async () => {
+    expect(await readCrossBorderVat()).toEqual(beforeRegistration);
+    expect((await saveCrossBorderVat({ ...beforeRegistration, ossRegistered: true })).status).toBe(200);
+
+    expect((await saveCrossBorderVat({ vatUeRegistered: true })).status).toBe(200);
+
+    expect(await readCrossBorderVat()).toEqual({ ...beforeRegistration, ossRegistered: true, vatUeRegistered: true });
+  });
+
+  it('refuses an empty or misspelled edit and keeps the stored settings', async () => {
+    for (const edit of [{}, { ossRegistred: true }, { vatUeRegistered: true, ossRegistred: true }]) {
+      expect((await saveCrossBorderVat(edit)).status).toBe(400);
+    }
+    expect(await readCrossBorderVat()).toEqual(beforeRegistration);
+  });
+
+  it('removes the setting when null is sent', async () => {
+    expect((await saveCrossBorderVat(null)).status).toBe(200);
+    expect(await readCrossBorderVat()).toBeNull();
+  });
+});

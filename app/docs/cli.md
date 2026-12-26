@@ -365,11 +365,15 @@ handling with no end date; see
 here and in `tenant settings`, is the explicit destination choice, not the
 effective one: it stays `false` when only the registration or an exceeded
 threshold causes taxation at destination.
-`tenant settings-set --cross-border-vat '<json>'` stores the cross-border VAT
-setting and an empty value removes it. `ossRegistered` means the Union OSS
+`tenant settings-set --cross-border-vat '<json>'` changes the cross-border VAT
+fields given in the JSON, for example `'{"ossRegistered":true}'`, and an empty
+value removes the setting. A field left out keeps its stored value, or its
+switched-off value when nothing is stored; a JSON object with all five fields
+replaces them all. The checks below apply to the result. `ossRegistered` means the Union OSS
 scheme only, not non-Union OSS or IOSS; for sales dated 1 January 2027 or later
 it also counts as the choice of taxation at destination. The command is refused
-with `validation` for a VAT-exempt workspace, and with `conflict` when, within the binding period of
+with `validation` when the result would have cross-border VAT enabled for a
+VAT-exempt workspace, and with `conflict` when, within the binding period of
 the destination choice, it would withdraw the choice, switch the handling off
 or remove the setting; see
 [Cross-border VAT rules](cross-border-vat.md#how-together-applies-the-rules).

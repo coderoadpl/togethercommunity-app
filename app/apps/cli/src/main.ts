@@ -1,6 +1,6 @@
 import { furgonetkaCliInput, furgonetkaCliOptions, furgonetkaCliSlot, furgonetkaConfigureOptions, furgonetkaServicesText, furgonetkaSettingsText, furgonetkaSlotText } from './furgonetka-settings.js';
 import { changeProposalAccessChange, changeProposalAccessUnavailable, changeProposalApplicable, changeProposalCourseSummary, changeProposalCreatedProductAccess, changeProposalGroupCourseNameDrift, changeProposalGroupStepAccess, changeProposalSetsCourseDescription, changeProposalSetsLessonFlag, courseDescriptionReview, lessonContentReview, lessonFlagsSentences, visibleUntrustedText, changeProposalListStatusSchema, isCouponProposalOperation, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, applicationKeyScopeSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, variantPositionSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema, workspacePaymentSourceInputSchema, workspaceEmailSourceInputSchema, workspaceInvoicingSourceInputSchema, workspaceShippingSourceInputSchema, workspaceFurgonetkaSourceInputSchema, workspaceStorageSourceInputSchema, STORAGE_CONFIG_GROUP } from '#core/domain/index.js';
-import { crossBorderVatSettingsSchema, type CrossBorderVatSettings } from '#core/domain/index.js';
+import { crossBorderVatSettingsInputSchema, type CrossBorderVatSettingsInput } from '#core/domain/index.js';
 import { vatDecisionText } from './vat-decision-text.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
@@ -1495,7 +1495,7 @@ tenant
   .option('--shipping-rates <json>', 'inline JSON array of up to five shipping rates, e.g. [{"id":"locker","label":"Parcel locker","amountCents":1499,"carrier":"inpost","pickupPoint":"inpost_locker","active":true}]')
   .option('--inpost-geowidget-token <token>', 'public InPost parcel locker map token; empty string clears')
   .option('--checkout-return-origins <origins>', 'comma-separated https origins (at most five) an external shop may send buyers back to; empty string clears')
-  .option('--cross-border-vat <json>', 'inline JSON, e.g. {"enabled":true,"destinationTaxationChosen":false,"ossRegistered":true,"courseSupplyClassification":"electronic_service","vatUeRegistered":true}; ossRegistered means the Union OSS scheme only, not non-Union OSS or IOSS, and from 1 January 2027 it also counts as the choice of taxation at destination; empty string turns cross-border VAT off')
+  .option('--cross-border-vat <json>', 'inline JSON, e.g. {"enabled":true,"destinationTaxationChosen":false,"ossRegistered":true,"courseSupplyClassification":"electronic_service","vatUeRegistered":true}; ossRegistered means the Union OSS scheme only, not non-Union OSS or IOSS, and from 1 January 2027 it also counts as the choice of taxation at destination; a field left out keeps its stored value, or its switched-off value when nothing is stored; empty string turns cross-border VAT off')
   .option('--storefront-mode <mode>', "'builtin' or 'external': whether the workspace's storefront is the built-in one or a separate site")
   .option('--storefront-external-origin <origin>', 'https origin of the external storefront, accepted as a checkout return origin; empty string clears')
   .action(
@@ -1514,7 +1514,7 @@ tenant
         }
         shippingRates = parsed.value;
       }
-      let crossBorderVat: CrossBorderVatSettings | null | undefined;
+      let crossBorderVat: CrossBorderVatSettingsInput | null | undefined;
       if (options.crossBorderVat === '') crossBorderVat = null;
       else if (options.crossBorderVat !== undefined) {
         const payload = await readJsonPayload(options.crossBorderVat, undefined);
@@ -1522,7 +1522,7 @@ tenant
           emit(payload, ctx.json, () => '');
           return;
         }
-        const parsed = parsedInput(crossBorderVatSettingsSchema, payload.value, 'Invalid cross-border VAT settings');
+        const parsed = parsedInput(crossBorderVatSettingsInputSchema, payload.value, 'Invalid cross-border VAT settings');
         if (!parsed.ok) {
           emit(parsed, ctx.json, () => '');
           return;

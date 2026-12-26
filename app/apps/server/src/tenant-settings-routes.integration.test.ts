@@ -35,15 +35,18 @@ const signInOwner = async (): Promise<string> => {
 
 const ownerHeaders = () => ({ host: new URL(acmeOrigin).host, origin: acmeOrigin, authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' });
 
-const saveCrossBorderVat = (crossBorderVat: unknown) => app.request(`${acmeOrigin}${API_PATHS.tenantSettingsUpdate}`, {
-  method: 'POST', headers: ownerHeaders(), body: JSON.stringify({ crossBorderVat }),
+const saveSettings = (patch: unknown) => app.request(`${acmeOrigin}${API_PATHS.tenantSettingsUpdate}`, {
+  method: 'POST', headers: ownerHeaders(), body: JSON.stringify(patch),
 });
 
-const readCrossBorderVat = async () => {
+const readSettings = async () => {
   const response = await app.request(`${acmeOrigin}${API_PATHS.tenantSettings}`, { headers: ownerHeaders() });
-  return z.object({ data: z.object({ settings: z.object({ crossBorderVat: crossBorderVatSettingsSchema.nullable() }) }) })
-    .parse(await response.json()).data.settings.crossBorderVat;
+  return z.object({ data: z.object({ settings: z.record(z.string(), z.unknown()) }) }).parse(await response.json()).data.settings;
 };
+
+const saveCrossBorderVat = (crossBorderVat: unknown) => saveSettings({ crossBorderVat });
+
+const readCrossBorderVat = async () => crossBorderVatSettingsSchema.nullable().parse((await readSettings())['crossBorderVat']);
 
 beforeAll(async () => {
   database = await createTestDatabase('together_settings_routes_it', z.string().url().parse(process.env['DATABASE_URL']));
@@ -86,5 +89,37 @@ describe('cross-border VAT settings over HTTP', () => {
   it('removes the setting when null is sent', async () => {
     expect((await saveCrossBorderVat(null)).status).toBe(200);
     expect(await readCrossBorderVat()).toBeNull();
+  });
+});
+
+describe('seller settings over HTTP', () => {
+  const loadedSeller = {
+    invoiceVatMode: 'rate', invoiceVatRatePercent: 23, invoiceExemptionBasisKind: null, invoiceExemptionBasis: null,
+    invoiceSellerName: 'Example Seller', invoiceSellerAddress: 'Example Street 1',
+  };
+  const newerSeller = {
+    invoiceVatMode: 'exempt', invoiceVatRatePercent: null, invoiceExemptionBasisKind: 'other_statute', invoiceExemptionBasis: 'Example Act, section 1',
+    invoiceSellerName: 'Renamed Seller',
+  };
+
+  beforeEach(async () => {
+    expect((await saveSettings({ ...loadedSeller, crossBorderVat: null })).status).toBe(200);
+  });
+
+  it('keeps VAT settings and a name changed through the API between the read and the save of the address', async () => {
+    expect(await readSettings()).toMatchObject(loadedSeller);
+    expect((await saveSettings(newerSeller)).status).toBe(200);
+
+    expect((await saveSettings({ invoiceSellerAddress: 'Example Street 2' })).status).toBe(200);
+
+    expect(await readSettings()).toMatchObject({ ...newerSeller, invoiceSellerAddress: 'Example Street 2' });
+  });
+
+  it('replaces every field when the complete set is sent', async () => {
+    expect((await saveSettings(newerSeller)).status).toBe(200);
+
+    expect((await saveSettings(loadedSeller)).status).toBe(200);
+
+    expect(await readSettings()).toMatchObject(loadedSeller);
   });
 });

@@ -33,7 +33,7 @@ const ctx = {
 const secret = (key: TenantSecret['key'], ciphertext: string): TenantSecret =>
   ({ id: key, tenantId, key, ciphertext, iv: 'iv', authTag: 'tag', maskedPreview: '••••', updatedAt: now });
 
-const invoiceDepsSendingTo = (createUrl: string, timeoutMs: number) => {
+const invoiceDepsSendingTo = (createUrl: string, timeout = new AbortController()) => {
   const invoices: Invoice[] = [];
   const events: InvoiceEvent[] = [];
   const store = async (_tenantId: string, invoice: Invoice, event: InvoiceEvent) => {
@@ -66,7 +66,7 @@ const invoiceDepsSendingTo = (createUrl: string, timeoutMs: number) => {
       },
       appendEvent: async (_tenantId, event) => { events.push(event); },
     },
-    invoicing: createIfirmaInvoicing((_url, init) => fetch(createUrl, { ...init, signal: AbortSignal.timeout(timeoutMs) })),
+    invoicing: createIfirmaInvoicing((_url, init) => fetch(createUrl, { ...init, signal: timeout.signal })),
     orderDetails: { findById: async () => order },
     tenants,
     tenantSecrets,
@@ -86,7 +86,7 @@ interface ReceivedRequest {
   clientPort: number | undefined;
 }
 
-type Answer = (response: ServerResponse) => void;
+type Answer = (response: ServerResponse, timeout: AbortController) => void;
 
 const reply = (status: number, response?: Record<string, unknown>, headers: Record<string, string> = {}): Answer => (outgoing) => {
   outgoing.writeHead(status, headers).end(response === undefined ? '' : JSON.stringify({ response }));
@@ -95,16 +95,16 @@ const replyThenEndConnection = (status: number, body: string, headers: string[] 
   outgoing.socket?.end([`HTTP/1.1 ${String(status)} Answer`, 'connection: close', ...headers, '', body].join('\r\n'));
 };
 const closeConnection: Answer = (outgoing) => { outgoing.destroy(); };
-const neverAnswer: Answer = () => undefined;
+const timeOutWithoutAnswer: Answer = (_outgoing, timeout) => { timeout.abort(new DOMException('The operation timed out', 'TimeoutError')); };
 
-const startServer = async (answerCreate: Answer) => {
+const startServer = async (answerCreate: Answer, timeout = new AbortController()) => {
   const received: ReceivedRequest[] = [];
   const server = createServer((request, response) => {
     void text(request).then((body) => {
       received.push({
         line: `${String(request.method)} ${String(request.url)}`, headers: request.headers, body, clientPort: request.socket.remotePort,
       });
-      if (request.url === '/create') answerCreate(response);
+      if (request.url === '/create') answerCreate(response, timeout);
       else response.end('ok');
     });
   });
@@ -137,10 +137,11 @@ describe('iFirma create request on the wire', () => {
       answer: replyThenEndConnection(400, unfinishedJson, [`content-length: ${String(Buffer.byteLength(unfinishedJson))}`]),
     },
     { name: 'a connection closed after the request was read', answer: closeConnection },
-    { name: 'a timeout', answer: neverAnswer, timeoutMs: 500 },
-  ])('arrives once, also after a retry, and stores an unknown creation for $name', async ({ answer, timeoutMs = 8_000 }) => {
-    const { origin, received } = await startServer(answer);
-    const { deps, invoices } = invoiceDepsSendingTo(`${origin}/create`, timeoutMs);
+    { name: 'a timeout', answer: timeOutWithoutAnswer },
+  ])('arrives once, also after a retry, and stores an unknown creation for $name', async ({ answer }) => {
+    const timeout = new AbortController();
+    const { origin, received } = await startServer(answer, timeout);
+    const { deps, invoices } = invoiceDepsSendingTo(`${origin}/create`, timeout);
 
     expect(await requestInvoice(ctx, order.id, deps)).toMatchObject(unknownCreation);
     expect(await requestInvoice(ctx, order.id, deps)).toMatchObject(unknownCreation);
@@ -153,7 +154,7 @@ describe('iFirma create request on the wire', () => {
     const { origin, received } = await startServer(closeConnection);
     await (await fetch(`${origin}/warm-up`)).text();
     await nextEventLoopTurn();
-    const { deps } = invoiceDepsSendingTo(`${origin}/create`, 8_000);
+    const { deps } = invoiceDepsSendingTo(`${origin}/create`);
 
     expect(await requestInvoice(ctx, order.id, deps)).toMatchObject(unknownCreation);
 
@@ -168,7 +169,7 @@ describe('iFirma create request on the wire', () => {
     { name: 'HTTP 401', answer: reply(401, undefined, { 'www-authenticate': 'Basic realm="test"' }), error: 'integration_auth' },
   ])('arrives once and stores the refusal for $name', async ({ answer, error }) => {
     const { origin, received } = await startServer(answer);
-    const { deps, invoices } = invoiceDepsSendingTo(`${origin}/create`, 8_000);
+    const { deps, invoices } = invoiceDepsSendingTo(`${origin}/create`);
 
     expect(await requestInvoice(ctx, order.id, deps)).toMatchObject({ ok: false, error: { code: error } });
 
@@ -178,7 +179,7 @@ describe('iFirma create request on the wire', () => {
 
   it('carries the signed body with its byte length and without chunked encoding', async () => {
     const { origin, received } = await startServer(reply(400));
-    const { deps } = invoiceDepsSendingTo(`${origin}/create`, 8_000);
+    const { deps } = invoiceDepsSendingTo(`${origin}/create`);
     await requestInvoice(ctx, order.id, deps);
 
     const [create] = received;

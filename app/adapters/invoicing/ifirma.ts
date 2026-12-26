@@ -29,9 +29,7 @@ const providerResponseSchema = z.object({
   }).passthrough(),
 });
 
-const createAnswerSchema = z.object({
-  response: z.object({ Kod: z.unknown(), Identyfikator: z.unknown(), Informacja: z.unknown() }),
-});
+const createAnswerSchema = z.object({ response: z.record(z.string(), z.unknown()) });
 
 const invoiceDocumentItemSchema = z.object({
   PelnyNumer: z.string().optional(),
@@ -222,18 +220,39 @@ const parsedJson = (text: string): unknown => {
 const isUnfinishedJsonObject = (text: string): boolean =>
   text.trimStart().startsWith('{') && parsedJson(text) === null;
 
+const jsonFieldNames = (json: string): string[] =>
+  [...json.matchAll(/("[^"\\]*(?:\\.[^"\\]*)*")(\s*:)?/g)].flatMap(([, literal = '', colon]) =>
+    colon === undefined ? [] : [String(parsedJson(literal))]);
+
+const quotesCreationFieldName = (text: string): boolean => {
+  const unescaped = text.replace(/\\u([\da-f]{4})/gi, (_escape, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+  // Broken bytes, UTF-16 padding or a second level of quoting must not hide a name.
+  const quotesAndWords = unescaped.replace(/[^"\w]/g, '');
+  return /"(?:kod|identyfikator)"/i.test(quotesAndWords);
+};
+
+export const hasStrayCreationField = (text: string): boolean => {
+  const body = parsedJson(text);
+  if (body === null || typeof body === 'string') return quotesCreationFieldName(body ?? text);
+  const envelope = createAnswerSchema.safeParse(body);
+  const responseNames = envelope.success ? Object.keys(envelope.data.response) : [];
+  const expected = responseNames.filter((name) => name === 'Kod' || name === 'Identyfikator');
+  // JSON.parse keeps only the last of repeated names, so the raw text is counted.
+  const found = jsonFieldNames(text).filter((name) => /^(?:kod|identyfikator)$/i.test(name));
+  return found.length !== expected.length;
+};
+
 const isMissing = (field: unknown): boolean => field === undefined || field === null;
 
 const readCreateAnswer = (text: string) => {
   const answer = createAnswerSchema.safeParse(parsedJson(text));
-  const { Kod, Identyfikator, Informacja } = answer.success
-    ? answer.data.response
-    : { Kod: null, Identyfikator: null, Informacja: null };
+  const { Kod, Identyfikator, Informacja } = answer.success ? answer.data.response : {};
   const isBlankIdentifier = typeof Identyfikator === 'string' && Identyfikator.trim() === '';
   const hasIdentifier = !isMissing(Identyfikator) && !isBlankIdentifier;
   const isReadableIdentifier = typeof Identyfikator === 'string' || typeof Identyfikator === 'number';
   return {
     isUnfinished: isUnfinishedJsonObject(text),
+    hasStrayCreationField: hasStrayCreationField(text),
     code: typeof Kod === 'number' ? Kod : null,
     hasUnreadableCode: !isMissing(Kod) && typeof Kod !== 'number',
     hasIdentifier,
@@ -242,11 +261,10 @@ const readCreateAnswer = (text: string) => {
   };
 };
 
-const refusesCreation = (
-  status: number,
-  { code, hasUnreadableCode, hasIdentifier }: ReturnType<typeof readCreateAnswer>,
-): boolean => {
-  if (hasIdentifier || hasUnreadableCode || code === 0 || code === 100) return false;
+const refusesCreation = (status: number, answer: ReturnType<typeof readCreateAnswer>): boolean => {
+  const { code } = answer;
+  if (answer.isUnfinished || answer.hasStrayCreationField || answer.hasIdentifier) return false;
+  if (answer.hasUnreadableCode || code === 0 || code === 100) return false;
   if (code !== null && DOCUMENTED_REFUSAL_CODES.has(code)) return true;
   return status >= 400 && status < 500 && status !== 408;
 };
@@ -328,7 +346,7 @@ export const createIfirmaInvoicing = (
         );
         const answer = readCreateAnswer(await createResponse.text());
         if (!createResponse.ok || (answer.code !== null && answer.code !== 0)) {
-          if (answer.isUnfinished || !refusesCreation(createResponse.status, answer)) {
+          if (!refusesCreation(createResponse.status, answer)) {
             await input.onProviderInvoiceCreateUncertain();
             return err(creationUncertain(answer.information));
           }
@@ -341,7 +359,7 @@ export const createIfirmaInvoicing = (
               : 'issue the invoice',
           ));
         }
-        if (answer.code !== 0 || answer.providerInvoiceId === null) {
+        if (answer.code !== 0 || answer.providerInvoiceId === null || answer.hasStrayCreationField) {
           await input.onProviderInvoiceCreateUncertain();
           return err(validation(
             'iFirma returned an invalid invoice-creation response. Verify the document in iFirma before taking further action.',

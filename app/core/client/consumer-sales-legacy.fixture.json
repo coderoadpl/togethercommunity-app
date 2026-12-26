@@ -1,0 +1,49 @@
+{
+  "from": "2026-09-01",
+  "to": "2026-09-30",
+  "timezone": "Europe/Warsaw",
+  "currency": "PLN",
+  "rates": [
+    {
+      "orderCount": 0,
+      "lineCount": 0,
+      "netCents": 0,
+      "vatCents": 0,
+      "grossCents": 0,
+      "rate": 5
+    },
+    {
+      "orderCount": 0,
+      "lineCount": 0,
+      "netCents": 0,
+      "vatCents": 0,
+      "grossCents": 0,
+      "rate": 8
+    },
+    {
+      "orderCount": 0,
+      "lineCount": 0,
+      "netCents": 0,
+      "vatCents": 0,
+      "grossCents": 0,
+      "rate": 23
+    },
+    {
+      "orderCount": 0,
+      "lineCount": 0,
+      "netCents": 0,
+      "vatCents": 0,
+      "grossCents": 0,
+      "rate": "exempt"
+    }
+  ],
+  "totals": {
+    "orderCount": 0,
+    "lineCount": 0,
+    "netCents": 0,
+    "vatCents": 0,
+    "grossCents": 0
+  },
+  "orderIds": [],
+  "orders": []
+}

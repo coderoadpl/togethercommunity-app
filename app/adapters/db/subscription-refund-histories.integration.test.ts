@@ -126,6 +126,7 @@ const refundsAfterLateInvoice: { history: string; steps: Step[]; ends: Ends }[] 
   { history: 'the older renewal disputed while the newer one stays paid', steps: [...januaryPaidAfterFebruary, disputedOn('2027-01-23', 'january')], ends: active(februaryEnd, '2027-02-18') },
 ];
 
+const newestRenewalPaidAfterItsPeriod: Step[] = [decemberPaid, { on: '2027-02-20', paid: 'january', through: februaryEnd }];
 const planChangedToShorterPeriod: Step[] = [
   februaryPaid, { on: '2027-01-16', paid: 'shorter', through: secondEnd }, { on: '2027-01-17', subscription: 'second', adoptedPaidUntil: februaryEnd },
 ];
@@ -139,6 +140,8 @@ const refundsWithoutLateInvoice: { history: string; steps: Step[]; ends: Ends }[
     { history: `a ${withdrawal} of the latest payment while a second subscription pays`, steps: [...secondPaidThrough(secondEnd), februaryPaid, on('2027-01-25', 'february')], ends: canceled(februaryEnd, '2027-02-18') },
     { history: `a ${withdrawal} of an earlier payment while a second subscription pays`, steps: [decemberPaid, ...secondPaidThrough(secondEnd), februaryPaid, on('2027-01-25', 'december')], ends: active(februaryEnd, '2027-02-18') },
     { history: `a ${withdrawal} of the latest payment after its period ended`, steps: [februaryPaid, on('2027-02-20', 'february')], ends: canceled(februaryEnd, '2027-02-20') },
+    { history: `a ${withdrawal} of the newest renewal paid after its own period ended`, steps: [...newestRenewalPaidAfterItsPeriod, on('2027-02-21', 'january')], ends: canceled(februaryEnd, '2027-02-21') },
+    { history: `a ${withdrawal} of an earlier payment after the newest renewal was paid after its own period ended`, steps: [...newestRenewalPaidAfterItsPeriod, on('2027-02-21', 'december')], ends: active(februaryEnd, '2027-02-21') },
     { history: `a ${withdrawal} of the first renewal after a plan change to a shorter period`, steps: [...planChangedToShorterPeriod, on('2027-01-25', 'february')], ends: active(secondEnd, februaryEnd) },
   ]),
   { history: 'a full refund after a partial one', steps: [decemberPaid, februaryPaid, { on: '2027-01-18', partiallyRefunded: 'february' }, februaryRefunded], ends: canceled(februaryEnd, '2027-01-25') },

@@ -3615,6 +3615,25 @@ describe('paid period of a renewed subscription', () => {
     expect(refunded.subscriptions.get(refunded.subscription.id)).toMatchObject({ status: 'active', currentPeriodEnd: NEWER_END });
     expect(refunded.providerCancellations).toEqual([]);
     expect(refunded.grant().expiresAt).toBe(NEWER_ACCESS_END);
+
+    const unprovenNewer = await renewalHarness();
+    await unprovenNewer.payNewer();
+    await unprovenNewer.payOlderLate();
+    unprovenNewer.replaceRecordedEnd('in-newer', recorded);
+    await unprovenNewer.reverseNewer();
+    expect(unprovenNewer.subscriptions.get(unprovenNewer.subscription.id)).toMatchObject({ status: 'active', currentPeriodEnd: NEWER_END });
+    expect(unprovenNewer.providerCancellations).toEqual([]);
+  });
+
+  it.each(['charge.refunded', 'charge.dispute.created'] as const)('cancels the subscription when the newest renewal was paid after its own period ended and gets %s', async (type) => {
+    const h = await renewalHarness();
+    await h.pay('in-older', OLDER_END, '1998-09-01T10:00:00.000Z');
+    await h.pay('in-newer', NEWER_END, '1998-10-20T10:00:00.000Z');
+    await h.deliver(adjustmentEvent({ id: 'evt_reverse-newest', type, paymentIntentId: 'pi-in-newer' }), '1998-10-21T10:00:00.000Z');
+
+    expect(h.subscriptions.get(h.subscription.id)).toMatchObject({ status: 'canceled', currentPeriodEnd: NEWER_END });
+    expect(h.providerCancellations).toMatchObject([{ providerSubscriptionId: 'sub-1' }]);
+    expect(h.grant().expiresAt).toBe('1998-10-21T10:00:00.000Z');
   });
 });
 

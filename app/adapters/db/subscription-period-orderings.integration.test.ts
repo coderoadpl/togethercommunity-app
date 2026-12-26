@@ -426,10 +426,16 @@ const orderings: Ordering[] = [
       steps: [februaryPaid, { on: '2027-01-16', recordedEndOf: 'february', becomes }, januaryPaid], ends: { status: 'active', periodEnds: '2027-01-15', accessEnds: '2027-01-18' },
     },
     {
-      ordering: `a refund of an order with ${value} recorded period end, after it kept its period`,
-      steps: [...januaryPaidAfterFebruary, { on: '2027-01-22', recordedEndOf: 'february', becomes }, februaryRefunded], ends: canceledByRefund,
+      ordering: `accepted limit, order with ${value} recorded period end: a refund of the newer renewal, after it kept its period`,
+      steps: [...januaryPaidAfterFebruary, { on: '2027-01-22', recordedEndOf: 'february', becomes }, februaryRefunded], ends: februaryKept,
     },
   ] satisfies Ordering[]),
+  {
+    ordering: 'accepted limit, plan change to a shorter period: a full refund of the newest month, paid after its own period ended', steps: [
+      { on: '2026-12-15', paid: 'yearly', through: '2027-12-15' }, { on: '2027-02-01', providerPeriodEnds: '2027-03-01' },
+      { on: '2027-03-05', paid: 'month', through: '2027-03-01' }, refundedOn('2027-03-06', 'month'),
+    ], ends: { status: 'active', periodEnds: '2027-03-01', accessEnds: '2027-03-06' },
+  },
   {
     ordering: 'accepted limit, older period still running: an older renewal paid after a newer one', steps: [
       februaryPaid, { ...januaryPaid, through: '2027-01-25' },

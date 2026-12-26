@@ -267,13 +267,17 @@ export const ORDER_PAID_PERIOD_END_KEY = 'periodEnd';
 export const orderPaidPeriodEnd = (order: Pick<Order, 'providerObjectIds'>): string | undefined =>
   z.string().datetime().safeParse(order.providerObjectIds[ORDER_PAID_PERIOD_END_KEY]).data;
 
-const paidForEndedPeriod = (order: Order): boolean => {
+const paidLateForSupersededPeriod = (order: Order, orders: readonly Order[]): boolean => {
   const periodEnd = orderPaidPeriodEnd(order);
-  return periodEnd !== undefined && !isEarlierMoment(orderSoldAt(order), periodEnd);
+  if (periodEnd === undefined || isEarlierMoment(orderSoldAt(order), periodEnd)) return false;
+  return orders.some((other) => {
+    const otherPeriodEnd = orderPaidPeriodEnd(other);
+    return otherPeriodEnd !== undefined && isEarlierMoment(periodEnd, otherPeriodEnd);
+  });
 };
 
 export const latestOrderForRefund = (newestFirst: readonly Order[]): Order | null =>
-  newestFirst.find((order) => !paidForEndedPeriod(order)) ?? newestFirst[0] ?? null;
+  newestFirst.find((order) => !paidLateForSupersededPeriod(order, newestFirst)) ?? null;
 
 const ORDER_PROVIDER_IDENTIFIER_KEYS = ['checkoutSession', 'paymentIntent', 'charge', 'invoice', 'subscription'] as const;
 

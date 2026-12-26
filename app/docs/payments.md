@@ -2196,11 +2196,13 @@ access, and a lifetime grant stays. A refund or dispute never changes the stored
 period.
 
 When a refund or dispute asks for the latest payment of a subscription, it skips
-orders that paid for a period already over at the time of the payment. A full
-refund or dispute of the kept period therefore cancels the subscription and ends
-access, as it does without the older invoice, and refunding the older invoice
-changes neither while a newer paid period remains. If every order was paid that
-way, the newest one counts. Staff refund previews follow the same rule.
+an order that paid for a period already over at the time of the payment, but only
+when another order of the subscription records a later period end. A full refund
+or dispute of the kept period therefore cancels the subscription and ends access,
+as it does without the older invoice, and refunding the older invoice changes
+neither while a newer paid period remains. The newest renewal still counts as the
+latest payment when it was paid after its own period ended. Staff refund previews
+follow the same rule.
 
 If another subscription still pays for the product, access keeps its stored end
 after the refund or dispute, exactly as after a refund of an ordinary renewal.
@@ -2221,15 +2223,14 @@ Accepted limits:
 
 - An order stored before this rule, or one without a readable `periodEnd`, proves
   no period. The subscription follows the last paid invoice until its first
-  renewal paid under the rule, and refunds count such an order as before.
+  renewal paid under the rule. Refunds count such an order as before, and no late
+  payment is skipped because of it.
 - An older invoice paid while its own period still runs sets the period, which
   can happen after a plan change.
 - After a change to a shorter plan, a payment processed once the shorter period
   has ended keeps the longer paid period, unless the provider reported the new
-  period first.
-- A renewal paid only after its own period ended is skipped even when it is the
-  newest one. If an earlier order was paid in time, a refund of that renewal ends
-  access but does not cancel the subscription.
+  period first. In both cases a refund of that payment does not cancel the
+  subscription while the order of the longer period records a later end.
 - An older invoice paid after a full refund that did not cancel the subscription
   moves the stored period back to its own, because no paid order records the
   stored one any more.

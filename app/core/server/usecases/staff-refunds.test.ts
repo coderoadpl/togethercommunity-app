@@ -73,14 +73,25 @@ describe('staff refund preview', () => {
     providerObjectIds: { paymentIntent: 'pi_3', invoice: 'in_3', subscription: 'sub_1', periodEnd: '2026-11-22T10:00:00.000Z' },
   });
 
+  const paidInTimeThrough = (periodEnd: string): OrderListItem => recurringOrder({
+    providerObjectIds: { paymentIntent: 'pi_2', invoice: 'in_2', subscription: 'sub_1', periodEnd },
+  });
+  const newerPaidInTime = paidInTimeThrough('2026-12-22T10:00:00.000Z');
+
   it('says the same when an older invoice of the subscription was paid late in the meantime', async () => {
-    expect(await preview(recurringOrder(), { subscriptionOrders: [olderPaidLate, recurringOrder()] })).toMatchObject({ cancelsSubscription: true });
+    expect(await preview(newerPaidInTime, { subscriptionOrders: [olderPaidLate, newerPaidInTime] })).toMatchObject({ cancelsSubscription: true });
+  });
+
+  it('says the same for the newest renewal paid after its own period ended', async () => {
+    const earlier = paidInTimeThrough('2026-10-22T10:00:00.000Z');
+    expect(await preview(olderPaidLate, { subscriptionOrders: [olderPaidLate, earlier] })).toMatchObject({ cancelsSubscription: true });
+    expect(await preview(earlier, { subscriptionOrders: [olderPaidLate, earlier] })).toMatchObject({ cancelsSubscription: false });
   });
 
   it.each([
     ['a one-time order', recurringOrder({ kind: 'one_time' }), {}],
     ['an earlier invoice of the subscription', recurringOrder(), { subscriptionOrders: [recurringOrder({ id: 'order-3' }), recurringOrder()] }],
-    ['an older invoice paid after its period ended', olderPaidLate, { subscriptionOrders: [olderPaidLate, recurringOrder()] }],
+    ['an older invoice paid after its period ended', olderPaidLate, { subscriptionOrders: [olderPaidLate, newerPaidInTime] }],
     ['a subscription already canceled', recurringOrder(), { current: subscription({ status: 'canceled' }) }],
     ['a subscription the platform does not know', recurringOrder(), { current: null }],
     ['a subscription of the other payment mode', recurringOrder(), { current: subscription({ mode: 'test' }) }],

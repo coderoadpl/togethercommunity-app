@@ -359,9 +359,22 @@ describe('latest order for a refund', () => {
     expect(latestOrderForRefund([order('newest', paidAt, providerObjectIds), earlier])?.id).toBe('newest');
   });
 
-  it('falls back to the newest order when every order paid for an ended period', () => {
-    const late = (id: string) => order(id, '2027-01-20T10:00:00.000Z', { periodEnd });
-    expect(latestOrderForRefund([late('newest'), late('older')])?.id).toBe('newest');
+  const latePaid = (id: string, end: string) => order(id, '2027-03-20T10:00:00.000Z', { periodEnd: end });
+
+  it.each([
+    ['records the latest period end', [latePaid('newest', '2027-02-15T10:00:00.000Z'), order('older', periodEnd, { periodEnd })], 'newest'],
+    ['is the only one', [latePaid('newest', periodEnd)], 'newest'],
+    ['records the same period end as another one', [latePaid('newest', periodEnd), latePaid('older', periodEnd)], 'newest'],
+    ['stands before an order without a recorded period end', [latePaid('newest', periodEnd), order('older', '2027-01-10T10:00:00.000Z')], 'newest'],
+    ['stands before an order with an unreadable period end', [latePaid('newest', periodEnd), order('older', '2027-01-10T10:00:00.000Z', { periodEnd: 'next month' })], 'newest'],
+  ] as const)('takes the newest order paid after its period ended when it %s', (_label, newestFirst, latest) => {
+    expect(latestOrderForRefund(newestFirst)?.id).toBe(latest);
+  });
+
+  it('takes the latest recorded period end among several orders paid after their periods ended', () => {
+    expect(latestOrderForRefund([
+      latePaid('january', '2027-02-15T10:00:00.000Z'), latePaid('february', '2027-03-15T10:00:00.000Z'), latePaid('december', periodEnd),
+    ])?.id).toBe('february');
   });
 
   it('finds nothing without orders', () => {

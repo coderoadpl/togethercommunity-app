@@ -2,7 +2,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
-import { err, internal, memberSubscriptionSchema, ok, orderSchema, type Identity } from '#core/domain/index.js';
+import { err, graceExpiresAt, internal, memberSubscriptionSchema, ok, orderSchema, type Identity } from '#core/domain/index.js';
 import {
   createOrRenewGrant, fulfillStripeWebhook, m2mAdoptStripeSubscription, previewStaffRefund, type PaymentProvider, type PaymentTransactionPort, type PaymentWebhookEvent, type ProductGrantRepository, type StripeWebhookDeps,
 } from '#core/server/index.js';
@@ -475,36 +475,37 @@ it.each([{ renewal: true }, { renewal: false }])('records the same order for a f
   expect(await settle('retry')).toEqual({ settled: direct, createdAt: failedAt });
 });
 
-it('serializes the settlement of two failed invoices of one subscription on the payment settlement lock', async () => {
+const queueBehindHeldTransaction = async <First, Second>(
+  first: (held: PaymentTransactionPort) => Promise<First>,
+  second: () => Promise<Second>,
+  heldTransaction = 1,
+): Promise<[First, Second]> => {
   const { db } = database;
   const port = createPaymentTransactionPort(db);
   let release: () => void = () => undefined;
   const released = new Promise<void>((resolve) => { release = resolve; });
   let notifySettled: () => void = () => undefined;
   const firstSettled = new Promise<void>((resolve) => { notifySettled = resolve; });
+  let started = 0;
   const held: PaymentTransactionPort = {
     run: (operation, id) => port.run(async (transaction) => {
+      started += 1;
+      const holds = started === heldTransaction;
       const result = await operation(transaction);
-      notifySettled();
-      await released;
+      if (holds) {
+        notifySettled();
+        await released;
+      }
       return result;
     }, id),
   };
-  const f = await invoiceFixture('concurrent-settlement');
-  const settlement = (invoiceId: string, type: 'invoice.paid' | 'invoice.payment_failed') =>
-    f.event(`evt_${invoiceId}_${type}`, type, invoiceId, { renewsSubscription: false });
-  for (const invoiceId of ['in_concurrent_first', 'in_concurrent_second']) {
-    expect(await f.deliver(settlement(invoiceId, 'invoice.payment_failed'))).toEqual(ok({ processed: true }));
-  }
-  expect((await f.state('in_concurrent_first')).subscription).toMatchObject({ status: 'past_due' });
-
   const settlementLockKey = sql`hashtextextended(${`payment-settlement:${tenantId}`}, 0)`;
-  const firstPaid = f.deliver(settlement('in_concurrent_first', 'invoice.paid'), held);
-  let secondPaid: ReturnType<typeof f.deliver> | undefined;
+  const firstResult = first(held);
+  let secondResult: Promise<Second> | undefined;
   try {
     await firstSettled;
     expect(await db.execute(sql`select pg_try_advisory_xact_lock(${settlementLockKey}) as free`)).toMatchObject({ rows: [{ free: false }] });
-    secondPaid = f.deliver(settlement('in_concurrent_second', 'invoice.paid'));
+    secondResult = second();
     await vi.waitFor(async () => {
       expect(await db.execute(sql`select exists (
         select 1 from pg_locks where database = (select oid from pg_database where datname = current_database())
@@ -515,7 +516,22 @@ it('serializes the settlement of two failed invoices of one subscription on the 
   } finally {
     release();
   }
-  expect(await Promise.all([firstPaid, secondPaid])).toEqual([ok({ processed: true }), ok({ processed: true })]);
+  return await Promise.all([firstResult, secondResult]);
+};
+
+it('serializes the settlement of two failed invoices of one subscription on the payment settlement lock', async () => {
+  const f = await invoiceFixture('concurrent-settlement');
+  const settlement = (invoiceId: string, type: 'invoice.paid' | 'invoice.payment_failed') =>
+    f.event(`evt_${invoiceId}_${type}`, type, invoiceId, { renewsSubscription: false });
+  for (const invoiceId of ['in_concurrent_first', 'in_concurrent_second']) {
+    expect(await f.deliver(settlement(invoiceId, 'invoice.payment_failed'))).toEqual(ok({ processed: true }));
+  }
+  expect((await f.state('in_concurrent_first')).subscription).toMatchObject({ status: 'past_due' });
+
+  expect(await queueBehindHeldTransaction(
+    (held) => f.deliver(settlement('in_concurrent_first', 'invoice.paid'), held),
+    () => f.deliver(settlement('in_concurrent_second', 'invoice.paid')),
+  )).toEqual([ok({ processed: true }), ok({ processed: true })]);
   expect(await f.state('in_concurrent_first')).toMatchObject({ subscription: { status: 'active' }, orders: [{ status: 'paid' }] });
   expect((await f.state('in_concurrent_second')).orders).toMatchObject([{ status: 'paid' }]);
 });
@@ -536,6 +552,62 @@ const accessOwner = async (name: string, storedExpiry: string | null | undefined
     .where(eq(productGrants.memberId, owner.memberId));
   return { owner, grantUntil, grants };
 };
+
+const LATER_PERIOD_END = '2027-02-15T10:00:00.000Z';
+const AFTER_NEXT_PERIOD = '2027-01-20T10:00:00.000Z';
+
+const renewalsFixture = async (name: string) => {
+  const { owner, grants } = await accessOwner(name, graceExpiresAt(PERIOD_END));
+  const f = await invoiceFixture(name, {}, owner);
+  const olderInvoice = `in_${name}_older`;
+  const newerInvoice = `in_${name}_newer`;
+  f.h.setNow(AFTER_NEXT_PERIOD);
+  const accessEnd = async () => (await grants()).map(({ expiresAt }) => new Date(expiresAt ?? expect.fail('access without an end')).toISOString());
+  return {
+    ...f, olderInvoice, newerInvoice, accessEnd,
+    olderPaid: f.event(`evt_${name}_older`, 'invoice.paid', olderInvoice, { periodEnd: NEXT_PERIOD_END }),
+    newerPaid: f.event(`evt_${name}_newer`, 'invoice.paid', newerInvoice, { periodEnd: LATER_PERIOD_END }),
+  };
+};
+
+it.each(['older', 'newer'] as const)('keeps the later paid period when the %s of two renewals settles first and the other waits for it', async (settlesFirst) => {
+  const f = await renewalsFixture(`renewal-race-${settlesFirst}`);
+  const [first, second] = settlesFirst === 'older' ? [f.olderPaid, f.newerPaid] : [f.newerPaid, f.olderPaid];
+
+  expect(await queueBehindHeldTransaction((held) => f.deliver(first, held), () => f.deliver(second)))
+    .toEqual([ok({ processed: true }), ok({ processed: true })]);
+
+  expect((await f.state('')).subscription).toMatchObject({ status: 'active', currentPeriodEnd: LATER_PERIOD_END });
+  expect(await f.accessEnd()).toEqual([graceExpiresAt(LATER_PERIOD_END)]);
+  expect((await f.state(f.olderInvoice)).orders).toMatchObject([{ status: 'paid', providerObjectIds: { periodEnd: NEXT_PERIOD_END } }]);
+  expect((await f.state(f.newerInvoice)).orders).toMatchObject([{ status: 'paid', providerObjectIds: { periodEnd: LATER_PERIOD_END } }]);
+});
+
+it.each([
+  { settlesFirst: 'renewal', status: 'active', currentPeriodEnd: NEXT_PERIOD_END },
+  { settlesFirst: 'refund', status: 'canceled', currentPeriodEnd: LATER_PERIOD_END },
+] as const)('never leaves a refunded period as the access end when the $settlesFirst settles first and the other waits for it', async ({ settlesFirst, status, currentPeriodEnd }) => {
+  const name = `refund-race-${settlesFirst}`;
+  const refundedAt = '2027-01-21T10:00:00.000Z';
+  const f = await renewalsFixture(name);
+  expect(await f.deliver(f.newerPaid)).toEqual(ok({ processed: true }));
+  expect(await f.accessEnd()).toEqual([graceExpiresAt(LATER_PERIOD_END)]);
+  f.h.setNow(refundedAt);
+  const refund: PaymentWebhookEvent = {
+    id: `evt_${name}_refund`, type: 'charge.refunded', objectId: `ch_${name}`, mode: 'live', livemode: true, checkoutSession: null,
+    adjustment: { invoiceId: f.newerInvoice, chargeId: `ch_${name}`, paymentIntentId: null, refund: { full: true, amountRefundedCents: 2900, amountCents: 2900 } },
+  };
+  const settlementAfterCancellation = 2;
+
+  expect(await (settlesFirst === 'renewal'
+    ? queueBehindHeldTransaction((held) => f.deliver(f.olderPaid, held), () => f.deliver(refund))
+    : queueBehindHeldTransaction((held) => f.deliver(refund, held), () => f.deliver(f.olderPaid), settlementAfterCancellation)))
+    .toEqual([ok({ processed: true }), ok({ processed: true })]);
+
+  expect((await f.state('')).subscription).toMatchObject({ status, currentPeriodEnd });
+  expect(await f.accessEnd()).toEqual([refundedAt]);
+  expect((await f.state(f.newerInvoice)).orders).toMatchObject([{ status: 'refunded' }]);
+});
 
 it.each(['customer.subscription.updated', 'customer.subscription.deleted'] as const)('keeps a lifetime grant staff gave while %s waited for the grant', async (type) => {
   const name = `lifetime-${type.endsWith('deleted') ? 'deleted' : 'updated'}`;

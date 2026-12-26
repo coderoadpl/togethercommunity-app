@@ -20,6 +20,8 @@ import {
   listOrdersQuerySchema,
   newProductPriceSchema,
   nextPeriodEnd,
+  orderPaidPeriodEnd,
+  orderProviderIdentifiers,
   productPriceSchema,
 } from './commerce.js';
 
@@ -312,5 +314,21 @@ describe('order payment timestamp schemas', () => {
     expect(schema.shape.paidAt.parse(undefined)).toBeUndefined();
     expect(schema.shape.paidAt.safeParse('2026-10-13').success).toBe(false);
     expect(schema.shape.paidAt.safeParse('invalid').success).toBe(false);
+  });
+});
+
+describe('paid period end of an order', () => {
+  const periodEnd = '2027-02-15T10:00:00.000Z';
+
+  it('reads the recorded period end', () => {
+    expect(orderPaidPeriodEnd({ providerObjectIds: { invoice: 'in_1', periodEnd } })).toBe(periodEnd);
+  });
+
+  it.each([{}, { periodEnd: '' }, { periodEnd: 'next month' }, { periodEnd: '2027-02-15' }])('reads no period end from %j', (providerObjectIds) => {
+    expect(orderPaidPeriodEnd({ providerObjectIds })).toBeUndefined();
+  });
+
+  it('is never a provider identifier', () => {
+    expect(orderProviderIdentifiers({ invoice: 'in_1', periodEnd })).toEqual({ invoice: 'in_1' });
   });
 });

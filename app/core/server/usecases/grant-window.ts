@@ -24,6 +24,7 @@ interface GrantWindowInput {
   memberId: string;
   productId: string;
   expiresAt: string | null;
+  neverShortens?: boolean;
   source?: GrantSource;
 }
 
@@ -38,10 +39,11 @@ const writeGrantWindow = async (
 
   if (existing) {
     const renewed = isActive(existing, now);
-    if (lostFirstGrant && lastsAtLeastUntil(existing, input.expiresAt)) return { grantId: existing.id, renewed };
+    const lastsLongEnough = lastsAtLeastUntil(existing, input.expiresAt);
+    if (lostFirstGrant && lastsLongEnough) return { grantId: existing.id, renewed };
     const written = await deps.grants.setGrantWindow(tenantId, existing.id, {
       startsAt: renewed ? existing.startsAt : now,
-      expiresAt: input.expiresAt,
+      expiresAt: input.neverShortens === true && lastsLongEnough ? existing.expiresAt : input.expiresAt,
       occurredAt: now,
       expected: existing,
     });

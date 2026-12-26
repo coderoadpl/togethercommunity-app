@@ -38,6 +38,8 @@ export const isEarlierMoment = (left: string, right: string): boolean => Date.pa
 export const isSameMoment = (left: string | null, right: string | null): boolean =>
   left === right || (left !== null && right !== null && Date.parse(left) === Date.parse(right));
 
+export const laterMoment = (left: string, right: string): string => (isEarlierMoment(left, right) ? right : left);
+
 export const memberGrantSchema = z.object({
   mode: stripeModeSchema.default('live'),
   id: z.string(),

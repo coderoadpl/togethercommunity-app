@@ -3013,6 +3013,7 @@ describe('fulfillStripeWebhook', () => {
         invoice: 'in-renewal',
         subscription: 'sub-1',
         [correlation]: chargeId ?? paymentIntentId,
+        periodEnd: '1998-09-14T10:00:00.000Z',
       });
       expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-09-17T10:00:00.000Z');
 
@@ -3434,6 +3435,155 @@ describe('fulfillStripeWebhook', () => {
       expect(Array.from(h.grants.values())[0]?.expiresAt).toBe(now);
     },
   );
+});
+
+describe('paid period of a renewed subscription', () => {
+  const OLDER_END = '1998-09-14T10:00:00.000Z';
+  const NEWER_END = '1998-10-14T10:00:00.000Z';
+  const NEWER_ACCESS_END = '1998-10-17T10:00:00.000Z';
+  const NEWER_PAID_AT = '1998-09-15T10:00:00.000Z';
+  const OLDER_PAID_AT = '1998-09-20T10:00:00.000Z';
+  const REFUNDED_AT = '1998-09-21T10:00:00.000Z';
+
+  const renewalHarness = async () => {
+    const h = await subscribedHarness();
+    const deliver = async (event: PaymentWebhookEvent, at: string) => {
+      h.setNow(at);
+      expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    };
+    const pay = (invoiceId: string, periodEnd: string, at: string, subscriptionId = 'sub-1') =>
+      deliver(invoiceEvent({ id: `evt-${invoiceId}-paid`, type: 'invoice.paid', invoiceId, subscriptionId, periodEnd }), at);
+    const orderOf = (invoiceId: string): Order =>
+      h.orders.find((order) => order.providerObjectIds['invoice'] === invoiceId) ?? expect.fail(`no order for ${invoiceId}`);
+    const grant = (): ProductGrant => Array.from(h.grants.values())[0] ?? expect.fail('no grant');
+    return {
+      ...h, deliver, pay, orderOf, grant,
+      payNewer: () => pay('in-newer', NEWER_END, NEWER_PAID_AT),
+      payOlderLate: () => pay('in-older', OLDER_END, OLDER_PAID_AT),
+      reverseNewer: (type: 'charge.refunded' | 'charge.dispute.created' = 'charge.refunded') =>
+        deliver(adjustmentEvent({ id: 'evt_reverse-newer', type, paymentIntentId: 'pi-in-newer' }), REFUNDED_AT),
+      storedPeriodEnd: () => h.subscriptions.get(h.subscription.id)?.currentPeriodEnd,
+      setStoredPeriodEnd: (currentPeriodEnd: string) => { h.subscriptions.set(h.subscription.id, { ...h.subscription, currentPeriodEnd }); },
+      setAccessEnd: (expiresAt: string | null) => { for (const [key, stored] of h.grants) h.grants.set(key, { ...stored, expiresAt }); },
+      replaceRecordedEnd: (invoiceId: string, recorded: { periodEnd?: string }) => {
+        const order = orderOf(invoiceId);
+        const references = Object.fromEntries(Object.entries(order.providerObjectIds).filter(([key]) => key !== 'periodEnd'));
+        h.orders[h.orders.indexOf(order)] = { ...order, providerObjectIds: { ...references, ...recorded } };
+      },
+    };
+  };
+
+  it('keeps the stored period when an older renewal invoice is paid after a newer one', async () => {
+    const h = await renewalHarness();
+    await h.payNewer();
+    await h.payOlderLate();
+
+    expect(h.storedPeriodEnd()).toBe(NEWER_END);
+    expect(h.grant().expiresAt).toBe(NEWER_ACCESS_END);
+  });
+
+  it('records the paid period end on a renewal order', async () => {
+    const h = await renewalHarness();
+    await h.payNewer();
+
+    expect(h.orderOf('in-newer').providerObjectIds).toEqual({
+      invoice: 'in-newer', subscription: 'sub-1', paymentIntent: 'pi-in-newer', charge: 'ch-in-newer', periodEnd: NEWER_END,
+    });
+  });
+
+  it('records the paid period end on a settled failed order', async () => {
+    const h = await renewalHarness();
+    await h.deliver(invoiceEvent({ id: 'evt-newer-failed', type: 'invoice.payment_failed', invoiceId: 'in-newer', subscriptionId: 'sub-1' }), NEWER_PAID_AT);
+    expect(h.orderOf('in-newer')).toMatchObject({ status: 'failed' });
+    expect(h.orderOf('in-newer').providerObjectIds).not.toHaveProperty('periodEnd');
+    await h.payNewer();
+
+    expect(h.orderOf('in-newer')).toMatchObject({ status: 'paid', providerObjectIds: { periodEnd: NEWER_END } });
+  });
+
+  it('does not keep a stored period that no paid order records', async () => {
+    const h = await renewalHarness();
+    h.setStoredPeriodEnd(NEWER_END);
+    await h.payOlderLate();
+
+    expect(h.storedPeriodEnd()).toBe(OLDER_END);
+  });
+
+  it('moves the period for an invoice whose period has not ended yet', async () => {
+    const h = await renewalHarness();
+    await h.pay('in-yearly', '1999-09-14T10:00:00.000Z', NEWER_PAID_AT);
+    await h.pay('in-monthly', NEWER_END, OLDER_PAID_AT);
+
+    expect(h.storedPeriodEnd()).toBe(NEWER_END);
+    expect(h.grant().expiresAt).toBe(NEWER_ACCESS_END);
+  });
+
+  it('keeps a lifetime grant when an older invoice is paid', async () => {
+    const h = await renewalHarness();
+    await h.payNewer();
+    h.setAccessEnd(null);
+    await h.payOlderLate();
+
+    expect(h.grant().expiresAt).toBeNull();
+  });
+
+  it.each(['charge.refunded', 'charge.dispute.created'] as const)('falls back to the last paid period when the kept period gets %s', async (type) => {
+    const h = await renewalHarness();
+    await h.payNewer();
+    await h.payOlderLate();
+    await h.reverseNewer(type);
+
+    expect(h.orderOf('in-newer').status).toBe('refunded');
+    expect(h.storedPeriodEnd()).toBe(OLDER_END);
+    expect(h.grant().expiresAt).toBe(REFUNDED_AT);
+  });
+
+  const sharedAccessHarness = async () => {
+    const h = await renewalHarness();
+    await h.deliver(completedEvent({ id: 'evt-second', objectId: 'cs-2', priceId: 'price-monthly', subscriptionId: 'sub-2', paymentIntentId: 'pi-2' }), NEWER_PAID_AT);
+    await h.pay('in-second', '1998-10-01T10:00:00.000Z', NEWER_PAID_AT, 'sub-2');
+    await h.payNewer();
+    await h.payOlderLate();
+    expect(h.grant().expiresAt).toBe(NEWER_ACCESS_END);
+    return h;
+  };
+
+  it('ends shared access at what the remaining subscription justifies when a kept period is refunded', async () => {
+    const h = await sharedAccessHarness();
+    await h.reverseNewer();
+
+    expect(h.storedPeriodEnd()).toBe(OLDER_END);
+    expect(h.grant().expiresAt).toBe('1998-10-04T10:00:00.000Z');
+  });
+
+  it('leaves a staff window that differs from the automatic expiry untouched when a kept period is refunded', async () => {
+    const h = await sharedAccessHarness();
+    const staffEnd = '1998-10-10T10:00:00.000Z';
+    h.setAccessEnd(staffEnd);
+    await h.reverseNewer();
+
+    expect(h.storedPeriodEnd()).toBe(OLDER_END);
+    expect(h.grant().expiresAt).toBe(staffEnd);
+  });
+
+  it.each([
+    ['no', {}],
+    ['an unreadable', { periodEnd: 'next month' }],
+  ] as const)('treats an order with %s recorded period end as before', async (_label, recorded) => {
+    const paidLate = await renewalHarness();
+    await paidLate.payNewer();
+    paidLate.replaceRecordedEnd('in-newer', recorded);
+    await paidLate.payOlderLate();
+    expect(paidLate.storedPeriodEnd()).toBe(OLDER_END);
+
+    const refunded = await renewalHarness();
+    await refunded.payNewer();
+    await refunded.payOlderLate();
+    refunded.replaceRecordedEnd('in-newer', recorded);
+    await refunded.reverseNewer();
+    expect(refunded.storedPeriodEnd()).toBe(NEWER_END);
+    expect(refunded.grant().expiresAt).toBe(NEWER_ACCESS_END);
+  });
 });
 
 describe('staff refunds on charge.refunded', () => {

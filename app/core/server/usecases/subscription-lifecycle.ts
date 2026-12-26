@@ -1,4 +1,5 @@
 import {
+  ORDER_PAID_PERIOD_END_KEY,
   graceExpiresAt,
   isEarlierMoment,
   nextPeriodEnd,
@@ -146,12 +147,13 @@ export interface InvoiceCycleInput {
   subscription: MemberSubscription;
   providerObjectIds: Record<string, string>;
   paidOrder?: Order;
-  settleFailedOrder?: (tenantId: string, settlement: OrderSettlement) => Promise<Order>;
+  settleFailedOrder?: (tenantId: string, settlement: OrderSettlement, periodEnd: string) => Promise<Order>;
   billing?: BillingData | null;
   invoiceRequested?: boolean | null;
   amountCents?: number;
   currency?: string;
   periodEnd?: string;
+  storedPeriodIsPaid?: boolean;
 }
 
 const renewalOrderSettlement = (
@@ -178,11 +180,14 @@ export const renewSubscriptionPeriod = async (
   const now = deps.clock.nowIso();
   const price = await deps.prices.findById(tenantId, input.subscription.priceId);
   const base = input.subscription.currentPeriodEnd > now ? input.subscription.currentPeriodEnd : now;
-  const periodEnd = input.periodEnd ?? nextPeriodEnd(base, price?.interval ?? 'month', price?.intervalCount ?? 1);
+  const invoicePeriodEnd = input.periodEnd ?? nextPeriodEnd(base, price?.interval ?? 'month', price?.intervalCount ?? 1);
+  const storedPeriodEnd = input.subscription.currentPeriodEnd;
+  const invoicePeriodHasEnded = !isEarlierMoment(now, invoicePeriodEnd);
+  const keepsStoredPeriod = input.storedPeriodIsPaid === true && invoicePeriodHasEnded && isEarlierMoment(invoicePeriodEnd, storedPeriodEnd);
   const subscription: MemberSubscription = {
     ...input.subscription,
     status: 'active',
-    currentPeriodEnd: periodEnd,
+    currentPeriodEnd: keepsStoredPeriod ? storedPeriodEnd : invoicePeriodEnd,
     updatedAt: now,
   };
   await deps.subscriptions.update(tenantId, subscription);
@@ -192,7 +197,8 @@ export const renewSubscriptionPeriod = async (
       mode: subscription.mode,
       memberId: subscription.memberId,
       productId: subscription.productId,
-      expiresAt: graceExpiresAt(periodEnd),
+      expiresAt: graceExpiresAt(invoicePeriodEnd),
+      neverShortens: keepsStoredPeriod,
       source: grantSourceFor(subscription.provider),
     },
     deps,
@@ -209,12 +215,12 @@ export const renewSubscriptionPeriod = async (
         kind: 'recurring',
         status: 'paid',
         provider: subscription.provider,
-        providerObjectIds: input.providerObjectIds,
+        providerObjectIds: { ...input.providerObjectIds, [ORDER_PAID_PERIOD_END_KEY]: invoicePeriodEnd },
         ...settlement,
       },
       deps,
     )
-    : await input.settleFailedOrder(tenantId, settlement));
+    : await input.settleFailedOrder(tenantId, settlement, invoicePeriodEnd));
   return { subscription, order };
 };
 

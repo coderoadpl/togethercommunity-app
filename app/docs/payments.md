@@ -2188,6 +2188,32 @@ settle the payment and links, in this order, the account page with its support
 form open (`/account?support=open`) when the workspace has a support e-mail, the
 workspace support page, or the workspace home page; it never promises a retry.
 
+Every paid renewal order records the period end its invoice paid, as `periodEnd`
+in its provider object IDs; it is a date, never a provider identifier. When a
+renewal invoice whose own period has already ended is paid after a later period
+was paid, the later period and its access stay. The payment never shortens
+access, and a lifetime grant stays. When the period kept this way is fully
+refunded or disputed, the subscription falls back to the period of its most
+recently paid remaining order. If another subscription still pays for the
+access, an expiry the platform set for the refunded period moves back to what
+that subscription justifies; an expiry staff set to another moment stays.
+
+Accepted limits:
+
+- An order stored before this rule, or one without a readable `periodEnd`, proves
+  no period. The subscription follows the last paid invoice until its first
+  renewal paid under the rule.
+- An older invoice paid while its own period still runs sets the period, which
+  can happen after a plan change.
+- After a change to a shorter plan, a payment processed once the shorter period
+  has ended keeps the longer paid period, unless the provider reported the new
+  period first.
+- If the provider shortens the kept period before its refund or dispute, access
+  can last until the shortened end.
+- A staff expiry equal to the automatic one to the moment counts as automatic.
+- When one period was paid twice, or a proration was paid last, refunds can move
+  the subscription back to an earlier period than the remaining payments cover.
+
 ## Adopting existing Stripe subscriptions
 
 Adoption connects a live subscription in the tenant's existing Stripe account to

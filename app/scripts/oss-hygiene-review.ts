@@ -3,13 +3,16 @@ import { randomBytes } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { collectDiff, detectors, InvalidPathError, isUtf8, logLocation, parsePolicy } from './oss-hygiene.js';
-import type { Change, LogOrigin, Patch } from './oss-hygiene.js';
+import { findEvaluatedRanges, githubApi, parseEvaluatedRanges, PROMPT_PATH, uncheckedRemainder } from './oss-hygiene-evidence.js';
+import type { EvaluatedRange } from './oss-hygiene-evidence.js';
+import { collectDiffByCommit, detectors, InvalidPathError, isUtf8, logLocation, parsePolicy } from './oss-hygiene.js';
+import type { Change, CollectedChange, LogOrigin, Patch, Policy } from './oss-hygiene.js';
 
 export const INPUT_BYTE_CAP = 150_000;
 export const MAX_PARTS = 8;
 const PATCH_BATCH_BYTES = 12_000;
 const MAX_LOGGED_LINE = 999_999;
+const RELEASE_BASES: readonly unknown[] = ['main', 'staging'];
 export const findingCategories: readonly string[] = [...detectors, 'deployment', 'personal-data', 'private-repository', 'incomplete-input'];
 export const verdictSchema = {
   type: 'object', additionalProperties: false,
@@ -44,6 +47,8 @@ export function classifyVerdict(raw: string, outcome: string): 'pass' | 'block' 
     return value.verdict === 'pass' && value.findings.length === 0 && outcome === 'success' ? 'pass' : 'infra';
   } catch { return 'infra'; }
 }
+
+class InputSizeError extends Error {}
 
 export type ReviewPart = { files: { name: string; content: string }[]; paths: string[] };
 const bytes = (value: string) => Buffer.byteLength(value, 'utf8');
@@ -96,7 +101,7 @@ export function partitionChange(change: Change): ReviewPart[] {
     ...emptyPart().files,
   ], paths: [] }];
   const size = (part: ReviewPart) => indexedPart(part, parts.length - 1, MAX_PARTS).files.reduce((sum, file) => sum + bytes(file.content), 0);
-  if (parts.some((part) => size(part) > INPUT_BYTE_CAP)) throw new Error('Review metadata exceeds the bounded input size.');
+  if (parts.some((part) => size(part) > INPUT_BYTE_CAP)) throw new InputSizeError('Review metadata exceeds the bounded input size.');
   const chunks = [
     ...change.patches.flatMap((patch) => splitPatch(patch, INPUT_BYTE_CAP).map((piece) => ({ ...piece, transient: false }))),
     ...change.transient.flatMap((patch) => splitPatch(patch, INPUT_BYTE_CAP).map((piece) => ({ ...piece, transient: true }))),
@@ -129,9 +134,9 @@ export function partitionChange(change: Change): ReviewPart[] {
         chunks.unshift(...splitPatch(chunk, room).map((piece) => ({ ...piece, transient: chunk.transient })));
         continue;
       }
-      if (!part.paths.length && parts.length > 1) throw new Error('Review manifest exceeds the bounded input size.');
+      if (!part.paths.length && parts.length > 1) throw new InputSizeError('Review manifest exceeds the bounded input size.');
       parts.push(emptyPart());
-      if (parts.length > MAX_PARTS) throw new Error('OSS hygiene AI input exceeds eight parts; maintainer review is required.');
+      if (parts.length > MAX_PARTS) throw new InputSizeError('OSS hygiene AI input exceeds eight parts; maintainer review is required.');
       chunks.unshift(chunk);
       continue;
     }
@@ -158,6 +163,13 @@ export function aiDisposition(event: unknown, eventName: string, repository: str
   return openPr ? 'open-pr' : 'evaluate';
 }
 
+export function isReleasePullRequest(event: unknown, eventName: string, repository: string): boolean {
+  if (eventName !== 'pull_request_target' || !record(event) || !record(event.pull_request)) return false;
+  const { head, base } = event.pull_request;
+  return record(head) && record(head.repo) && head.repo.full_name === repository
+    && record(base) && record(base.repo) && base.repo.full_name === repository && RELEASE_BASES.includes(base.ref);
+}
+
 function output(name: string, value: string): void {
   const destination = process.env.GITHUB_OUTPUT;
   if (!destination) throw new Error('GITHUB_OUTPUT is required');
@@ -169,30 +181,58 @@ function eventInput(): unknown {
   return JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH ?? '', 'utf8'));
 }
 
-function plan(): void {
+async function plan(): Promise<void> {
   const disposition = aiDisposition(eventInput(), process.env.GITHUB_EVENT_NAME ?? '', process.env.GITHUB_REPOSITORY ?? '', process.env.OPEN_PR === 'true');
   output('mode', disposition);
   if (disposition !== 'evaluate') { output('planned', 'true'); return; }
-  const parts = partitionChange(changeInput());
+  const input = changeInput();
+  const evaluated = fitsReview(input.collected.change) ? [] : await releaseEvidence(input);
+  const parts = partitionChange(changeToReview(input, evaluated));
+  output('evidence', evaluated.length === 0 ? '' : JSON.stringify(evaluated));
   output('matrix', JSON.stringify({ part: parts.map((_, index) => index + 1) }));
   output('count', String(parts.length));
   output('planned', 'true');
 }
 
-function changeInput(): Change {
+function fitsReview(change: Change): boolean {
+  try { return partitionChange(change).length > 0; } catch (error) {
+    if (error instanceof InputSizeError) return false;
+    throw error;
+  }
+}
+
+type ChangeInput = { root: string; base: string; head: string; policy: Policy; collected: CollectedChange };
+
+async function releaseEvidence({ root, base, head }: ChangeInput): Promise<EvaluatedRange[]> {
+  const token = process.env.GH_TOKEN ?? '';
+  const repository = process.env.GITHUB_REPOSITORY ?? '';
+  if (token === '' || !isReleasePullRequest(eventInput(), process.env.GITHUB_EVENT_NAME ?? '', repository)) return [];
+  const read = githubApi(token, process.env.GITHUB_API_URL ?? 'https://api.github.com');
+  return findEvaluatedRanges({ root, base, head, repository, trustedPrompt: readFileSync(join(root, PROMPT_PATH)), read });
+}
+
+function changeToReview(input: ChangeInput, evaluated: readonly EvaluatedRange[]): Change {
+  if (evaluated.length === 0) return input.collected.change;
+  const { change, commits, uncheckedCommits } = uncheckedRemainder({ ...input, evaluated });
+  console.log(`OSS hygiene AI: evaluated pull requests: ${String(evaluated.length)}; commits left to evaluate: ${String(uncheckedCommits)} of ${String(commits)}.`);
+  return change;
+}
+
+function changeInput(): ChangeInput {
   const event = eventInput();
   if (!record(event)) throw new Error('Invalid event');
   const pr = record(event.pull_request) ? event.pull_request : undefined;
   const metadata = pr === undefined ? '' : JSON.stringify({ title: pr.title, body: pr.body ?? '' });
   const policy = parsePolicy(JSON.parse(readFileSync(join(process.cwd(), '.github/oss-hygiene/policy.json'), 'utf8')));
-  return collectDiff(process.cwd(), process.env.SCAN_BASE ?? '', process.env.HEAD_SHA ?? '', metadata, policy);
+  const revisions = { root: process.cwd(), base: process.env.SCAN_BASE ?? '', head: process.env.HEAD_SHA ?? '' };
+  return { ...revisions, policy, collected: collectDiffByCommit(revisions.root, revisions.base, revisions.head, metadata, policy) };
 }
 
 function prepare(): void {
   const root = process.cwd();
   if (!process.env.RUNNER_TEMP) throw new Error('RUNNER_TEMP is required');
   const directory = join(process.env.RUNNER_TEMP, 'oss-hygiene-input');
-  const change = changeInput();
+  const change = changeToReview(changeInput(), parseEvaluatedRanges(process.env.EVIDENCE ?? ''));
   const parts = partitionChange(change);
   const index = Number(process.env.PART) - 1;
   const part = parts[index];
@@ -266,9 +306,9 @@ function classify(): void {
   }
 }
 
-export function main(mode: string | undefined): number {
+export async function main(mode: string | undefined): Promise<number> {
   try {
-    if (mode === 'plan') plan();
+    if (mode === 'plan') await plan();
     else if (mode === 'prepare') prepare();
     else if (mode === 'classify') classify();
     else if (mode === 'gate') {
@@ -288,5 +328,5 @@ export function main(mode: string | undefined): number {
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exitCode = main(process.argv[2]);
+  process.exitCode = await main(process.argv[2]);
 }

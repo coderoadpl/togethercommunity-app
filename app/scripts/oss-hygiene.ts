@@ -24,6 +24,9 @@ export type Change = {
   lines: TextLine[]; patches: Patch[]; transient: Patch[]; messages: string; pullRequest: string; skipped: string[]; paths: string[];
 };
 
+export type CommitAdditions = { sha: string; message: string; additions: { path: string; text: string }[] };
+export type CollectedChange = { change: Change; commits: CommitAdditions[] };
+
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const nonempty = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
@@ -311,7 +314,7 @@ function gitTree(root: string, sha: string): Tree {
 }
 const treeEntries = (root: string, sha: string) => gitTree(root, sha).entries;
 
-function contentLines(root: string, sha: string, path: string, policy: Policy, skipped: Set<string>): TextLine[] {
+export function contentLines(root: string, sha: string, path: string, policy: Policy, skipped: Set<string>): TextLine[] {
   const entries = treeEntries(root, sha);
   const entry = entries.find((item) => item.path === path);
   if (entry === undefined) return [];
@@ -373,7 +376,7 @@ function patchAdditions(path: string, patch: string): TextLine[] {
   return lines;
 }
 
-function novelLines(lines: readonly TextLine[], previous: readonly TextLine[]): TextLine[] {
+export function novelLines(lines: readonly TextLine[], previous: readonly TextLine[]): TextLine[] {
   const counts = new Map<string, number>();
   for (const line of previous) counts.set(line.text, (counts.get(line.text) ?? 0) + 1);
   return lines.filter((line) => {
@@ -386,6 +389,10 @@ function novelLines(lines: readonly TextLine[], previous: readonly TextLine[]): 
 }
 
 export function collectDiff(root: string, base: string, head: string, prText = '', policy: Policy = defaultPolicy): Change {
+  return collectDiffByCommit(root, base, head, prText, policy).change;
+}
+
+export function collectDiffByCommit(root: string, base: string, head: string, prText = '', policy: Policy = defaultPolicy): CollectedChange {
   const baseSha = commit(root, base);
   const headSha = commit(root, head);
   const change = emptyChange();
@@ -399,6 +406,7 @@ export function collectDiff(root: string, base: string, head: string, prText = '
     if (!seen.has(key)) { seen.add(key); change.lines.push(line); }
   };
   const range = (from: string, to: string, netDiff: boolean, parents: string[] = []) => {
+    const added: CommitAdditions['additions'] = [];
     const revisions = netDiff ? [] : [...new Set([baseSha, ...(parents.length > 1 ? parents : [])])];
     const unchangedEntry = (bytes: Buffer) => {
       const header = gitTree(root, to).invalid.get(bytes.toString('hex'))?.header;
@@ -470,15 +478,20 @@ export function collectDiff(root: string, base: string, head: string, prText = '
         if (transient.length) change.transient.push({ path, content: `Path: ${JSON.stringify(path)}\n${transient.map((line) => `+${line.text}`).join('\n')}\n` });
       }
       additions.forEach(add);
+      for (const { text } of additions) added.push({ path, text });
     }
+    return added;
   };
   range(baseSha, headSha, true);
   const commits = git(root, ['rev-list', '--reverse', `${baseSha}..${headSha}`, '--']).toString().trim().split('\n').filter(Boolean);
+  const additionsByCommit: CommitAdditions[] = [];
   const emptyTree = git(root, ['hash-object', '-t', 'tree', '--stdin'], '').toString().trim();
   for (const sha of commits) {
     const parents = git(root, ['rev-list', '--parents', '-n', '1', sha]).toString().trim().split(' ');
-    range(parents[1] ?? emptyTree, sha, false, parents.slice(1));
-    change.messages += git(root, ['show', '-s', '--format=%B', sha]).toString() + '\n';
+    const additions = range(parents[1] ?? emptyTree, sha, false, parents.slice(1));
+    const message = git(root, ['show', '-s', '--format=%B', sha]).toString() + '\n';
+    additionsByCommit.push({ sha, message, additions });
+    change.messages += message;
   }
   change.pullRequest = pullRequestText(prText);
   for (const [path, content] of [['<commit-messages>', change.messages], ['<pull-request>', change.pullRequest]]) {
@@ -486,7 +499,7 @@ export function collectDiff(root: string, base: string, head: string, prText = '
   }
   change.paths = [...paths].sort();
   change.skipped = [...skipped].sort();
-  return change;
+  return { change, commits: additionsByCommit };
 }
 
 export function publicFindings(findings: readonly Finding[]) {

@@ -177,6 +177,7 @@ ${setup()}
       matrix: \${{ steps.plan.outputs.matrix }}
       count: \${{ steps.plan.outputs.count }}
       planned: \${{ steps.plan.outputs.planned }}
+      evidence: \${{ steps.plan.outputs.evidence }}
     steps:
 ${setup()}
 
@@ -194,6 +195,7 @@ ${setup()}
       - name: Plan bounded input parts
         id: plan
         env:
+          GH_TOKEN: \${{ github.token }}
           SCAN_BASE: \${{ steps.range.outputs.base }}
           HEAD_SHA: \${{ steps.target.outputs.head }}
           OPEN_PR: \${{ steps.coverage.outputs.open }}
@@ -221,6 +223,7 @@ ${setup(true)}
           HEAD_SHA: \${{ steps.target.outputs.head }}
           PART: \${{ matrix.part }}
           PART_COUNT: \${{ needs.oss-hygiene-plan.outputs.count }}
+          EVIDENCE: \${{ needs.oss-hygiene-plan.outputs.evidence }}
         run: bun app/scripts/oss-hygiene-review.ts prepare
 
       - name: Detect token capacity

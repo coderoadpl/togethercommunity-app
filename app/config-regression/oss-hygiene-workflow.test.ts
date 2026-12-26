@@ -19,7 +19,7 @@ const step = z.object({
   with: z.record(z.union([z.string(), z.number(), z.boolean()])).optional(),
   env: z.record(z.string()).optional(), 'continue-on-error': z.boolean().optional(),
 });
-const workflow = z.object({
+const workflowSchema = z.object({
   on: z.record(z.unknown()), permissions: z.record(z.string()),
   concurrency: z.object({ group: z.string(), 'cancel-in-progress': z.string() }),
   jobs: z.record(z.object({
@@ -28,7 +28,8 @@ const workflow = z.object({
     outputs: z.record(z.string()).optional(),
     strategy: z.object({ 'max-parallel': z.number(), 'fail-fast': z.boolean(), matrix: z.string() }).optional(),
   })),
-}).parse(parse(source));
+});
+const workflow = workflowSchema.parse(parse(source));
 const pass = JSON.stringify({ verdict: 'pass', findings: [] });
 const block = JSON.stringify({ verdict: 'block', findings: [{ path: 'example.txt', line: 1, kind: 'deployment', reason: 'Contains an operator endpoint.' }] });
 const event = (same = true, changes: Record<string, unknown> = {}, action = 'opened') => ({
@@ -153,6 +154,17 @@ describe('independent OSS hygiene workflow', () => {
     const coverage = workflow.jobs['oss-hygiene-plan']?.steps.find((entry) => entry.id === 'coverage');
     expect(coverage?.run).toContain('.head.sha == $sha and .head.repo.full_name == $repo');
     expect(coverage?.run).toContain('.state == "open"');
+  });
+
+  it('gives the plan the read-only workflow token and passes its evidence to every part', () => {
+    const generated = workflowSchema.parse(parse(renderOssHygieneWorkflow()));
+    const plan = generated.jobs['oss-hygiene-plan'];
+    const prepare = generated.jobs['oss-hygiene-parts']?.steps.find((entry) => entry.id === 'prepare');
+    expect(plan?.permissions).toEqual({ contents: 'read' });
+    expect(plan?.steps.find((entry) => entry.id === 'plan')?.env?.GH_TOKEN).toBe('${{ github.token }}');
+    expect(plan?.outputs?.evidence).toBe('${{ steps.plan.outputs.evidence }}');
+    expect(prepare?.env?.EVIDENCE).toBe('${{ needs.oss-hygiene-plan.outputs.evidence }}');
+    expect(prepare?.env?.GH_TOKEN).toBeUndefined();
   });
 
   it('partitions through a bounded matrix and gates on every successful positive part verdict', () => {

@@ -427,7 +427,7 @@ restore loses later writes and requires provider reconciliation and [change-feed
 ## Features and limits
 
 Inline stays off: `STRIPE_ELEMENTS_ENABLED=false`; production rejects `true`. Conditional server origins
-allow no activation; static/edge defaults allow no Stripe ([conditions](payments.md#inline-payment-form)).
+do not authorize activation; static/edge defaults allow no Stripe ([conditions](payments.md#inline-payment-form)).
 Furgonetka buyer maps stay off (`mapEnabled` omitted, default false). Assignments deploy no storefront;
 there is no `storefront_mode` activation ([surface decision](decisions/2026-12-22-surface-domains-and-storefront.md)).
 

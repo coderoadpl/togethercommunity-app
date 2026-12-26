@@ -151,6 +151,12 @@ describe('updateTenantSettingsInputSchema', () => {
     expect(refusal({ enabled: true, ossRegistred: true })).toEqual([expect.stringContaining("'ossRegistred'")]);
   });
 
+  it('leaves missing seller fields missing', () => {
+    for (const edit of [{ invoiceSellerAddress: 'Example Street 2' }, { invoiceVatMode: 'exempt' }, { billingPortalUrl: null }]) {
+      expect(updateTenantSettingsInputSchema.parse(edit)).toStrictEqual(edit);
+    }
+  });
+
   it('accepts supported domestic VAT rates and rejects arbitrary rates', () => {
     expect(updateTenantSettingsInputSchema.parse({ invoiceVatRatePercent: 8 })).toEqual({
       invoiceVatRatePercent: 8,

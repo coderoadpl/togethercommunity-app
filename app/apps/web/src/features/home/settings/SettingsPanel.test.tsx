@@ -1421,12 +1421,14 @@ describe('SettingsPanel VAT exemption', () => {
     const basis = await screen.findByTestId('invoice-exemption-basis');
     expect(basis).toHaveValue('art. 113 ust. 1 ustawy o podatku od towarów i usług');
     expect(basis).toHaveAttribute('readonly');
+    await userEvent.click(screen.getByRole('combobox', { name: new RegExp(en.billing.exemptionBasisKind) }));
+    await userEvent.click(await screen.findByRole('option', { name: en.billing.exemptionBasisKindArt113_9 }));
     await userEvent.click(screen.getByRole('button', { name: en.billing.saveSeller }));
-    expect(updates).toContainEqual(expect.objectContaining({
+    await waitFor(() => expect(updates).toContainEqual({
       invoiceVatMode: 'exempt',
       invoiceVatRatePercent: null,
-      invoiceExemptionBasisKind: 'art_113_1',
-      invoiceExemptionBasis: 'art. 113 ust. 1 ustawy o podatku od towarów i usług',
+      invoiceExemptionBasisKind: 'art_113_9',
+      invoiceExemptionBasis: 'art. 113 ust. 9 ustawy o podatku od towarów i usług',
     }));
   });
 

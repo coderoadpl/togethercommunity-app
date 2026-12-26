@@ -9205,6 +9205,18 @@ describe('public checkout session-status route', () => {
     expect(await current.json()).toEqual({ ok: true, data: { status: 'paid', mode: 'live', purchaseKind: kind } });
   });
 
+  it.each(['2', '3', '1000'])('serves checkout metadata to a paired-version client requesting %s', async (version) => {
+    const { app } = statusApp();
+    const response = await app.request(`${path('cs_live_paid123')}&statusVersion=${version}`, { headers: { [TENANT_HEADER]: 'acme' } });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid', mode: 'live', purchaseKind: 'one_time' } });
+  });
+  it.each(['', '1', '2.5', '-2', '1001', 'Infinity', '2e0', '02', 'abc'])('rejects nonsensical checkout status version %s', async (version) => {
+    const { app } = statusApp();
+    const response = await app.request(`${path('cs_live_paid123')}&statusVersion=${version}`, { headers: { [TENANT_HEADER]: 'acme' } });
+    expect(response.status).toBe(400);
+  });
+
   it('uses the tenant header and test-session mode', async () => {
     const sessionId = 'cs_test_paid123';
     const { app, findOrderByProviderObjectIds } = statusApp([

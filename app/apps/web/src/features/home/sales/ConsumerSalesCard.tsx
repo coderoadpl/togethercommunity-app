@@ -210,7 +210,7 @@ export const ConsumerSalesCard = () => {
       setDownloading(false);
     }
   };
-  const data = summary.data;
+  const data = summary.isError ? undefined : summary.data;
   const manualRefunds = data?.refundsNeedingManualAllocation;
   const manualHint = manualRefunds === undefined || data === undefined ? t.sales.consumerSalesNoRows : t.sales.consumerSalesManualRefundsHint({ count: manualRefunds.count, gross: formatPrice(manualRefunds.grossCents, data.currency, language) });
   return <SectionCard title={t.sales.consumerSalesTitle} data-testid="consumer-sales-card">

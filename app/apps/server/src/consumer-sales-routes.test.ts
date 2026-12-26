@@ -20,6 +20,41 @@ const harness = (actor = identity, rows: ConsumerSalesOrder[] = []) => {
 };
 
 describe('consumer sales HTTP contracts', () => {
+  it.each(['json', 'csv'])('refuses a release 2 client when %s would hide cross-border exclusions', async (format) => {
+    const response = await harness(identity, [{ ...paidOrder, crossBorderVatDecision: true }]).app.request(`/api/orders/consumer-sales-summary?from=2026-09-01&to=2026-09-30&format=${format}&reportVersion=2`);
+    expect(response.status).toBe(503);
+    expect(response.headers.has('x-consumer-sales-version')).toBe(false);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'unavailable', details: { reason: 'report_version_unavailable' } } });
+  });
+  it('serves the release 2 JSON and CSV shapes only when no cross-border exclusions are hidden', async () => {
+    const h = harness(identity, [{ ...paidOrder, currency: 'EUR' }]);
+    const path = '/api/orders/consumer-sales-summary?from=2026-09-01&to=2026-09-30&reportVersion=2';
+    const json = await h.app.request(path);
+    expect(json.headers.get('x-consumer-sales-version')).toBe('2');
+    const body = await json.json();
+    expect(body).toMatchObject({ ok: true, data: { foreignOrders: [{ orderId: 'order-1' }] } });
+    expect(body.data).not.toHaveProperty('crossBorderOrders');
+    const csv = await h.app.request(`${path}&format=csv`);
+    expect(csv.headers.get('x-consumer-sales-version')).toBe('2');
+    const text = await csv.text();
+    expect(text).toContain('foreign_currency_or_billing_outside_poland');
+    expect(text).not.toContain('cross_border_vat_decision');
+    const current = await h.app.request(`${path.replace('reportVersion=2', 'reportVersion=3')}&format=csv`);
+    expect(current.headers.get('x-consumer-sales-version')).toBe('3');
+    expect(await current.text()).toContain('cross_border_vat_decision');
+  });
+  it.each(['2', '3', '1000'])('answers later clients requesting version %s with its own version', async (version) => {
+    for (const format of ['json', 'csv']) {
+      const response = await harness(identity, [{ ...paidOrder, currency: 'EUR' }]).app.request(`/api/orders/consumer-sales-summary?from=2026-09-01&to=2026-09-30&format=${format}&reportVersion=${version}`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('x-consumer-sales-version')).toBe(version === '2' ? '2' : '3');
+    }
+  });
+  it.each(['', '1', '2.5', '-2', '1001', 'Infinity', '2e0', '02', 'abc'])('rejects nonsensical report version %s', async (version) => {
+    const response = await harness().app.request(`/api/orders/consumer-sales-summary?from=2026-09-01&to=2026-09-30&reportVersion=${version}`);
+    expect(response.status).toBe(400);
+    expect(response.headers.has('x-consumer-sales-version')).toBe(false);
+  });
   it.each(['json', 'csv'])('refuses unmarked %s reports that hide exclusions, refunds or manual work', async (format) => {
     const cases: ConsumerSalesOrder[][] = [
       [{ ...paidOrder, currency: 'EUR' }],
@@ -35,9 +70,9 @@ describe('consumer sales HTTP contracts', () => {
       const legacy = await h.app.request(path);
       expect(legacy.status, JSON.stringify(rows)).toBe(503);
       expect(await legacy.json()).toMatchObject({ ok: false, error: { code: 'unavailable', message: expect.stringContaining('Reload'), details: { reason: 'report_version_unavailable' } } });
-      const current = await h.app.request(`${path}&reportVersion=2`);
+      const current = await h.app.request(`${path}&reportVersion=3`);
       expect(current.status).toBe(200);
-      expect(current.headers.get('x-consumer-sales-version')).toBe('2');
+      expect(current.headers.get('x-consumer-sales-version')).toBe('3');
       expect(current.headers.get('cache-control')).toBe('no-store');
     }
   });

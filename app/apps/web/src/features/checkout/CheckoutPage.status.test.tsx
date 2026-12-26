@@ -31,6 +31,32 @@ const offerWithSupport = (url: string | null) =>
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
+it.each([
+  ['cs_test_example', undefined, true],
+  ['cs_live_example', undefined, false],
+  ['cs_test_example', 'live', false],
+  ['cs_live_example', 'test', true],
+] as const)('uses the accepted session %s only when confirmed mode is %s', async (sessionId, mode, testNotice) => {
+  server.use(http.get('/api/public/checkout/session-status', ({ request }) => {
+    expect(new URL(request.url).searchParams.get('session_id')).toBe(sessionId);
+    return HttpResponse.json({ ok: true, data: { status: 'paid', ...(mode === undefined ? {} : { mode }) } });
+  }));
+  await renderReturn(`&session_id=${sessionId}&test_purchase=${testNotice ? '0' : '1'}`);
+  expect(screen.getByRole('heading', { name: en.checkout.successTitle })).toBeVisible();
+  if (testNotice) {
+    expect(screen.getByText(en.checkout.testPurchaseBody)).toBeVisible();
+    expect(screen.queryByText(en.checkout.successBody)).toBeNull();
+  } else {
+    expect(screen.getByText(en.checkout.successBody)).toBeVisible();
+    expect(screen.queryByText(en.checkout.testPurchaseBody)).toBeNull();
+  }
+});
+
+it('does not claim that a missing-session order was sent', async () => {
+  await renderReturn('');
+  expect(screen.getByRole('heading', { name: 'We could not confirm your order' })).toBeVisible();
+});
+
 it('shows the pending card before the first status response', async () => {
   let resolveResponse: (response: Response) => void = () => undefined;
   const response = new Promise<Response>((resolve) => { resolveResponse = resolve; });
@@ -111,9 +137,8 @@ it('gives the timed-out card its own title and a check-again action that restart
   expect(requests).toBe(requestsAtTimeout + 1);
   expect(screen.getByRole('heading', { name: en.checkout.successTitle })).toBeVisible();
   expect(screen.getByRole('heading', { name: en.checkout.successTitle })).toHaveFocus();
-  for (const line of [en.checkout.successBody, `${en.checkout.successWhere} ${en.checkout.successShipping}`, en.checkout.successSpam]) {
-    expect(screen.getByText(line)).toBeVisible();
-  }
+  expect(screen.getByText(en.checkout.testPurchaseBody)).toBeVisible();
+  expect(screen.queryByText(en.checkout.successBody)).toBeNull();
 });
 
 it('keeps polling after a check again and times out again three minutes later', async () => {

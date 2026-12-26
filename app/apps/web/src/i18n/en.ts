@@ -5082,7 +5082,7 @@ export const en: Messages = {
     payIdle: ({ price }) => format('Pay {price}', { price }),
     payPending: 'Redirecting to Stripe…',
     simulatedPaymentNote: 'This payment will be simulated — no money is taken.',
-    orderSentTitle: 'Your order was sent',
+    orderSentTitle: 'We could not confirm your order',
     orderSentBody: 'Check your email for access or an order confirmation. You can also sign in to check your access.',
     successPendingTitle: 'Waiting for payment confirmation…',
     successPendingBody: 'This usually takes a few seconds. Once the payment is confirmed, this page will update automatically, and you will receive an email with a purchase confirmation and a sign-in link.',

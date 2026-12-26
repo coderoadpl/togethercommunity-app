@@ -92,7 +92,11 @@ The summary is input for the accountant's collective **internal document (WEW)**
 
 **Known historical VAT gap:** single-product checkouts that inherit workspace VAT can store a null line rate. Although the subscription lifecycle supplies no lines, migration 0136's insert trigger captures a single product line; that migration also backfills older orders. Both copy the product VAT rate, which can be null when it inherits the workspace default. Explicit product rates therefore work for subscriptions, but unresolved rates or missing lines on any eligible order block the entire period: the Studio card and CSV cannot provide that month’s summary. Orders contain no historical workspace VAT-setting snapshot, and backfilled product rates reflect migration time rather than a verified payment-time snapshot. Current settings and product VAT can differ from those at payment, and an uninvoiced order need not have a frozen invoice treatment. No fallback has been selected: reliable historical VAT data or an explicit owner decision about fallback treatment is required before blocked periods can be summarized.
 
-The endpoint is `GET /api/orders/consumer-sales-summary?from=YYYY-MM-DD&to=YYYY-MM-DD`; `format=csv` returns a downloadable CSV. Both formats require `order:export`. CLI parity:
+The endpoint is `GET /api/orders/consumer-sales-summary?from=YYYY-MM-DD&to=YYYY-MM-DD`; `format=csv` returns a downloadable CSV. Both formats require `order:export`.
+
+Add `reportVersion=2` to every direct request. The Studio and the CLI send it. A response from a server that supports it carries the header `x-consumer-sales-version: 2`. A request without the parameter is kept for clients of the previous release only: it returns the report when that report holds plain sales alone, and refuses it with `503` and the reason `report_version_unavailable` when the report has refunds, orders excluded because of their tax country, rows that need manual handling or negative amounts, because such a client cannot show them and would print incomplete totals. For a direct caller that refusal does not end with an update; it ends when the caller adds the parameter. A server of the previous release ignores the parameter and sends no header. The Studio and the CLI then report that the update has not finished instead of showing totals.
+
+CLI parity:
 
 ```bash
 pnpm --silent run cli --json --tenant acme orders consumer-sales-summary --from 2026-09-01 --to 2026-09-30

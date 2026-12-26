@@ -166,6 +166,9 @@ configuration; an already hosted cover URL does not.
 
 Owner-session `POST /api/tenant/settings` updates only supplied fields and returns
 `{ "ok": true, "data": { "settings": ... } }`. Read the existing settings first.
+A supplied field is replaced as a whole. `crossBorderVat` is the exception: its
+fields may be sent separately, those left out keep their stored values, and
+`null` removes the setting.
 The following JSON body is a schema example, not tax or legal advice:
 
 ```http

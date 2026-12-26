@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { buildCouponCreation, couponCreateInputSchema, err, shippingRateSchema, shippingRatesSchema, validation, type Identity, type Space, type TenantSettings } from '#core/domain/index.js';
+import { buildCouponCreation, CROSS_BORDER_VAT_DISABLED, couponCreateInputSchema, err, shippingRateSchema, shippingRatesSchema, validation, type Identity, type Space, type TenantSettings } from '#core/domain/index.js';
 import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 
 import type { LockedWorkspaceReader } from '../ports.js';
@@ -510,6 +510,25 @@ describe('cross-border VAT settings restrictions', () => {
     const unused = stateful({ ...vatPayer, crossBorderVat: crossBorderOn }, null);
     expect(await updateTenantSettings(adminCtx, { crossBorderVat: { ...crossBorderOn, destinationTaxationChosen: false } }, unused.deps)).toMatchObject({ ok: true });
     expect(unused.firstSaleReads).toHaveBeenCalledWith('tenant-1');
+  });
+
+  it('checks a partial edit together with the stored fields', async () => {
+    const bound = stateful({ ...vatPayer, crossBorderVat: crossBorderOn }, '2026-03-02');
+    expect(await updateTenantSettings(adminCtx, { crossBorderVat: { enabled: false } }, bound.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await updateTenantSettings(adminCtx, { crossBorderVat: { destinationTaxationChosen: false } }, bound.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await updateTenantSettings(adminCtx, {
+      invoiceVatMode: 'exempt', invoiceExemptionBasisKind: 'art_113_1', invoiceExemptionBasis: 'Art. 113 ust. 1', crossBorderVat: { vatUeRegistered: false },
+    }, bound.deps)).toMatchObject({ ok: false, error: { code: 'validation', message: 'Cross-border VAT cannot be enabled for a VAT-exempt seller' } });
+    expect(bound.current()).toEqual({ ...vatPayer, crossBorderVat: crossBorderOn });
+
+    expect(await updateTenantSettings(adminCtx, { crossBorderVat: { vatUeRegistered: false } }, bound.deps)).toMatchObject({ ok: true });
+    expect(bound.current().crossBorderVat).toEqual({ ...crossBorderOn, vatUeRegistered: false });
+  });
+
+  it('starts a partial edit from the switched-off settings when nothing is stored', async () => {
+    const empty = stateful({ ...vatPayer, crossBorderVat: null }, null);
+    expect(await updateTenantSettings(adminCtx, { crossBorderVat: { enabled: true, ossRegistered: undefined } }, empty.deps)).toMatchObject({ ok: true });
+    expect(empty.current().crossBorderVat).toEqual({ ...CROSS_BORDER_VAT_DISABLED, enabled: true });
   });
 
   it('refuses withdrawing the choice where the binding period cannot be checked', async () => {

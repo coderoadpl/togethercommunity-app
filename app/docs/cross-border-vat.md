@@ -570,7 +570,10 @@ foreign-currency lines (`P_14_2W`, `P_14_3W`), a Greek business (`KodUE` = `EL`,
   for the KSeF provider) or with
   `tenant settings-set --cross-border-vat '<json>'`; an empty value turns them
   off. The setting also holds the choice of destination taxation, the Union OSS
-  registration, the VAT-UE registration and the course classification. A
+  registration, the VAT-UE registration and the course classification. Studio
+  sends only the field being edited, and the server merges a partial
+  `crossBorderVat` with the stored one before it checks the result, so an edit
+  from an outdated page does not undo a registration recorded elsewhere. A
   workspace without the setting keeps the domestic path and its invoices are
   unchanged.
 - **When the decision is taken.** Only for a paid order, and stored once

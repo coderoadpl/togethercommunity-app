@@ -13,12 +13,37 @@ export const crossBorderVatSettingsSchema = z.object({
 });
 export type CrossBorderVatSettings = z.infer<typeof crossBorderVatSettingsSchema>;
 
+const INVALID_EDIT = { message: `Send at least one valid field of: ${Object.keys(crossBorderVatSettingsSchema.shape).join(', ')}` };
+
+const crossBorderVatSettingsEditSchema = crossBorderVatSettingsSchema.partial().strict()
+  .refine((edit) => Object.values(edit).some((value) => value !== undefined), INVALID_EDIT);
+
+export const crossBorderVatSettingsInputSchema = z.union(
+  [crossBorderVatSettingsSchema, crossBorderVatSettingsEditSchema],
+  { errorMap: () => INVALID_EDIT },
+);
+export type CrossBorderVatSettingsInput = z.infer<typeof crossBorderVatSettingsInputSchema>;
+
 export const CROSS_BORDER_VAT_DISABLED: CrossBorderVatSettings = {
   enabled: false,
   destinationTaxationChosen: false,
   ossRegistered: false,
   courseSupplyClassification: 'electronic_service',
   vatUeRegistered: false,
+};
+
+export const mergeCrossBorderVatSettings = (
+  stored: CrossBorderVatSettings | null | undefined,
+  edit: CrossBorderVatSettingsInput,
+): CrossBorderVatSettings => {
+  const base = stored ?? CROSS_BORDER_VAT_DISABLED;
+  return {
+    enabled: edit.enabled ?? base.enabled,
+    destinationTaxationChosen: edit.destinationTaxationChosen ?? base.destinationTaxationChosen,
+    ossRegistered: edit.ossRegistered ?? base.ossRegistered,
+    courseSupplyClassification: edit.courseSupplyClassification ?? base.courseSupplyClassification,
+    vatUeRegistered: edit.vatUeRegistered ?? base.vatUeRegistered,
+  };
 };
 
 export const DESTINATION_CHOICE_BINDING_YEARS = 2;

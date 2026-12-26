@@ -29,6 +29,7 @@ const belowThreshold: OssThresholdCounter = {
 };
 
 const patchSchema = z.record(z.string(), z.unknown());
+const crossBorderPatchSchema = z.object({ crossBorderVat: patchSchema });
 const registrationSchema = z.object({ crossBorderVat: z.object({ ossRegistered: z.boolean() }) });
 
 const gate = () => {
@@ -52,6 +53,15 @@ interface Backend {
   beforeCommit: Promise<void>;
   beforeAnswer: Promise<void>;
 }
+
+const mergedSettings = (stored: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> => {
+  const edited = crossBorderPatchSchema.safeParse(patch);
+  return {
+    ...stored,
+    ...patch,
+    ...(edited.success ? { crossBorderVat: { ...crossBorderPatchSchema.parse(stored).crossBorderVat, ...edited.data.crossBorderVat } } : {}),
+  };
+};
 
 const installBackend = () => {
   const backend: Backend = {
@@ -91,7 +101,7 @@ const installBackend = () => {
       const patch = patchSchema.parse(await request.json());
       backend.saves.push(patch);
       await backend.beforeCommit;
-      backend.settings = { ...backend.settings, ...patch };
+      backend.settings = mergedSettings(backend.settings, patch);
       const committed = backend.settings;
       backend.commits += 1;
       await backend.beforeAnswer;
@@ -144,6 +154,23 @@ const expectEditingLocked = () => {
 
 afterEach(() => onlineManager.setOnline(true));
 
+describe('cross-border VAT edits from an outdated copy', () => {
+  it('sends only the edited field, so a registration recorded elsewhere is kept', async () => {
+    const { backend, ossRegistered } = installBackend();
+    await renderPanel();
+    backend.settings = mergedSettings(backend.settings, { crossBorderVat: { ossRegistered: true } });
+    expect(screen.getByLabelText(copy.ossRegistered)).not.toBeChecked();
+
+    await userEvent.click(screen.getByLabelText(copy.vatUeRegistered));
+
+    await waitFor(() => expect(backend.commits).toBe(1));
+    expect(ossRegistered()).toBe(true);
+    expect(backend.saves).toEqual([{ crossBorderVat: { vatUeRegistered: true } }]);
+    await waitFor(() => expect(screen.getByLabelText(copy.ossRegistered)).toBeChecked());
+    expect(await screen.findByText(copy.chosenByRegistration)).toBeVisible();
+  });
+});
+
 describe('invoice settings after a save', () => {
   it('works from the saved registration when the settings cannot be read again', async () => {
     const { backend, ossRegistered } = installBackend();
@@ -168,7 +195,9 @@ describe('invoice settings after a save', () => {
     expect(screen.getByText(copy.chosenByRegistration)).toBeVisible();
     await userEvent.click(screen.getByLabelText(copy.vatUeRegistered));
     await waitFor(() => expect(backend.saves).toHaveLength(2));
-    expect(backend.saves[1]).toMatchObject({ crossBorderVat: { ossRegistered: true, vatUeRegistered: true } });
+    expect(backend.saves[1]).toEqual({ crossBorderVat: { vatUeRegistered: true } });
+    await waitFor(() => expect(backend.commits).toBe(2));
+    expect(ossRegistered()).toBe(true);
   });
 
   it.each([
@@ -213,7 +242,7 @@ describe('invoice settings after a save', () => {
   });
 
   it('locks editing until the settings are read when the connection and the answer to the save are lost', async () => {
-    const { backend } = installBackend();
+    const { backend, ossRegistered } = installBackend();
     const answer = gate();
     const read = gate();
     await renderPanel();
@@ -240,7 +269,9 @@ describe('invoice settings after a save', () => {
     await waitFor(() => expect(screen.getByLabelText(copy.vatUeRegistered)).toBeEnabled());
     await userEvent.click(screen.getByLabelText(copy.vatUeRegistered));
     await waitFor(() => expect(backend.saves).toHaveLength(2));
-    expect(backend.saves[1]).toMatchObject({ crossBorderVat: { ossRegistered: true, vatUeRegistered: true } });
+    expect(backend.saves[1]).toEqual({ crossBorderVat: { vatUeRegistered: true } });
+    await waitFor(() => expect(backend.commits).toBe(2));
+    expect(ossRegistered()).toBe(true);
   });
 
   it('leaves editing open when only a routine refresh waits for the connection', async () => {
@@ -369,7 +400,7 @@ describe('invoice settings after a save', () => {
     backend.saveAnswers = 'answer';
     await userEvent.click(screen.getByLabelText(copy.vatUeRegistered));
     await waitFor(() => expect(backend.commits).toBe(2));
-    expect(backend.saves.map((sent) => registrationSchema.parse(sent).crossBorderVat.ossRegistered)).toEqual([true, true]);
+    expect(backend.saves).toEqual([{ crossBorderVat: { ossRegistered: true } }, { crossBorderVat: { vatUeRegistered: true } }]);
     expect(ossRegistered()).toBe(true);
     await waitFor(() => expect(screen.getByLabelText(copy.vatUeRegistered)).toBeEnabled());
     expect(screen.getByLabelText(copy.ossRegistered)).toBeChecked();
@@ -399,7 +430,7 @@ describe('invoice settings after a save', () => {
     expect(destinationChoice()).toBeDisabled();
     await userEvent.click(screen.getByLabelText(copy.vatUeRegistered));
     await waitFor(() => expect(backend.saves).toHaveLength(2));
-    expect(backend.saves[1]).toMatchObject({ crossBorderVat: { destinationTaxationChosen: true, vatUeRegistered: true } });
+    expect(backend.saves[1]).toEqual({ crossBorderVat: { vatUeRegistered: true } });
   });
 
   it('never unlocks editing between dropping a running read and starting the next one', async () => {

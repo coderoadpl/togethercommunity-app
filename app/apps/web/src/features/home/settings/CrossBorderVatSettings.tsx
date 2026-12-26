@@ -1,7 +1,7 @@
 import { Alert, Checkbox, FormControl, FormControlLabel, FormLabel, MenuItem, Select, Stack, Typography } from '@mui/material';
 import { useQuery } from '@tanstack/react-query';
 
-import { CROSS_BORDER_VAT_DISABLED, registrationImpliesDestinationChoice, type CrossBorderVatSettings } from '#core/domain/index.js';
+import { CROSS_BORDER_VAT_DISABLED, registrationImpliesDestinationChoice, type CrossBorderVatSettings, type CrossBorderVatSettingsInput } from '#core/domain/index.js';
 import type { OssThresholdCounter } from '#core/domain/cross-border-vat.js';
 
 import { actions } from '../../../api.js';
@@ -55,7 +55,7 @@ export const CrossBorderVatSettingsSection = ({ canEdit, stored, outdated = fals
   const counterIsCurrent = !saving && !outdated && counter.fetchStatus === 'idle' && !counter.isError;
   const bindingEnds = counter.data?.destinationChoiceBindingEnds ?? null;
   const bound = current.destinationTaxationChosen && bindingEnds !== null && todayIsoDate() < bindingEnds;
-  const save = (patch: Partial<CrossBorderVatSettings>) => update.mutate({ crossBorderVat: { ...current, ...patch } });
+  const save = (edit: CrossBorderVatSettingsInput) => update.mutate({ crossBorderVat: edit });
   return (
     <Stack useFlexGap spacing="0.5rem" data-testid="cross-border-vat-settings">
       <Typography variant="h3" component="h3">{copy.heading}</Typography>

@@ -40,7 +40,7 @@ describe('cross-border VAT settings', () => {
     expect(screen.queryByLabelText(copy.ossRegistered)).not.toBeInTheDocument();
     expect(screen.queryByTestId('oss-threshold-counter')).not.toBeInTheDocument();
     await userEvent.click(screen.getByLabelText(copy.enabled));
-    await waitFor(() => expect(updates).toHaveBeenCalledWith({ crossBorderVat: { ...CROSS_BORDER_VAT_DISABLED, enabled: true } }));
+    await waitFor(() => expect(updates).toHaveBeenCalledWith({ crossBorderVat: { enabled: true } }));
   });
 
   it('saves the destination choice and OSS registration separately and shows pending and manual orders', async () => {
@@ -54,9 +54,9 @@ describe('cross-border VAT settings', () => {
     expect(view.getByText(copy.currentYear(2027), { exact: false })).toBeVisible();
     expect(view.getByText(copy.previousYear(2026), { exact: false })).toBeVisible();
     await userEvent.click(screen.getByLabelText(copy.destinationTaxationChosen));
-    await waitFor(() => expect(updates).toHaveBeenCalledWith({ crossBorderVat: { ...stored, destinationTaxationChosen: true } }));
+    await waitFor(() => expect(updates).toHaveBeenCalledWith({ crossBorderVat: { destinationTaxationChosen: true } }));
     await userEvent.click(screen.getByLabelText(copy.ossRegistered));
-    await waitFor(() => expect(updates).toHaveBeenCalledWith({ crossBorderVat: { ...stored, ossRegistered: true } }));
+    await waitFor(() => expect(updates).toHaveBeenCalledWith({ crossBorderVat: { ossRegistered: true } }));
   });
 
   it('locks the destination choice while it binds and shows until when', async () => {

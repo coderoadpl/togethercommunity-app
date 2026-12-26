@@ -1503,6 +1503,59 @@ describe('settings writes on a pool of one connection', () => {
   });
 });
 
+describe('cross-border VAT edits from an outdated copy', () => {
+  const beforeRegistration = {
+    enabled: true, destinationTaxationChosen: false, ossRegistered: false, courseSupplyClassification: 'electronic_service', vatUeRegistered: false,
+  } as const;
+  const registered = { ...beforeRegistration, ossRegistered: true };
+  const store = (values: Partial<typeof tenants.$inferInsert>) => database.db.update(tenants).set(values).where(eq(tenants.id, TENANT));
+  const settingsDeps = () => ({ ...depsFor(createTenantRepository(database.db)), clock: { nowIso: () => '2027-03-01T10:00:00.000Z' } });
+  const save = (patch: UpdateTenantSettingsInput) => updateTenantSettings(ownerSession, patch, settingsDeps());
+
+  beforeEach(() => store({ crossBorderVat: beforeRegistration }));
+
+  it('keeps a registration recorded after the outdated copy was read', async () => {
+    const outdatedCopy = await storedSettings();
+    expect(await save({ crossBorderVat: { ossRegistered: true } })).toMatchObject({ ok: true });
+    expect(outdatedCopy.crossBorderVat).toEqual(beforeRegistration);
+
+    expect(await save({ crossBorderVat: { vatUeRegistered: true } }))
+      .toMatchObject({ ok: true, value: { crossBorderVat: { ...registered, vatUeRegistered: true } } });
+    expect((await storedSettings()).crossBorderVat).toEqual({ ...registered, vatUeRegistered: true });
+  });
+
+  it('keeps both edits when two sessions edit different fields at the same time', async () => {
+    const { second, results } = await interleave(
+      (repository) => updateTenantSettings(ownerSession, { crossBorderVat: { ossRegistered: true } }, depsFor(repository)),
+      (repository) => updateTenantSettings(ownerSession, { crossBorderVat: { vatUeRegistered: true } }, depsFor(repository)),
+    );
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([{ ok: true }, { ok: true }]);
+    expect((await storedSettings()).crossBorderVat).toEqual({ ...registered, vatUeRegistered: true });
+  });
+
+  it('replaces every field when the complete object is sent', async () => {
+    await store({ crossBorderVat: { ...registered, vatUeRegistered: true } });
+    const replacement = { ...beforeRegistration, enabled: false, courseSupplyClassification: 'virtual_education' } as const;
+
+    expect(await save({ crossBorderVat: replacement })).toMatchObject({ ok: true });
+    expect((await storedSettings()).crossBorderVat).toEqual(replacement);
+  });
+
+  it('refuses an edit that is harmless alone but not together with the stored settings', async () => {
+    await store({
+      crossBorderVat: registered, invoiceVatMode: 'exempt', invoiceVatRatePercent: null,
+      invoiceExemptionBasisKind: 'art_113_1', invoiceExemptionBasis: 'Art. 113 ust. 1',
+    });
+    const before = await storedSettings();
+
+    expect(await save({ crossBorderVat: { vatUeRegistered: true } }))
+      .toMatchObject({ ok: false, error: { code: 'validation', message: 'Cross-border VAT cannot be enabled for a VAT-exempt seller' } });
+    expect(await storedSettings()).toEqual(before);
+  });
+});
+
 describe('concurrent settings writes', () => {
   it('keeps the owner change of a field outside the key grant when a keyed write straddles it', async () => {
     const { second, results } = await interleave(

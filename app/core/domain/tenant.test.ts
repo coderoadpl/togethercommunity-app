@@ -138,6 +138,19 @@ describe('updateTenantSettingsInputSchema', () => {
     expect(updateTenantSettingsInputSchema.safeParse({ bunnyStreamCdnHostname: 'vz-demo.b-cdn.net/path' }).success).toBe(false);
   });
 
+  it('leaves missing cross-border VAT fields missing and refuses an edit without a known field', () => {
+    const complete = { enabled: true, destinationTaxationChosen: false, ossRegistered: false, courseSupplyClassification: 'electronic_service', vatUeRegistered: true };
+    const parsed = (crossBorderVat: unknown) => updateTenantSettingsInputSchema.safeParse({ crossBorderVat });
+    expect(parsed({ vatUeRegistered: true })).toEqual({ success: true, data: { crossBorderVat: { vatUeRegistered: true } } });
+    expect(parsed({ ...complete, note: 'ignored' })).toEqual({ success: true, data: { crossBorderVat: complete } });
+    expect(parsed(null)).toEqual({ success: true, data: { crossBorderVat: null } });
+    const refusal = (crossBorderVat: unknown) => parsed(crossBorderVat).error?.flatten().fieldErrors.crossBorderVat;
+    for (const edit of [{}, { ossRegistered: undefined }, { ossRegistered: null }, { ossRegistered: 'yes' }]) {
+      expect(refusal(edit)).toEqual([expect.stringContaining('Send at least one valid field')]);
+    }
+    expect(refusal({ enabled: true, ossRegistred: true })).toEqual([expect.stringContaining("'ossRegistred'")]);
+  });
+
   it('accepts supported domestic VAT rates and rejects arbitrary rates', () => {
     expect(updateTenantSettingsInputSchema.parse({ invoiceVatRatePercent: 8 })).toEqual({
       invoiceVatRatePercent: 8,

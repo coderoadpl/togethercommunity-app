@@ -892,9 +892,10 @@ inline session and offers hosted checkout. The next pay action creates a hosted
 session after the earlier one is closed; if that session cannot be closed or
 checked, the action ends in an error. A Stripe.js request that neither loads nor
 fails has no time limit: the form keeps loading and the page does not offer
-hosted checkout. A reload or a change of the form ends that loading state, but
-the next pay action asks for the inline form again: after a reload Stripe.js is
-requested anew, after a change of the form the page waits for the same request.
+hosted checkout. A reload or a change that invalidates the current checkout
+session ends that loading state. If the order still qualifies for inline payment
+and a new inline session is created, the page requests Stripe.js anew after a
+reload or waits for the same pending request after a form change.
 
 An installation that never enables the flag sees these changes:
 
@@ -937,8 +938,7 @@ Do not set the flag on a deployment that
 buyers reach through static hosting or the edge, or in production, without a
 separate change with the owner's recorded approval and acceptance of the
 residual session-cookie risk. This is a rule for operators, not a technical
-barrier; only production refuses the flag. The general authorisation to finish
-the inline checkout work is not that approval.
+barrier; only production refuses the flag.
 
 Save the workspace's sandbox `rk_test_` restricted key (with the
 SetupIntents permission) together with its `pk_test_` publishable key in the

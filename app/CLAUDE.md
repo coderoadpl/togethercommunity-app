@@ -225,11 +225,9 @@ script. The owner accepts this platform-wide exposure on the strength of
 InPost being the only foreign code on those documents, the load conditions
 and the full-navigation exit.
 
-Inline Stripe payment form: the owner's general authorisation on 2026-12-22
-covered finishing the inline checkout work, including outstanding review findings.
-The specific Stripe origins were an agent decision under that authorisation,
-not a recorded owner approval of those origins for production. Only the server
-middleware lists them, only when the deployment enables the inline form, and
+Inline Stripe payment form: the Stripe origins below have no recorded approval
+for production. Only the server middleware lists them,
+only when the deployment enables the inline form, and
 only on the three checkout form document kinds in the parcel-locker amendment:
 `https://js.stripe.com` and `https://*.js.stripe.com` in `script-src`,
 `https://api.stripe.com` in `connect-src`, and `https://js.stripe.com`,
@@ -250,8 +248,8 @@ and acceptance of the residual risk: Stripe.js runs on buyer checkout documents
 under the same base-domain session cookie exposure as the parcel-locker map
 above. This is a rule for operators, not a technical barrier: outside production
 the edge does not stop the form on `/checkout/`
-documents. The general authorisation is not approval of a merge to `main`, a
-production deployment or live payments.
+documents. Approval of the
+form does not cover a merge to `main`, a production deployment or live payments.
 
 Furgonetka checkout uses typed pickup-point codes. The provider switch does
 not enable the buyer map or change the checkout document policy above. See

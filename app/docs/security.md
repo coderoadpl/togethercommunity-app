@@ -457,9 +457,7 @@ that the server sent, except on rewritten `/offer/` documents (checkout form and
 through it therefore allow the Stripe origins; rewritten `/offer/` form documents
 do not. Regression tests cover the flag and document
 scope as well as both static policy files.
-The owner's general authorisation on 2026-12-22 covered finishing the inline
-checkout work; the specific origins were an agent decision, not a recorded owner
-approval for production. Enabling the form behind static hosting or the edge,
+These origins have no recorded approval for production. Enabling the form behind static hosting or the edge,
 or in production, requires a separate change with the owner's recorded approval
 and acceptance of the residual base-domain session-cookie exposure described in
 `app/CLAUDE.md`. This is a rule for operators; only production refuses the flag.

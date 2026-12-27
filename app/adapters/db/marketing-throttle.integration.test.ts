@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
+import { isoDateTimeSchema } from '#core/domain/marketing-email.js';
 import type { MarketingThrottleRepository } from '#core/server/ports.js';
 import { InMemoryMarketingThrottleRepository } from '#core/server/testing/marketing-fakes.js';
 
@@ -12,6 +13,8 @@ import { createTestDatabase } from './test-database-name.js';
 const TENANT = 'quota-acme';
 const OLDER = '1998-07-22T10:00:00.000Z';
 const NEWER = '1998-07-22T10:01:00.000Z';
+const EARLIER_MICROSECOND = isoDateTimeSchema.parse('1998-07-22T10:01:00.123100Z');
+const LATER_MICROSECOND = isoDateTimeSchema.parse('1998-07-22T10:01:00.123900Z');
 const input = {
   requested: 1, now: NEWER, ratePerSecond: 10, dailyQuota: 100,
   sentLast24Hours: 99, quotaSnapshotAt: NEWER,
@@ -40,6 +43,32 @@ describe.each(['PostgreSQL', 'in-memory'] as const)('marketing throttle snapshot
     expect(await repository.claim(TENANT, input)).toBe(true);
     expect(await repository.claim(TENANT, { ...input, quotaSnapshotAt: OLDER })).toBe(false);
     expect(await repository.claim(TENANT, input)).toBe(false);
+  });
+
+  it('keeps the initial snapshot when the first claim is refused for daily capacity', async () => {
+    expect(await repository.claim(TENANT, { ...input, sentLast24Hours: 100 })).toBe(false);
+    expect(await repository.claim(TENANT, { ...input, quotaSnapshotAt: OLDER, sentLast24Hours: 0 })).toBe(false);
+    expect(await repository.claim(TENANT, input)).toBe(true);
+  });
+
+  it('refuses an older snapshot within the same millisecond', async () => {
+    expect(await repository.claim(TENANT, { ...input, quotaSnapshotAt: LATER_MICROSECOND, sentLast24Hours: 0 })).toBe(true);
+    expect(await repository.claim(TENANT, { ...input, quotaSnapshotAt: EARLIER_MICROSECOND, sentLast24Hours: 0 })).toBe(false);
+  });
+
+  it('resets reservations for a newer snapshot within the same millisecond', async () => {
+    expect(await repository.claim(TENANT, { ...input, quotaSnapshotAt: EARLIER_MICROSECOND })).toBe(true);
+    expect(await repository.claim(TENANT, { ...input, quotaSnapshotAt: LATER_MICROSECOND })).toBe(true);
+    expect(await repository.claim(TENANT, { ...input, quotaSnapshotAt: LATER_MICROSECOND })).toBe(false);
+  });
+
+  it.each([
+    ['1998-07-22T10:01:00.1234005Z', '1998-07-22T10:01:00.123400Z'],
+    ['1998-07-22T10:01:00.1234015Z', '1998-07-22T10:01:00.123402Z'],
+    ['1998-07-22T10:01:00.9999999Z', '1998-07-22T10:01:01.000000Z'],
+  ])('shares reservations after PostgreSQL rounds %s to %s', async (unrounded, rounded) => {
+    expect(await repository.claim(TENANT, { ...input, quotaSnapshotAt: isoDateTimeSchema.parse(unrounded) })).toBe(true);
+    expect(await repository.claim(TENANT, { ...input, quotaSnapshotAt: isoDateTimeSchema.parse(rounded) })).toBe(false);
   });
 
   it('refuses an older sent count even when retaining reservations would leave room', async () => {

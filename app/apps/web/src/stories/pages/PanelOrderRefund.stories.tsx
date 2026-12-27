@@ -96,7 +96,7 @@ const subscriptionRefundStory = (subscriptionUnverified: boolean): Story => {
   const story = refundStory({
     order: { kind: 'recurring', providerObjectIds: { paymentIntent: 'pi_demo_refund', subscription: 'sub_demo_refund', invoice: 'in_demo_refund' } },
     staffRefunds: [], refunded: 0,
-    preview: { leavesSubscriptionRunning: !subscriptionUnverified, subscriptionUnverified },
+    preview: { leavesSubscriptionRunning: !subscriptionUnverified, subscriptionUnverified, orderStatusUnverified: subscriptionUnverified },
     calls: { [`shipmentTrackingHistory:[{"orderId":"${ORDER_ID}"}]`]: { ok: true, value: { events: [] } } },
   });
   return { ...story, parameters: { ...story.parameters, locale: 'en' } };

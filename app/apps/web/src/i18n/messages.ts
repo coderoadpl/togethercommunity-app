@@ -2123,6 +2123,7 @@ export interface Messages {
       partialFullInfoTitle: string;
       partialFullInfoBody: string;
       partialFullRunningInfoTitle: string;
+      partialFullUnverifiedInfoTitle: string;
       partialFullRunningInfoBody: string;
       reasonPlaceholder: string;
       reasonCount: (params: { count: number; max: number }) => string;
@@ -2147,6 +2148,7 @@ export interface Messages {
       consequenceStaysOnPackingList: string;
       consequenceLabel: string;
       consequenceLabelHint: string;
+      consequenceStatusUnverified: string;
       consequenceStatusFull: string;
       consequenceStatusPartial: string;
       consequenceLaterRemainder: (params: { amount: string }) => string;

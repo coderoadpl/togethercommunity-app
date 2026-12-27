@@ -237,6 +237,7 @@ export const staffRefundPreviewSchema = z.object({
   cancelsSubscription: z.boolean(),
   leavesSubscriptionRunning: z.boolean().default(false),
   subscriptionUnverified: z.boolean().default(false),
+  orderStatusUnverified: z.boolean().default(false),
   fullRefundOptions: staffRefundFulfilmentOptionsSchema,
   waitingRefundId: z.string().nullable(),
   providerListedRefundIds: z.array(z.string().min(1)).default([]),

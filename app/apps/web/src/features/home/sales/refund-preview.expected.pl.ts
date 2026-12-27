@@ -1,9 +1,11 @@
 export const expectedRefundPreviewPl = {
   action: 'Zwróć pieniądze',
-  access: 'Dostęp może się zakończyć lub pozostać, zależnie od ostatniej płatności subskrypcji.',
+  access: 'To, czy klient zachowa dostęp, zależy od ostatniej płatności za subskrypcję.',
   running: 'Stripe może nadal pobierać płatności subskrypcji, w tym za nieopłaconą fakturę.',
   unverified: 'Nie udało się sprawdzić subskrypcji. Może ona nadal działać.',
-  hint: 'Sprawdź subskrypcję i nieopłacone faktury w panelu Stripe.',
-  title: 'Zwrot całej pozostałej kwoty: płatności subskrypcji mogą być kontynuowane',
-  body: 'Stan magazynu i lista do spakowania zostają bez zmian. Dostęp może się zakończyć lub pozostać, zależnie od ostatniej płatności subskrypcji. Jeśli stan albo pakowanie trzeba zmienić, zrób to ręcznie.',
+  hint: 'Aby zatrzymać odnowienia, anuluj subskrypcję w panelu Stripe. Sprawdź też nieopłacone faktury.',
+  title: 'Po zwrocie całej kwoty Stripe może nadal pobierać płatności za subskrypcję',
+  body: 'Stan magazynu i lista do spakowania zostają bez zmian. To, czy klient zachowa dostęp, zależy od ostatniej płatności za subskrypcję. Jeśli stan albo pakowanie trzeba zmienić, zrób to ręcznie.',
+  status: 'Sprawdź status zamówienia po zwrocie.',
+  unverifiedTitle: 'Po zwrocie całej kwoty sprawdź dostęp i status zamówienia.',
 } as const;

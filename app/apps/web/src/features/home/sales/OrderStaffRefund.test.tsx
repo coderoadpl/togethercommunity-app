@@ -50,7 +50,7 @@ const paidOrder: OrderListItem = {
 const preview: StaffRefundPreview = {
   orderId: 'o1', refundable: true, blockedReason: null, paidCents: 24900, refundedCents: 0, remainderCents: 24900, currency: 'PLN',
   mode: 'live', remainderSource: 'provider', refundedAmountUnknown: false, grantsAccess: true, returnableStock: [{ productId: 'mug', quantity: 1 }], onPackingList: true,
-  hasShipment: false, hasInvoice: false, cancelsSubscription: false, leavesSubscriptionRunning: false, subscriptionUnverified: false, waitingRefundId: null, providerListedRefundIds: [], providerNotFinalCents: 0,
+  hasShipment: false, hasInvoice: false, cancelsSubscription: false, leavesSubscriptionRunning: false, subscriptionUnverified: false, orderStatusUnverified: false, waitingRefundId: null, providerListedRefundIds: [], providerNotFinalCents: 0,
   fullRefundOptions: { restockOffered: true, restockDefault: true, removeFromPackingListOffered: true, removeFromPackingListDefault: true },
 };
 
@@ -755,12 +755,12 @@ describe('staff refund dialog', () => {
   it.each([
     { language: 'en', t: en, expected: {
       action: 'Refund',
-      access: "Access may end or continue, depending on the subscription's latest payment.",
+      access: "Whether the customer keeps access depends on the subscription's latest payment.",
       running: 'Stripe may still collect subscription payments, including an unpaid invoice.',
       unverified: 'The subscription could not be checked and may keep running.',
-      hint: 'Check the subscription and any unpaid invoices in the Stripe Dashboard.',
-      title: 'Refunding everything that is left: subscription payments may continue',
-      body: "Stock and the packing list stay as they are. Access may end or continue, depending on the subscription's latest payment. Change stock or packing by hand if needed.",
+      hint: 'To stop future renewals, cancel the subscription in the Stripe Dashboard. Check unpaid invoices too.',
+      title: 'After a full refund, Stripe may still collect subscription payments.',
+      body: "Stock and the packing list stay as they are. Whether the customer keeps access depends on the subscription's latest payment. Change stock or packing by hand if needed.",
     } },
     { language: 'pl', t: pl, expected: expectedRefundPreviewPl },
   ] as const)('renders literal subscription warnings and qualified access in $language for full, smaller and whole-remainder amounts', async ({ language, t, expected }) => {
@@ -809,7 +809,7 @@ describe('staff refund dialog', () => {
   });
 
   it.each([
-    { language: 'en', action: 'Refund', warning: 'The subscription could not be checked and may keep running.', access: "Access may end or continue, depending on the subscription's latest payment." },
+    { language: 'en', action: 'Refund', warning: 'The subscription could not be checked and may keep running.', access: "Whether the customer keeps access depends on the subscription's latest payment." },
     { language: 'pl', action: expectedRefundPreviewPl.action, warning: expectedRefundPreviewPl.unverified, access: expectedRefundPreviewPl.access },
   ] as const)('renders the literal unchecked-subscription warning in $language without promising cancellation', async ({ language, action, warning, access }) => {
     languagePreference.save(language);
@@ -822,6 +822,43 @@ describe('staff refund dialog', () => {
     const messages = (language === 'pl' ? pl : en).sales.staffRefund;
     expect(within(consequences).queryByText(messages.consequenceSubscriptionCancelled)).toBeNull();
     expect(within(consequences).queryByText(messages.consequenceAccessEnds)).toBeNull();
+    languagePreference.save('en');
+  });
+
+  it.each([
+    { language: 'en', t: en, action: 'Refund', status: 'Check the order status after the refund.', access: "Whether the customer keeps access depends on the subscription's latest payment.", title: 'After a full refund, check access and the order status.' },
+    { language: 'pl', t: pl, action: expectedRefundPreviewPl.action, status: expectedRefundPreviewPl.status, access: expectedRefundPreviewPl.access, title: expectedRefundPreviewPl.unverifiedTitle },
+  ] as const)('does not promise an order status change in $language when the refund effect cannot be checked', async ({ language, t, action, status, access, title }) => {
+    for (const flags of [{ subscriptionUnverified: true }, { orderStatusUnverified: true }]) {
+      languagePreference.save(language);
+      serve({ order: { ...paidOrder, kind: 'recurring' } }, { ...preview, ...flags });
+      const { unmount } = await renderAt('/panel/sales/$orderId', () => <LanguageProvider><OrderDetailPage orderId="o1" /></LanguageProvider>);
+      await userEvent.click(await screen.findByRole('button', { name: action }));
+      const dialog = await screen.findByRole('dialog');
+      const consequences = within(dialog).getByTestId('staff-refund-consequences');
+      const messages = t.sales.staffRefund;
+      expect(within(consequences).getAllByText(status)[0]).toBeVisible();
+      expect(within(consequences).getAllByText(access)[0]).toBeVisible();
+      expect(within(consequences).queryByText(messages.consequenceAccessEnds)).toBeNull();
+      expect(within(consequences).queryByText(messages.consequenceStatusFull)).toBeNull();
+      expect(within(consequences).queryByText(messages.consequenceStatusPartial)).toBeNull();
+      if ('orderStatusUnverified' in flags) expect(within(consequences).queryByText(messages.consequenceSubscriptionUnverified)).toBeNull();
+      await userEvent.click(within(dialog).getByRole('switch', { name: new RegExp(messages.partialSwitch) }));
+      const amount = within(dialog).getByLabelText(messages.amountLabel);
+      for (const value of ['10', '249']) {
+        await userEvent.clear(amount);
+        await userEvent.type(amount, value);
+        expect(within(consequences).getAllByText(status)[1]).toBeVisible();
+        expect(within(consequences).queryByText(messages.consequenceStatusFull)).toBeNull();
+        expect(within(consequences).queryByText(messages.consequenceStatusPartial)).toBeNull();
+        if (value === '249') {
+          expect(within(consequences).getAllByText(access)[1]).toBeVisible();
+          expect(within(consequences).queryByText(messages.consequenceAccessEnds)).toBeNull();
+          if ('orderStatusUnverified' in flags) expect(within(dialog).getByTestId('staff-refund-partial-info')).toHaveTextContent(title);
+        }
+      }
+      unmount();
+    }
     languagePreference.save('en');
   });
 

@@ -97,13 +97,13 @@ const withinRateLimit = async (
   return limited.ok ? tenant : limited;
 };
 
-const NO_SUBSCRIPTION_EFFECT = { cancelsSubscription: false, leavesSubscriptionRunning: false, subscriptionUnverified: false };
-const UNVERIFIED_SUBSCRIPTION_EFFECT = { ...NO_SUBSCRIPTION_EFFECT, subscriptionUnverified: true };
+const NO_SUBSCRIPTION_EFFECT = { cancelsSubscription: false, leavesSubscriptionRunning: false, subscriptionUnverified: false, orderStatusUnverified: false };
+const UNVERIFIED_SUBSCRIPTION_EFFECT = { ...NO_SUBSCRIPTION_EFFECT, subscriptionUnverified: true, orderStatusUnverified: true };
 const fullRefundSubscriptionEffect = async (
   tenantId: string,
   order: Pick<Order, 'id' | 'kind' | 'mode' | 'providerObjectIds'>,
   deps: Pick<StaffRefundDeps, 'subscriptionOrders' | 'subscriptions'>,
-): Promise<Pick<StaffRefundPreview, 'cancelsSubscription' | 'leavesSubscriptionRunning' | 'subscriptionUnverified'>> => {
+): Promise<Pick<StaffRefundPreview, 'cancelsSubscription' | 'leavesSubscriptionRunning' | 'subscriptionUnverified' | 'orderStatusUnverified'>> => {
   const providerSubscriptionId = order.providerObjectIds['subscription'];
   if (order.kind !== 'recurring' || providerSubscriptionId === undefined) return NO_SUBSCRIPTION_EFFECT;
   if (deps.subscriptionOrders === undefined || deps.subscriptions === undefined) return UNVERIFIED_SUBSCRIPTION_EFFECT;
@@ -111,11 +111,13 @@ const fullRefundSubscriptionEffect = async (
     deps.subscriptionOrders.findLatestSubscriptionOrder(tenantId, providerSubscriptionId),
     deps.subscriptions.findByProviderSubscriptionId(tenantId, providerSubscriptionId),
   ]);
-  if (subscription === null || subscription.mode !== order.mode || (latest !== null && latest.mode !== order.mode)) return UNVERIFIED_SUBSCRIPTION_EFFECT;
-  if (subscription.status === 'canceled') return NO_SUBSCRIPTION_EFFECT;
+  if (subscription === null || subscription.mode !== order.mode) return UNVERIFIED_SUBSCRIPTION_EFFECT;
+  const orderStatusUnverified = latest !== null && latest.mode !== order.mode;
+  if (subscription.status === 'canceled') return { ...NO_SUBSCRIPTION_EFFECT, orderStatusUnverified };
+  if (orderStatusUnverified) return UNVERIFIED_SUBSCRIPTION_EFFECT;
   const cancelsSubscription = order.providerObjectIds['invoice'] !== undefined && latest?.id === order.id;
   const endsWithoutRenewal = subscription.status === 'active' && subscription.cancelAtPeriodEnd;
-  return { cancelsSubscription, leavesSubscriptionRunning: !cancelsSubscription && !endsWithoutRenewal, subscriptionUnverified: false };
+  return { cancelsSubscription, leavesSubscriptionRunning: !cancelsSubscription && !endsWithoutRenewal, subscriptionUnverified: false, orderStatusUnverified: false };
 };
 
 export const previewStaffRefund = async (

@@ -9,7 +9,7 @@ import { refundPreviewLines, runOrderRefund } from './order-refund-commands.js';
 const preview = (over: Partial<StaffRefundPreview> = {}): StaffRefundPreview => ({
   orderId: 'order-1', refundable: true, blockedReason: null, paidCents: 4099, refundedCents: 1000, remainderCents: 3099, currency: 'PLN',
   mode: 'live', remainderSource: 'provider', refundedAmountUnknown: false, grantsAccess: false, returnableStock: [{ productId: 'book', quantity: 1 }], onPackingList: true, hasShipment: false,
-  hasInvoice: true, cancelsSubscription: false, leavesSubscriptionRunning: false, subscriptionUnverified: false, fullRefundOptions: { restockOffered: true, restockDefault: true, removeFromPackingListOffered: true, removeFromPackingListDefault: true },
+  hasInvoice: true, cancelsSubscription: false, leavesSubscriptionRunning: false, subscriptionUnverified: false, orderStatusUnverified: false, fullRefundOptions: { restockOffered: true, restockDefault: true, removeFromPackingListOffered: true, removeFromPackingListDefault: true },
   waitingRefundId: null, providerListedRefundIds: [], providerNotFinalCents: 0, ...over,
 });
 
@@ -118,20 +118,32 @@ describe('order refund command', () => {
     { leavesSubscriptionRunning: false, subscriptionUnverified: true, line: 'The subscription could not be checked and may keep running.' },
   ])('warns in the preview and before confirmation: $line', async ({ line, ...flags }) => {
     for (const grantsAccess of [true, false]) {
+      logSpy.mockClear();
+      errorSpy.mockClear();
       const running = preview({ grantsAccess, ...flags });
       const lines = refundPreviewLines(running).split('\n');
       expect(lines).toContain(line);
-      expect(lines).toContain('Check the subscription and any unpaid invoices in the Stripe Dashboard.');
-      expect(lines.includes("Access may end or continue, depending on the subscription's latest payment.")).toBe(grantsAccess);
+      expect(lines).toContain('To stop future renewals, cancel the subscription in the Stripe Dashboard. Check unpaid invoices too.');
+      expect(lines.includes("After a full refund, access may end or continue, depending on the subscription's latest payment.")).toBe(grantsAccess);
+      expect(lines.includes('Check the order status after the refund.')).toBe(flags.subscriptionUnverified);
       expect(lines.join('\n')).not.toContain('also cancels the subscription');
       expect(refundPreviewLines(preview({ grantsAccess, cancelsSubscription: true }))).not.toContain(line);
 
       const h = harness();
       h.orderRefundPreview.mockResolvedValueOnce(ok(running));
       await h.refund({});
-      expect([...logSpy.mock.calls, ...errorSpy.mock.calls].flat().join('\n')).toContain(line);
+      const printed = [...logSpy.mock.calls, ...errorSpy.mock.calls].flat().join('\n');
+      expect(printed).toContain(line);
+      expect(printed.includes("After a full refund, access may end or continue, depending on the subscription's latest payment.")).toBe(grantsAccess);
       expect(h.createOrderRefund).not.toHaveBeenCalled();
     }
+  });
+
+  it('asks staff to check order status without suggesting a known canceled subscription may keep running', () => {
+    const lines = refundPreviewLines(preview({ orderStatusUnverified: true })).split('\n');
+    expect(lines).toContain('Check the order status after the refund.');
+    expect(lines.join('\n')).not.toContain('may keep running');
+    expect(lines.join('\n')).not.toContain('The status changes');
   });
 
   it('generates a request key when none is given', async () => {

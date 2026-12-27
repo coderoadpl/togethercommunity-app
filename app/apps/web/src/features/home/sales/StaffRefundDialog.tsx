@@ -231,15 +231,17 @@ export const StaffRefundDialog = ({ open, order, preview, requestKey, onClose }:
 
   const units = returnableUnits.join(', ');
   const subscriptionPaymentsMayContinue = preview.leavesSubscriptionRunning || preview.subscriptionUnverified;
-  const fullRefundAccess = subscriptionPaymentsMayContinue ? messages.consequenceAccessMayContinue : messages.consequenceAccessEnds;
+  const orderStatusUnverified = preview.subscriptionUnverified || preview.orderStatusUnverified;
+  const fullRefundStatus = orderStatusUnverified ? messages.consequenceStatusUnverified : messages.consequenceStatusFull;
+  const fullRefundAccess = subscriptionPaymentsMayContinue || orderStatusUnverified ? messages.consequenceAccessMayContinue : messages.consequenceAccessEnds;
   const fullRefundSubscription = (
     <>
       {preview.cancelsSubscription ? <Consequence icon={<StatusIcon />}>{messages.consequenceSubscriptionCancelled}</Consequence> : null}
       {subscriptionPaymentsMayContinue ? <Consequence icon={<StatusIcon />} hint={messages.consequenceSubscriptionRunningHint}>{preview.subscriptionUnverified ? messages.consequenceSubscriptionUnverified : messages.consequenceSubscriptionRunning}</Consequence> : null}
     </>
   );
-  const wholeRemainderInfo = subscriptionPaymentsMayContinue
-    ? { title: messages.partialFullRunningInfoTitle, body: messages.partialFullRunningInfoBody }
+  const wholeRemainderInfo = subscriptionPaymentsMayContinue || orderStatusUnverified
+    ? { title: subscriptionPaymentsMayContinue ? messages.partialFullRunningInfoTitle : messages.partialFullUnverifiedInfoTitle, body: messages.partialFullRunningInfoBody }
     : { title: messages.partialFullInfoTitle, body: messages.partialFullInfoBody };
   const partialInfo = wholeRemainderWithAccess
     ? wholeRemainderInfo
@@ -259,7 +261,7 @@ export const StaffRefundDialog = ({ open, order, preview, requestKey, onClose }:
       {preview.hasShipment ? <Consequence icon={<TruckIcon />} hint={messages.consequenceLabelHint}>{messages.consequenceLabel}</Consequence> : null}
       {accessNames.length === 0 ? null : <Consequence icon={<AccessIcon />} hint={accessNames.join(', ')}>{fullRefundAccess}</Consequence>}
       {fullRefundSubscription}
-      <Consequence icon={<StatusIcon />}>{messages.consequenceStatusFull}</Consequence>
+      <Consequence icon={<StatusIcon />}>{fullRefundStatus}</Consequence>
     </>
   );
   const partialConsequences = (
@@ -274,7 +276,7 @@ export const StaffRefundDialog = ({ open, order, preview, requestKey, onClose }:
         icon={<StatusIcon />}
         hint={laterCents === null || laterCents <= 0 ? undefined : messages.consequenceLaterRemainder({ amount: money(laterCents) })}
       >
-        {fullAmount ? messages.consequenceStatusFull : messages.consequenceStatusPartial}
+        {fullAmount ? fullRefundStatus : orderStatusUnverified ? messages.consequenceStatusUnverified : messages.consequenceStatusPartial}
       </Consequence>
     </>
   );

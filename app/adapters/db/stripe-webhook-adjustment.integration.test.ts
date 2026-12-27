@@ -850,12 +850,12 @@ it.each(['earlier', 'later'] as const)('keeps the later invoice as the latest su
       subscriptions,
     });
     if (!preview.ok) return expect.fail(preview.error.message);
-    const { cancelsSubscription, leavesSubscriptionRunning, subscriptionUnverified } = preview.value;
-    return { cancelsSubscription, leavesSubscriptionRunning, subscriptionUnverified };
+    const { cancelsSubscription, leavesSubscriptionRunning, subscriptionUnverified, orderStatusUnverified } = preview.value;
+    return { cancelsSubscription, leavesSubscriptionRunning, subscriptionUnverified, orderStatusUnverified };
   };
   expect({ earlier: await subscriptionEffect(earlierOrder?.id), later: await subscriptionEffect(laterOrder?.id) }).toEqual({
-    earlier: { cancelsSubscription: false, leavesSubscriptionRunning: true, subscriptionUnverified: false },
-    later: { cancelsSubscription: true, leavesSubscriptionRunning: false, subscriptionUnverified: false },
+    earlier: { cancelsSubscription: false, leavesSubscriptionRunning: true, subscriptionUnverified: false, orderStatusUnverified: false },
+    later: { cancelsSubscription: true, leavesSubscriptionRunning: false, subscriptionUnverified: false, orderStatusUnverified: false },
   });
 
   const target = refunded === 'earlier' ? { invoiceId: earlier, chargeId: `ch_${earlier}` } : { invoiceId: later, chargeId: `ch_${later}` };

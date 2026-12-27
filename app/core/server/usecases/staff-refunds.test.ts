@@ -111,7 +111,7 @@ describe('staff refund preview', () => {
   it('never reads or reports the subscription of another workspace', async () => {
     const foreignTenants = { latest: recurringOrder({ id: 'order-3', tenantId: 'tenant-b' }), current: subscription({ tenantId: 'tenant-b' }) };
     const { lookups, value } = await previewWithLookups(recurringOrder(), foreignTenants);
-    expect(value).toMatchObject({ cancelsSubscription: false, leavesSubscriptionRunning: false, subscriptionUnverified: true });
+    expect(value).toMatchObject({ cancelsSubscription: false, leavesSubscriptionRunning: false, subscriptionUnverified: true, orderStatusUnverified: true });
     expect(lookups).toStrictEqual([['tenant-a', 'sub_1'], ['tenant-a', 'sub_1']]);
   });
 
@@ -135,7 +135,13 @@ describe('staff refund preview', () => {
     ['a missing subscription reader', { missingReader: 'subscriptions' }],
     ['both missing readers', { missingReader: 'both' }],
   ] as const)('reports an unchecked subscription, never a known running one, for %s', async (_name, input) => {
-    expect(await preview(recurringOrder(), input)).toMatchObject({ cancelsSubscription: false, leavesSubscriptionRunning: false, subscriptionUnverified: true });
+    expect(await preview(recurringOrder(), input)).toMatchObject({ cancelsSubscription: false, leavesSubscriptionRunning: false, subscriptionUnverified: true, orderStatusUnverified: true });
+  });
+
+  it('keeps a known canceled subscription separate from an unchecked order status when the latest order has another mode', async () => {
+    expect(await preview(recurringOrder(), { current: subscription({ status: 'canceled' }), latest: recurringOrder({ mode: 'test' }) })).toMatchObject({
+      cancelsSubscription: false, leavesSubscriptionRunning: false, subscriptionUnverified: false, orderStatusUnverified: true,
+    });
   });
 
   it.each([

@@ -214,8 +214,9 @@ describe('staff refund rules', () => {
       cancelsSubscription: false, waitingRefundId: null,
       fullRefundOptions: { restockOffered: false, restockDefault: false, removeFromPackingListOffered: false, removeFromPackingListDefault: false },
     };
-    expect(staffRefundPreviewSchema.parse(olderAnswer)).toMatchObject({ leavesSubscriptionRunning: false, subscriptionUnverified: false });
+    expect(staffRefundPreviewSchema.parse(olderAnswer)).toMatchObject({ leavesSubscriptionRunning: false, subscriptionUnverified: false, orderStatusUnverified: false });
     expect(staffRefundPreviewSchema.parse({ ...olderAnswer, subscriptionUnverified: true }).subscriptionUnverified).toBe(true);
+    expect(staffRefundPreviewSchema.parse({ ...olderAnswer, orderStatusUnverified: true }).orderStatusUnverified).toBe(true);
     expect(staffRefundPreviewSchema.parse({ ...olderAnswer, leavesSubscriptionRunning: true }).leavesSubscriptionRunning).toBe(true);
   });
 

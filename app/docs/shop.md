@@ -3590,10 +3590,12 @@ to refund the payment in the Stripe Dashboard.
   refund. When the recurring order is not the latest one, or has no invoice
   id, a full refund does not cancel the subscription. The preview warns that
   Stripe may still collect subscription payments, including an unpaid invoice
-  (`leavesSubscriptionRunning`), and asks staff to check the subscription and
-  unpaid invoices in the Stripe Dashboard. For orders granting access, both
-  the dialog and the CLI say: "Access may end or continue, depending on the
-  subscription's latest payment."
+  (`leavesSubscriptionRunning`). The dialog and CLI say: "To stop future
+  renewals, cancel the subscription in the Stripe Dashboard. Check unpaid
+  invoices too." For orders granting access, the dialog says: "Whether the
+  customer keeps access depends on the subscription's latest payment."
+  The CLI makes the scope explicit: "After a full refund, access may end or
+  continue, depending on the subscription's latest payment."
 
   Access after the full-refund webhook follows these existing rules, not the
   preview flag. "Latest" means the most recently created order, not the most
@@ -3602,12 +3604,15 @@ to refund the payment in the Stripe Dashboard.
   | Latest subscription order after the refund | Access |
   | --- | --- |
   | Another order is `paid` or `partially_refunded`, in the same payment mode, and the subscription's paid period has not ended | Existing access stays, including when that latest order has no invoice id |
-  | Latest order is failed, pending, canceled or refunded | Access is revoked, even while the subscription keeps running |
+  | Latest order is failed, pending or refunded | Access is revoked, even while the subscription keeps running |
   | The refunded order is itself the latest and has no invoice id | The handler does not cancel the subscription, but marks that order refunded and revokes access |
   | No latest order exists, or the paid period has ended | Access is revoked |
 
   Another access-retaining one-time purchase or a qualifying paid subscription
-  can keep access. A partial refund does not change grants. A subscription
+  can keep access. A canceled subscription can still keep access when another
+  same-mode order is paid or partially refunded and its paid period has not
+  ended: the access-retention check does not require an active subscription.
+  A partial refund does not change grants. A subscription
   stored in the other payment mode, or a latest order in the other mode, can
   make the webhook ignore the adjustment before it changes the order or access;
   the preview does not promise a result for that mismatch.
@@ -3630,9 +3635,17 @@ to refund the payment in the Stripe Dashboard.
   the other mode, or a latest order in the other mode), the preview returns
   `subscriptionUnverified: true` instead of asserting cancellation or a running
   subscription. The dialog and CLI say: "The subscription could not be checked
-  and may keep running." They use the same qualified access sentence and
-  Dashboard guidance. The new field defaults to false for older responses;
-  this check adds no provider request. A missing latest order alone does not
+  and may keep running." They use the qualified access guidance and
+  Dashboard guidance. The dialog and CLI also say "Check the order status
+  after the refund", rather than promising a change to Refunded (or Partially
+  refunded). This covers the full refund and a partial amount covering the
+  whole remainder, as well as a smaller amount when the preview is unchecked.
+  The additive `orderStatusUnverified` flag preserves that status caution when
+  a known same-mode subscription is canceled but the latest order has another
+  mode. That case does not claim the subscription may keep running; access is
+  still qualified because the webhook may ignore the adjustment. Both fields
+  default to false for older responses; this check adds no provider request.
+  A missing latest order alone does not
   suppress the running-subscription warning when the subscription is known.
   One-time orders and recurring orders without a subscription id have no
   subscription warning. All of these flags describe the current local snapshot,

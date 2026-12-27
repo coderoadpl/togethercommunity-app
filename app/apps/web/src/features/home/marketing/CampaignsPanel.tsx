@@ -585,7 +585,7 @@ export const CampaignsPanel = () => {
         isEmpty={campaigns.isSuccess && campaigns.data.campaigns.length === 0}
         empty={<StatusView surface={false} state={{ kind: 'empty', title: t.marketing.campaignsEmpty, action: <Button component={Link} to="/panel/marketing/campaigns/new">+ {t.common.add}</Button> }} />}
       >
-        {campaigns.data?.campaigns.toSorted((a, b) => b.createdAt.localeCompare(a.createdAt)).map((campaign) => (
+        {[...(campaigns.data?.campaigns ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((campaign) => (
           <MarketingSummaryRow
             key={campaign.id}
             title={campaign.name}

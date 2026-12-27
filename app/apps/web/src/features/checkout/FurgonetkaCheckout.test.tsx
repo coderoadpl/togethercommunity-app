@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { HOSTED_CART_PATH, configureFurgonetkaSchema, type PublicShippingRate } from '#core/domain/index.js';
+import { HOSTED_CART_PATH, type PublicShippingRate } from '#core/domain/index.js';
+import { configureFurgonetkaSchema } from '#core/domain/furgonetka.js';
 import { actions } from '../../api.js';
 import { HostSurfacesContext, type HostSurfaces } from '../../host-surfaces.js';
 import { en } from '../../i18n/en.js';
@@ -69,8 +70,9 @@ describe.each(['single product', 'hosted cart'] as const)('Furgonetka map in %s 
   it('accepts a pickup-point map configuration and starts checkout without newer URL functions', async () => {
     const descriptors = ['canParse', 'parse'].map((name) => [name, Object.getOwnPropertyDescriptor(URL, name)] as const);
     try {
-      for (const [name] of descriptors) Reflect.deleteProperty(URL, name);
-      expect('canParse' in URL || 'parse' in URL).toBe(false);
+      for (const [name] of descriptors) Object.defineProperty(URL, name, { configurable: true, value: undefined });
+      expect(URL.canParse).toBeUndefined();
+      expect(URL.parse).toBeUndefined();
       expect(configureFurgonetkaSchema.parse({ slot: 'production', map: { origin: 'https://checkout.example.test', apiKey: 'example-map-key' } }).map)
         .toEqual({ origin: 'https://checkout.example.test', apiKey: 'example-map-key' });
       for (const origin of ['invalid', 'http://checkout.example.test', 'https://checkout.example.test/', 'https://user:password@checkout.example.test']) {
@@ -85,6 +87,7 @@ describe.each(['single product', 'hosted cart'] as const)('Furgonetka map in %s 
     } finally {
       for (const [name, descriptor] of descriptors) {
         if (descriptor !== undefined) Object.defineProperty(URL, name, descriptor);
+        else Reflect.deleteProperty(URL, name);
       }
     }
   });

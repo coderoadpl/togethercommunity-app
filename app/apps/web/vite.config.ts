@@ -23,6 +23,7 @@ export default defineConfig({
     ...(appBaseDomain ? { 'import.meta.env.VITE_APP_BASE_DOMAIN': JSON.stringify(appBaseDomain) } : {}),
   },
   build: {
+    target: ['chrome107', 'edge107', 'firefox104', 'safari16'],
     outDir: '../../dist/web',
     emptyOutDir: true,
   },

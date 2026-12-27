@@ -1,4 +1,5 @@
 import js from '@eslint/js';
+import { buildSync } from 'esbuild';
 import tanstackQuery from '@tanstack/eslint-plugin-query';
 import react from 'eslint-plugin-react';
 import reactCompiler from 'eslint-plugin-react-compiler';
@@ -17,6 +18,43 @@ const sxLayoutBaseline = JSON.parse(
     'utf8',
   ),
 );
+
+const browserBundle = buildSync({
+  absWorkingDir: import.meta.dirname,
+  entryPoints: ['apps/web/src/main.tsx', 'apps/server/src/storefront-cart-client.ts', 'apps/server/src/storefront-live-stock-client.ts'],
+  bundle: true,
+  packages: 'external',
+  platform: 'browser',
+  format: 'esm',
+  write: false,
+  outdir: 'out',
+  metafile: true,
+  external: ['*.css'],
+  define: { 'import.meta.env.DEV': 'false', 'import.meta.env.PROD': 'true' },
+});
+const browserRuntimeFiles = Object.keys(browserBundle.metafile.inputs);
+const browserCode = browserBundle.outputFiles.map((file) => file.text).join('\n');
+const BROWSER_TARGET_MESSAGE = 'This API is unavailable in Chrome 107, Edge 107, Firefox 104 or Safari 16. Use an established API without mutating shared data.';
+const BROWSER_API_BANS = [
+  { object: 'URL', property: 'canParse' },
+  { object: 'URL', property: 'parse' },
+  ...['toSorted', 'toReversed', 'toSpliced', 'with', 'fromAsync', 'withResolvers', 'intersection', 'difference', 'symmetricDifference', 'isSubsetOf', 'isSupersetOf', 'isDisjointFrom', 'toBase64', 'fromBase64', 'setFromBase64', 'toHex', 'fromHex', 'setFromHex'].map((property) => ({ property })),
+  { property: 'union', allowObjects: ['z'] },
+  { object: 'Object', property: 'groupBy' },
+  { object: 'Map', property: 'groupBy' },
+  { object: 'Promise', property: 'try' },
+  { object: 'RegExp', property: 'escape' },
+  { object: 'Math', property: 'sumPrecise' },
+  { object: 'Intl', property: 'Segmenter' },
+  { object: 'Intl', property: 'DurationFormat' },
+  { object: 'AbortSignal', property: 'any' },
+  { property: 'getSetCookie' },
+].map((restriction) => ({ ...restriction, message: BROWSER_TARGET_MESSAGE }));
+const serverOnlyBrowserModuleExports = [
+  { file: 'core/domain/network.ts', name: 'secureApiBaseUrl', property: 'canParse' },
+  { file: 'core/domain/surface-domain.ts', name: 'canonicalTenantDomain', property: 'toSorted' },
+  { file: 'adapters/auth/client-adapter.ts', name: 'readTwoFactorChallengeCookie', property: 'getSetCookie' },
+].filter(({ name }) => !new RegExp(`\\b${name}\\d*\\b`, 'u').test(browserCode));
 
 const AS_BAN = {
   selector: 'TSAsExpression:not([typeAnnotation.typeName.name="const"])',
@@ -1352,6 +1390,26 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    files: ['apps/web/src/**/*.{ts,tsx}', ...browserRuntimeFiles],
+    ignores: ['**/*.test.*', '**/*.stories.*', 'apps/web/src/test/**', 'apps/web/src/stories/**'],
+    rules: {
+      'no-restricted-properties': ['error', ...BROWSER_API_BANS],
+    },
+  },
+  ...serverOnlyBrowserModuleExports.map(({ file, name, property }) => ({
+    files: [file],
+    rules: {
+      'no-restricted-properties': ['error', ...BROWSER_API_BANS.filter((ban) => ban.property !== property)],
+      'no-restricted-syntax': [
+        'error', AS_BAN, ...(file.startsWith('adapters/auth/') ? [] : [AUTH_API_LITERAL_BAN]),
+        {
+          selector: `:matches(MemberExpression:matches([property.name="${property}"], [property.value="${property}"]), ObjectPattern > Property:matches([key.name="${property}"], [key.value="${property}"])):not(VariableDeclarator[id.name="${name}"] *)`,
+          message: BROWSER_TARGET_MESSAGE,
+        },
+      ],
+    },
+  })),
   {
     // The wide event is the log: no step-logging in the server request path.
     files: ['apps/server/**/*.ts'],

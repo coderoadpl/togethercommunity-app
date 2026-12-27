@@ -7,8 +7,9 @@ describe('signup form boundaries', () => {
   it('validates a public signup form definition without newer URL functions', () => {
     const descriptors = ['canParse', 'parse'].map((name) => [name, Object.getOwnPropertyDescriptor(URL, name)] as const);
     try {
-      for (const [name] of descriptors) Reflect.deleteProperty(URL, name);
-      expect('canParse' in URL || 'parse' in URL).toBe(false);
+      for (const [name] of descriptors) Object.defineProperty(URL, name, { configurable: true, value: undefined });
+      expect(URL.canParse).toBeUndefined();
+      expect(URL.parse).toBeUndefined();
       const definition = { ...form, redirectUrl: 'https://example.org/thanks', allowedOrigins: ['https://example.org'] };
       expect(marketingSignupFormInputSchema.parse(definition)).toMatchObject(definition);
       for (const redirectUrl of ['invalid', 'http://example.org', 'https://user:password@example.org']) {
@@ -20,6 +21,7 @@ describe('signup form boundaries', () => {
     } finally {
       for (const [name, descriptor] of descriptors) {
         if (descriptor !== undefined) Object.defineProperty(URL, name, descriptor);
+        else Reflect.deleteProperty(URL, name);
       }
     }
   });

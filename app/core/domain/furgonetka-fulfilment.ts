@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parsedUrl } from './web-address.js';
 import { furgonetkaCompanyIdSchema, furgonetkaDefaultsSchema, furgonetkaSlotSchema, type FurgonetkaDefaults } from './furgonetka.js';
 import type { OrderListItem } from './commerce.js';
 import { validation, type AppError } from './errors.js';
@@ -77,8 +78,8 @@ export const furgonetkaRegulationSchema = z.object({
   datetime: z.string().datetime({ offset: true }).nullable(), name: z.string().min(1).max(300),
   content: z.string().max(50_000).nullable(), documents: z.array(z.object({
     name: z.string().min(1).max(300), url: z.string().url().max(2048).refine((value) => {
-      if (!URL.canParse(value)) return false;
-      const url = new URL(value);
+      const url = parsedUrl(value);
+      if (url === null) return false;
       return url.protocol === 'https:' && url.username === '' && url.password === '';
     }), additionalContent: z.string().max(10_000).nullable(),
   })).max(30),

@@ -15,6 +15,7 @@ import {
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { updateTenantSettingsInputSchema } from '#core/domain/index.js';
+import { parsedUrl } from '#core/domain/web-address.js';
 
 import { actions } from '../../../api.js';
 import { SectionCard, StatusView } from '../../../components/layout/index.js';
@@ -92,7 +93,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const { value, edited: editedFields, edit, clearSubmitted } = useEditedFields(stored, analyticsUpdate, update.isPending);
   const edited = withWholeConsentCookie(editedFields, analyticsUpdate(value));
   const payload = updateTenantSettingsInputSchema.safeParse(edited);
-  const privacy = URL.canParse(value.privacyUrl.trim()) ? new URL(value.privacyUrl.trim()) : null;
+  const privacy = parsedUrl(value.privacyUrl.trim());
   const requirementsMet = /^\d{8,20}$/.test(value.analyticsMetaPixelId.trim())
     && (privacy?.protocol === 'https:' || privacy?.protocol === 'http:')
     && !removeToken && (savedToken || token.trim() !== '');

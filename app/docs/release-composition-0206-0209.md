@@ -34,7 +34,8 @@ is the proposal for later releases; this release needs no second decision record
 - **OLD:** `56dc1bdeddd4346a960a0b8016d9810679ce3866`, through 0205. Its tree equals
   `5b170ef70566dc8618cceeb9cb337d350518cd16`: `2d11aca0a3304d17ed70b6e1cda062924707f62d`.
 - **NEW:** composed candidate `23cb94914e451e78c4e890b3d09def2340f3c4c7`, including
-  the mixed-version repair and Stripe-origin restriction, not its unpatched predecessor.
+  the mixed-version repair and Stripe-origin restriction, not its unpatched predecessor, plus the
+  later local-only guard for the inline form flag in `apps/server/src/env.ts`.
 
 Scope: the four hashed SQL files and rollback to OLD, not another predecessor or later migrations. Nothing here authorizes mail.
 

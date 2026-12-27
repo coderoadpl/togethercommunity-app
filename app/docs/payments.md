@@ -936,8 +936,9 @@ base-domain session-cookie risk described in `app/CLAUDE.md`. Staging and previe
 refuse the flag just like production, regardless of hosting or edge policies.
 
 To try it locally, serve checkout documents directly from the development server
-and set `STRIPE_ELEMENTS_ENABLED=true`. Save the workspace's sandbox `rk_test_` restricted key (with the
-SetupIntents permission) together with its `pk_test_` publishable key in the
+and set both `PAYMENT_PROVIDER=stripe` and `STRIPE_ELEMENTS_ENABLED=true`; the
+default `fake` provider cannot verify the key pair. Save the workspace's sandbox
+`rk_test_` restricted key (with the SetupIntents permission) together with its `pk_test_` publishable key in the
 **Test mode** card, sign in as an owner, enable **Stripe test mode** on a
 digital product checkout and pay with a Stripe test card. Wallets, BLIK,
 Przelewy24, 3-D Secure challenges and redirect-based methods have not been

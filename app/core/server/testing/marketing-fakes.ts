@@ -40,7 +40,6 @@ import {
   type Suppression,
   type TenantSesSettings,
   type TenantDocument,
-  type TransactionalEmailTransport,
   type TenantDocumentVersion,
   type UnsubscribeToken,
 } from '#core/domain/index.js';

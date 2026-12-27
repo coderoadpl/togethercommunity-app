@@ -23,7 +23,7 @@ import { buildApp } from './app.js';
 import { createDeps } from './composition.js';
 import { envSchema, type Env } from './env.js';
 
-const base = 'http://localhost:48730';
+const base = 'http://start.localhost';
 const authSecret = 'test-activation-auth-secret-at-least-32-characters';
 const signedSession = (token: string) => {
   const signature = createHmac('sha256', authSecret).update(token).digest('base64');
@@ -72,7 +72,7 @@ const fixture = async (tx: Db) => {
   const slug = `activation-${nextId()}`;
   const host = `${nextId()}.example.test`;
   const redirectUri = `https://${host}/Return%2Fvalue`;
-  const workspaceOrigin = `http://${slug}.localhost:48730`;
+  const workspaceOrigin = `http://${slug}.localhost`;
   await tx.insert(tenants).values({ id: tenantId, slug, name: 'Activation workspace', createdAt: clock.nowIso() });
   const signInProofs = new Map<string, string>();
   const startSession = async (userId: string, created = time) => {
@@ -115,11 +115,12 @@ const fixture = async (tx: Db) => {
   const deps = setup();
   const app = buildApp(deps);
   const callPath = (path: string, token: string, options: { app?: typeof app; body?: unknown; origin?: string; cookie?: string; bearer?: boolean } = {}) => {
-    const target = path.startsWith('/api/platform/') ? base : workspaceOrigin;
+    const platformPath = path.startsWith('/api/platform/');
+    const target = platformPath ? new URL(deps.oauth2?.issuer ?? base).origin : workspaceOrigin;
     return (options.app ?? app).request(`${target}${path}`, {
       method: path === PLATFORM_SIGN_IN_CLIENT_ROUTES.platformSignInClientsPending.path ? 'GET' : 'POST',
-      headers: { host: new URL(target).host, origin: options.origin ?? target,
-        ...(options.cookie !== undefined ? { cookie: options.cookie } : options.bearer === true || (options.origin === undefined && target !== base)
+      headers: { host: new URL(target).host, origin: options.origin ?? (platformPath ? base : target),
+        ...(options.cookie !== undefined ? { cookie: options.cookie } : options.bearer === true || (options.origin === undefined && !platformPath)
           ? { authorization: `Bearer ${token}` }
           : { cookie: `${signedSession(token)}; ${signInProofs.get(token) ?? ''}` }),
         ...(options.body === undefined ? {} : { 'content-type': 'application/json' }) },
@@ -285,10 +286,11 @@ it('rechecks the host exclusion at request and approval and never resolves expir
   expect((await f.call(activationCheck, f.owner.token)).status).toBe(200);
   await tx.insert(tenantDomains).values(domain);
   await reasonIs(await f.call(approve, f.operator.token), 409, 'host_unavailable');
+  await reasonIs(await f.call(activationCheck, f.owner.token), 409, 'host_unavailable');
+  await deleteFixtureDomain(tx, f.tenantId, domain.id);
   f.advance(72 * 60 * 60 * 1000);
   await reasonIs(await f.call(activationCheck, f.owner.token), 409, 'challenge_expired');
   expect(f.resolveTxt).toHaveBeenCalledTimes(1);
-  await deleteFixtureDomain(tx, f.tenantId, domain.id);
   expect(await f.readClient()).toMatchObject({ state: 'pending_activation', hostProofMethod: 'dns_txt' });
   const replacement = await output(await f.call(activationRequest, f.owner.token), signInClientActivationRequestOutputSchema);
   expect(replacement.txtValue).not.toBe(challenge.txtValue);

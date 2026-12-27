@@ -1,6 +1,6 @@
 import { SHIPX_WEBHOOK_PREFIX } from '#core/contract/shipx.js';
 import { FURGONETKA_WEBHOOK_PREFIX } from '#core/contract/furgonetka.js';
-import { API_PATHS, API_ROUTES, PLATFORM_SIGN_IN_CLIENT_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES } from '#core/contract/index.js';
+import { API_PATHS, API_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES } from '#core/contract/index.js';
 import { operatorTenantSecretGuard } from './operator-tenant-routes.js';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -73,7 +73,9 @@ const isCheckoutFormDocument = (path: string, query: (key: string) => string | u
 const isSpaDocument = (path: string): boolean =>
   path !== '/api' && !path.startsWith('/api/') && !isServerRenderedDocument(path);
 
-const signInClientActivationRoutes = [...Object.values(SIGN_IN_CLIENT_ACTIVATION_ROUTES), ...Object.values(PLATFORM_SIGN_IN_CLIENT_ROUTES)];
+const isPlatformSignInClientPath = (path: string): boolean =>
+  path === '/api/platform/sign-in-clients' || path.startsWith('/api/platform/sign-in-clients/');
+const signInClientActivationRoutes = Object.values(SIGN_IN_CLIENT_ACTIVATION_ROUTES);
 const isSignInClientActivationRoute = (method: string, path: string): boolean => signInClientActivationRoutes.some((route) =>
   route.method === (method === 'HEAD' ? 'GET' : method) && routePathMatches(route.path, path),
 );
@@ -116,7 +118,7 @@ export const buildApp = (deps: AppDeps) => {
     const checkoutSuccessPath = ['/checkout/', '/offer/'].some((prefix) => c.req.path.startsWith(prefix))
       && c.req.query('status') === 'success';
     const dormantActivation = !deps.signInClientActivation.providerEnabled && isSignInClientActivationRoute(c.req.method, c.req.path);
-    const oauth2Path = isOAuth2Path(c.req.path);
+    const providerBoundary = isOAuth2Path(c.req.path) || isPlatformSignInClientPath(c.req.path) || dormantActivation;
     await secureHeaders({
       contentSecurityPolicy: {
         defaultSrc: ["'self'"],
@@ -137,11 +139,11 @@ export const buildApp = (deps: AppDeps) => {
         && isPublicImageAssetPath(c.req.path) ? 'cross-origin' : 'same-origin',
       referrerPolicy: 'strict-origin-when-cross-origin',
     })(c, async () => {
-      const denied = oauth2Path || dormantActivation ? checkOAuth2Boundary(c, deps, dormantActivation) : null;
+      const denied = providerBoundary ? checkOAuth2Boundary(c, deps, dormantActivation) : null;
       if (denied === null) await next();
       else c.res = denied;
     });
-    if (oauth2Path || dormantActivation) applyOAuth2ResponseHeaders(c);
+    if (providerBoundary) applyOAuth2ResponseHeaders(c);
     if (privateResponse) c.res.headers.set('cache-control', 'private, no-store');
     if (c.get('noReferrer') === true) c.res.headers.set('referrer-policy', 'no-referrer');
     const redirectOrigin = c.get('signupRedirectOrigin');

@@ -15,7 +15,7 @@ import {
 
 import { closeDb, createDb, type Db } from './client.js';
 import { createTenantApiKeyRepository } from './repositories.js';
-import { signInClientEvents, signInClientHostReservations, signInClients, tenantDomains, tenants } from './schema.js';
+import { signInClientEvents, signInClientHostReservations, signInClients, tenantDomains, tenants, user } from './schema.js';
 import { createShopManagementKeyRateLimitRepository, createShopManagementKeyRepository } from './shop-management-keys.js';
 import { createSignInClientRepository } from './sign-in-clients.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -326,6 +326,84 @@ it('scopes lookups, pagination cursors and both writes to the workspace', async 
   expect(await rowsOf(foreign.id)).toMatchObject([{ tenantId: workspaceB, credentialVersion: 1, state: 'pending_activation' }]);
   expect(await eventsOf(foreign.id)).toHaveLength(1);
 });
+
+const activationEligibilityCases = [
+  { condition: 'suspended workspace', refusal: 'workspace_unavailable' },
+  { condition: 'removed allowlist pair', refusal: 'host_unavailable' },
+  { condition: 'verified custom domain', refusal: 'host_unavailable' },
+  { condition: 'additional platform host', refusal: 'host_unavailable' },
+] as const;
+
+it.each(activationEligibilityCases)('checks $condition before DNS and attestation without changing history', async ({ condition, refusal }) => {
+  const tenantId = globalThis.crypto.randomUUID();
+  const actorUserId = globalThis.crypto.randomUUID();
+  const host = `${globalThis.crypto.randomUUID()}.example.test`;
+  const input = draft(host);
+  await database.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Eligibility workspace', createdAt: now });
+  await database.db.insert(user).values({ id: actorUserId, email: `${actorUserId}@example.test`, name: 'Eligibility operator', emailVerified: true });
+  const repo = createSignInClientRepository(left, platform, condition === 'additional platform host' ? [host] : []);
+  const creation = repository(left);
+  expect(await creation.create(tenantId, input)).toMatchObject({ ok: true });
+  const allowedHosts = new Map([[tenantId, new Set([host])]]);
+  expect(await creation.requestActivation(tenantId, input.id, {
+    at: now, eventId: globalThis.crypto.randomUUID(), actorUserId, allowedHosts, challengeHash: 'challenge-digest',
+  })).toMatchObject({ ok: true });
+  if (condition === 'suspended workspace') await observer.query('UPDATE tenants SET status = $1 WHERE id = $2', ['suspended', tenantId]);
+  if (condition === 'removed allowlist pair') allowedHosts.clear();
+  if (condition === 'verified custom domain') await database.db.insert(tenantDomains).values({
+    id: globalThis.crypto.randomUUID(), tenantId, domain: host, kind: 'custom', verified: true,
+  });
+  const before = await rowsOf(input.id);
+  const events = await eventsOf(input.id);
+  const checkDns = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
+  expect(await repo.checkActivation(tenantId, input.id, {
+    clock, eventId: globalThis.crypto.randomUUID(), actorUserId, allowedHosts,
+  }, checkDns)).toEqual(refused(refusal));
+  expect(checkDns).not.toHaveBeenCalled();
+  expect(await repo.attestHost(tenantId, input.id, {
+    at: now, eventId: globalThis.crypto.randomUUID(), actorUserId, actorEmail: `${actorUserId}@example.test`,
+    auditId: globalThis.crypto.randomUUID(), environment: 'test', allowedHosts, attestationEnabled: true,
+    reason: 'Host control verified through the hosting provider',
+  })).toEqual(refused(refusal));
+  expect(await rowsOf(input.id)).toEqual(before);
+  expect(await eventsOf(input.id)).toEqual(events);
+  expect(await repo.listPendingActivation()).not.toContainEqual(expect.objectContaining({ id: input.id }));
+  expect(await database.db.query.platformAuditEvents.findMany({ where: (columns, { eq }) => eq(columns.actorUserId, actorUserId) })).toEqual([]);
+});
+
+it.each(activationEligibilityCases.filter(({ condition }) => condition !== 'additional platform host'))(
+  'rechecks $condition after DNS before committing verification', async ({ condition, refusal }) => {
+    const tenantId = globalThis.crypto.randomUUID();
+    const actorUserId = globalThis.crypto.randomUUID();
+    const host = `${globalThis.crypto.randomUUID()}.example.test`;
+    const input = draft(host);
+    await database.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Eligibility workspace', createdAt: now });
+    await database.db.insert(user).values({ id: actorUserId, email: `${actorUserId}@example.test`, name: 'Eligibility operator', emailVerified: true });
+    const repo = repository(left);
+    expect(await repo.create(tenantId, input)).toMatchObject({ ok: true });
+    const allowedHosts = new Map([[tenantId, new Set([host])]]);
+    expect(await repo.requestActivation(tenantId, input.id, {
+      at: now, eventId: globalThis.crypto.randomUUID(), actorUserId, allowedHosts, challengeHash: 'challenge-digest',
+    })).toMatchObject({ ok: true });
+    const before = await rowsOf(input.id);
+    const events = await eventsOf(input.id);
+    const checkDns = vi.fn(async () => {
+      if (condition === 'suspended workspace') await observer.query('UPDATE tenants SET status = $1 WHERE id = $2', ['suspended', tenantId]);
+      if (condition === 'removed allowlist pair') allowedHosts.clear();
+      if (condition === 'verified custom domain') await database.db.insert(tenantDomains).values({
+        id: globalThis.crypto.randomUUID(), tenantId, domain: host, kind: 'custom', verified: true,
+      });
+      return true;
+    });
+    expect(await repo.checkActivation(tenantId, input.id, {
+      clock, eventId: globalThis.crypto.randomUUID(), actorUserId, allowedHosts,
+    }, checkDns)).toEqual(refused(refusal));
+    expect(checkDns).toHaveBeenCalledOnce();
+    expect(await rowsOf(input.id)).toEqual(before);
+    expect(await eventsOf(input.id)).toEqual(events);
+    expect(await repo.listPendingActivation()).not.toContainEqual(expect.objectContaining({ id: input.id }));
+  },
+);
 
 describe('sign-in client database checks', () => {
   const cases: { name: string; patch: Partial<typeof signInClients.$inferInsert>; check: string }[] = [

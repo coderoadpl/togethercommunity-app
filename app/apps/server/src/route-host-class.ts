@@ -7,7 +7,7 @@ import {
   BETTER_AUTH_PASSWORD_RESET_PATH,
   BETTER_AUTH_SIGN_UP_PATH,
 } from '#adapters/auth/create-auth.js';
-import { API_PATHS, API_ROUTES, PURCHASE_SMOKE_ROUTES, SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_PROPOSAL_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
+import { API_PATHS, API_ROUTES, PLATFORM_SIGN_IN_CLIENT_ROUTES, PURCHASE_SMOKE_ROUTES, SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_PROPOSAL_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
 import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 
 import { INTERNAL_ROUTE_PATTERN } from './internal-route-source.js';
@@ -20,6 +20,11 @@ const classify = (hostClass: RouteHostClass, routes: readonly Route[]): Entry[] 
   routes.map((route) => ({ method: route.method, path: route.path, hostClass }));
 
 const preflight = (route: Route): Route => ({ method: 'OPTIONS', path: route.path });
+
+export const ISSUER_HOST_ONLY_ROUTES: readonly Route[] = [
+  ...Object.values(OAUTH2_ROUTES),
+  ...Object.values(PLATFORM_SIGN_IN_CLIENT_ROUTES),
+];
 
 export const ROUTE_HOST_CLASSES: readonly Entry[] = [
   ...classify('account', [
@@ -117,18 +122,7 @@ export const ROUTE_HOST_CLASSES: readonly Entry[] = [
     API_ROUTES.signInClientDisable,
     API_ROUTES.signInClientActivationRequest,
     API_ROUTES.signInClientActivationCheck,
-    API_ROUTES.platformSignInClientsPending,
-    API_ROUTES.platformSignInClientAttestHost,
-    API_ROUTES.platformSignInClientApprove,
-    API_ROUTES.platformSignInClientReject,
-    OAUTH2_ROUTES.discovery,
-    OAUTH2_ROUTES.jwks,
-    OAUTH2_ROUTES.authorize,
-    OAUTH2_ROUTES.consentRequest,
-    OAUTH2_ROUTES.consentDecision,
-    OAUTH2_ROUTES.token,
-    OAUTH2_ROUTES.userinfo,
-    OAUTH2_ROUTES.userinfoPost,
+    ...ISSUER_HOST_ONLY_ROUTES,
     API_ROUTES.orderChanges,
     API_ROUTES.accountEmailChangeRequest,
     API_ROUTES.orderTimeline,

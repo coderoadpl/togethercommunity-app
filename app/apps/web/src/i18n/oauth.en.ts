@@ -41,6 +41,7 @@ export const oauthEn: OAuthMessages = {
   previous: 'Previous page',
   next: 'Next page',
   providerDisabled: 'Sign-in client activation is disabled in this environment.',
+  approvalsAtIssuer: 'Sign-in client approvals are available only at the provider’s canonical address. Open that address to continue.',
   dnsNotFound: 'The matching TXT record was not found. Check the name and value and try again.',
   challengeExpired: 'The TXT value has expired or was not requested. Generate a new one.',
   operatorEyebrow: 'Platform operations',

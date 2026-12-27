@@ -175,7 +175,7 @@ export const checkSignInClientActivation = async (
   const id = signInClientIdSchema.safeParse(input.id);
   if (!id.success) return invalidInput();
   const checked = await deps.signInClientActivation.checkActivation(tenant.value, id.data, {
-    clock: deps.clock, eventId: deps.ids.nextId(), actorUserId: ctx.identity.userId,
+    clock: deps.clock, eventId: deps.ids.nextId(), actorUserId: ctx.identity.userId, allowedHosts: deps.signInClientHosts,
   }, checkHostChallenge(deps));
   return checked.ok ? checked : err(activationRefusal(checked.error));
 };

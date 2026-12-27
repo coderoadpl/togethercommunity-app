@@ -154,6 +154,19 @@ describe('listMyTenants', () => {
     }
   });
 
+  it.each([false, true])('exposes only the public issuer origin when provider enablement is %s', async (providerEnabled) => {
+    const result = await listMyTenants({ identity }, {
+      ...deps(true, 'closed'), signInClientActivation: { ownerEmails: [], providerEnabled },
+      oauth2: { issuer: 'https://issuer.example.test/api/oauth2' },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    if (providerEnabled) expect(result.value.oidcIssuerOrigin).toBe('https://issuer.example.test');
+    else expect(result.value).not.toHaveProperty('oidcIssuerOrigin');
+    expect(result.value).not.toHaveProperty('canManageSignInClients');
+    expect(result.value).not.toHaveProperty('oauth2');
+  });
+
   it('withholds the reset environment from an owner whose e-mail is unverified', async () => {
     const platformReset = { environment: 'staging', ownerEmails: ['creator@example.test'] };
 

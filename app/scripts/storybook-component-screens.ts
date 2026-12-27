@@ -4,6 +4,8 @@ import { en } from '../apps/web/src/i18n/en.js';
 import { repaintLocator, repaintPanelSidebarOnDesktop, visible, type ScreenSpec } from './visual-screen-inventory.js';
 
 const storyByScreen: ReadonlyMap<string, string> = new Map([
+  ['refund-running-subscription', 'panel-order-refund--running-subscription'],
+  ['refund-unverified-subscription', 'panel-order-refund--unverified-subscription'],
   ['anon-home-builtin-storefront', 'anon-home-tiles--builtin-storefront'],
   ['oauth-consent', 'sign-in-oauth-provider--consent'],
   ['oauth-error', 'sign-in-oauth-provider--authorization-error'],
@@ -257,6 +259,19 @@ const storefrontScreen = (name: string, viewport: 'desktop' | 'mobile', testId: 
 });
 
 export const componentScreens: readonly ScreenSpec[] = [
+  ...[
+    { name: 'refund-running-subscription', warning: en.sales.staffRefund.consequenceSubscriptionRunning, access: en.sales.staffRefund.consequenceAccessMayContinue },
+    { name: 'refund-unverified-subscription', warning: en.sales.staffRefund.consequenceSubscriptionUnverified, access: en.sales.staffRefund.consequenceAccessUnverified },
+  ].map(({ name, warning, access }): ScreenSpec => ({
+    name, auth: 'creator', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024,
+    ready: async (page) => {
+      await page.getByRole('button', { name: en.sales.staffRefund.action, exact: true }).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByText(warning, { exact: true }).first().waitFor(visible);
+      await dialog.getByText(access, { exact: true }).first().waitFor(visible);
+      if ((page.viewportSize()?.width ?? 1440) < 900) await dialog.getByText(warning, { exact: true }).first().scrollIntoViewIfNeeded();
+    },
+  })),
   { name: 'anon-home-builtin-storefront', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, ready: async (page) => {
     await page.getByTestId('anon-home-feed').waitFor(visible);
     await page.getByTestId('course-cover-course-js').waitFor(visible);

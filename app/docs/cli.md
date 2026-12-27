@@ -405,8 +405,23 @@ refunded whose observed refunds do not cover the payment (refunded outside the
 platform or disputed) it prints "not known here" instead of the refunded
 amount, and for an order with access or a subscription that a full refund
 cancels it says that a partial refund may still end them once the payment ends
-fully refunded. When a full refund leaves the subscription running, it says to
-end the subscription in the Stripe Dashboard. An
+fully refunded. When a full refund leaves the subscription running, it warns
+that Stripe may still collect subscription payments, including an unpaid invoice,
+and says: "To stop future renewals, cancel the subscription in the Stripe
+Dashboard. Check unpaid invoices too." This includes `past_due` subscriptions set to cancel at period end:
+they will not renew, but the open invoice may still be collected. When the
+subscription could not be checked from local records (`subscriptionUnverified`),
+it says so and warns that it may keep running. A verified running subscription
+and an order granting access get "After a full refund, access may end or
+continue, depending on the subscription's latest payment." When either
+`subscriptionUnverified` or `orderStatusUnverified` is true, the CLI instead
+says "Check access after the refund" for an order granting access, together
+with "Check the order status after the refund." It does not give a latest-payment
+reason for a webhook that may ignore a mode mismatch. An unchecked-subscription
+warning takes precedence even when the legacy `leavesSubscriptionRunning`
+flag is also true, so there is only one subscription warning. A known canceled
+subscription with a latest order in the other mode gets the access and status
+instructions without suggesting it may keep running. An
 order marked refunded cannot be refunded here. `order refund <orderId>`
 refunds the whole remainder; `--amount <decimal>` refunds part of it in the
 order's currency (whole numbers for zero-decimal currencies) and always keeps

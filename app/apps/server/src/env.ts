@@ -305,15 +305,15 @@ export const envSchema = z
           message: localDevelopmentOnly('AUTH_DEV_EXPOSE_MAGIC_LINKS'),
         });
       }
+      if (env.STRIPE_ELEMENTS_ENABLED) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['STRIPE_ELEMENTS_ENABLED'],
+          message: localDevelopmentOnly('STRIPE_ELEMENTS_ENABLED'),
+        });
+      }
     }
     if (!isProductionEnvironment(env)) return;
-    if (env.STRIPE_ELEMENTS_ENABLED) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['STRIPE_ELEMENTS_ENABLED'],
-        message: 'STRIPE_ELEMENTS_ENABLED cannot be enabled in production',
-      });
-    }
     if (env.BETTER_AUTH_SECRET === 'dev-only-secret-do-not-use-in-prod') {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

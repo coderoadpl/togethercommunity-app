@@ -478,16 +478,29 @@ transaction's level.
   statistics; onboarding polling does. Fifteen minutes is the threshold for
   attempting a refresh, not a guarantee, so restored older settings or failing
   refreshes can defer sending without a time limit.
-  This is not a hard daily-quota guarantee across newer snapshots: a provider
-  reading can omit messages reserved under an earlier snapshot that have not yet
-  been accepted or counted. Resetting that earlier counter makes those
-  reservations available again. For example, with a quota of 100 and a provider
-  count of 99 in both readings, one reservation under each of two increasing
-  snapshot times is accepted, allowing 101 messages in total. The excess can be
-  the earlier reservations still missing from the provider count; repeated
-  refreshes can forget further reservations. Refusing older snapshots does not
-  close this separate window. Tracking outstanding reservations across refreshes
-  requires separate accounting; this change adds no such accounting or schema.
+  Reservations are best-effort admission control, not a strict account-level
+  daily-quota guarantee. With a quota of 100 and a provider count of 99 in two
+  readings, one reservation under each of two increasing snapshot times permits
+  101 local authorisations in total, not 101 accepted messages. A reservation
+  can precede its provider call, and a newer snapshot resets that reservation
+  count. Other senders, including service mail and other workspaces using the
+  same AWS account and Region, also consume the SES account quota outside this
+  workspace's bucket.
+  [SES enforces its rolling 24-hour account quota](https://docs.aws.amazon.com/ses/latest/dg/manage-sending-quotas.html)
+  by rejecting a send that would exceed it. The
+  [`GetSendQuota` reference](https://docs.aws.amazon.com/ses/latest/APIReference/API_GetSendQuota.html)
+  documents neither a delay nor a freshness bound for an accepted message to
+  appear in its count; no such timing guarantee is assumed here. Tracking
+  reservations across refreshes would require separate accounting and would not by itself account for other
+  senders. The limiter intentionally keeps its existing reservation rule.
+  A provider daily-quota refusal is classified as `throttled:daily_quota`. The
+  marketing send returns to `pending`, its outbox becomes `retry` with the next
+  attempt one hour later, and that dispatch pass stops. Campaign counters and
+  its `running` status do not change. These refusals do not consume the transient
+  failure limit, even after more than eight consecutive refusals. The one-hour
+  wait is the application's policy, not an AWS-documented quota reset time;
+  [AWS documents refusal and retry behaviour](https://docs.aws.amazon.com/ses/latest/dg/manage-sending-quotas-errors.html),
+  and the rolling quota may still refuse the next attempt.
 - Marketing outbox expiry: `MarketingOutboxRepository.expireUncertain` takes
   the tenant erasure lock first, at an explicit `READ COMMITTED`, and then
   closes the outbox rows, their sends and the campaign counters. Feedback takes

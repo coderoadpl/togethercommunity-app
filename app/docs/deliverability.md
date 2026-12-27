@@ -179,6 +179,25 @@ including consent confirmations. A transactional message may explicitly override
 
 ## Durable dispatch and feedback
 
+### Transactional provider failures
+
+The durable transactional outbox currently gives every failed send the same
+`EMAIL_DISPATCH_ATTEMPTS_CAP` (default five), regardless of whether the provider
+rejected the message permanently or asked it to wait. Its exponential waits
+start at `EMAIL_DISPATCH_BACKOFF_BASE_MS` (default one second) and stop growing
+at `EMAIL_DISPATCH_BACKOFF_CAP_MS` (default 15 minutes). At the default settings,
+a worker scheduled once per minute exhausts five attempts within minutes.
+A terminal row is not automatically queued again when the provider recovers.
+The real SES-adapter regression confirms this for a one-hour daily-quota refusal
+in both PostgreSQL and the in-memory repository. This limitation is tracked in
+[#925](https://github.com/coderoadpl/togethercommunity-app/issues/925); the
+[implementation-boundary investigation](service-mail-provider-limits.md) explains
+why a safe retry-policy change needs separate persistent state and mixed-version
+handling. This does not change API-process redacted auth delivery or marketing
+retry rules.
+
+### Marketing outbox
+
 M2M HTTP 202 means the send receipt, unsubscribe token and final payload have committed to the
 marketing outbox. A scheduled campaign advances its member cursor in that same transaction.
 The dispatcher claims one row at a time, paces it, then checks campaign state, current consent,

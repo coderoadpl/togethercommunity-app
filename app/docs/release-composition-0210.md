@@ -55,9 +55,9 @@ limits do not bound the whole transaction. Failure rolls back without automatic 
 
 ## Read-only checks before and after
 
-Run as the intended role on the verified target; retain identifiers privately.
-A query error is failure, not an empty result. First compare the entire journal
-against NEW: before, only 0210 is absent; after, it is present with the exact hash.
+Use a monitoring role with `pg_read_all_stats` for journal/lock inventories and
+the runtime role for privileges; retain identifiers privately. Query errors fail.
+Compare the journal with NEW: before, only 0210 is absent; after, its hash is exact.
 
 ```sql
 SELECT current_database(), current_user, current_setting('server_version');

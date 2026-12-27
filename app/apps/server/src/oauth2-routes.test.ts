@@ -277,6 +277,38 @@ it('publishes the v1 discovery profile and public-only JWKS at the canonical hos
   expect((await app.request(`${origin}${OAUTH2_ROUTES.authorize.path}`, { method: 'HEAD' })).status).toBe(405);
 }));
 
+it('requires the issuer host for every platform sign-in client path before reading identity', () => scenario(async (tx) => {
+  const f = await fixture(tx);
+  for (const OIDC_PROVIDER of ['enabled', 'disabled'] as const) {
+    const deps = f.dependencies({ OIDC_PROVIDER });
+    const readIdentity = vi.spyOn(deps.authPort, 'getAuthenticatedUser');
+    const claim = vi.spyOn(deps.rateLimitBuckets, 'claim');
+    const app = buildApp(deps);
+    const paths = [
+      ...Object.values(PLATFORM_SIGN_IN_CLIENT_ROUTES),
+      { method: 'OPTIONS', path: '/api/platform/sign-in-clients/pending' },
+      { method: 'GET', path: '/api/platform/sign-in-clients/unknown' },
+    ];
+    for (const host of ['tenant.platform.example.test', 'workspace.example.test']) {
+      const reference = await app.request(`${origin}${OAUTH2_ROUTES.discovery.path}`, { headers: { host } });
+      const notFound = await reference.json();
+      for (const { method, path } of paths) {
+        const response = await app.request(`${origin}${path.replace(':id', f.id)}`, {
+          method, headers: { host, cookie: f.actor.cookie, origin: `https://${host}`, 'x-forwarded-host': new URL(origin).host },
+        });
+        expect(response.status, `${OIDC_PROVIDER}: ${method} ${path}`).toBe(404);
+        expect(await response.json()).toEqual(notFound);
+        assertPrivate(response);
+        if (method === 'GET') {
+          expect((await app.request(`${origin}${path}`, { method: 'HEAD', headers: { host } })).status).toBe(404);
+        }
+      }
+    }
+    expect(readIdentity).not.toHaveBeenCalled();
+    expect(claim).not.toHaveBeenCalled();
+  }
+}));
+
 it('trusts only an exact registered callback and returns fixed authorization errors with state and issuer', () => scenario(async (tx) => {
   const f = await fixture(tx);
   for (const redirectUri of [f.redirectUri.replaceAll('%2F', '%2f'), `${f.redirectUri}/`, `https://${f.host}/other`]) {
@@ -422,6 +454,21 @@ it('requires fresh server-side authentication, honors max_age and prompt=login, 
   const renewed = new URL(target.searchParams.get('returnTo') ?? '', origin).searchParams.get('request');
   expect((await f.consent(z.string().parse(renewed), 'POST')).status).toBe(409);
   expect((await f.consent(z.string().parse(renewed), 'POST', { cookie: stepUp(f.actor, 'password') })).status).toBe(200);
+}));
+
+it.each(['missing', 'stale'] as const)('requires login for silent authorization with %s sign-in evidence', (proof) => scenario(async (tx) => {
+  const f = await fixture(tx);
+  const actor = proof === 'missing' ? f.actor : await f.newSession(900_001);
+  const cookie = proof === 'missing' ? actor.sessionCookie : actor.cookie;
+  for (const granted of [false, true]) {
+    if (granted) await f.issueCode();
+    const response = await f.authorize({ cookie, params: { prompt: 'none' } });
+    const callback = new URL(response.headers.get('location') ?? '');
+    expect(callback.searchParams.get('error')).toBe('login_required');
+    expect(callback.searchParams.get('state')).toBe('signed in');
+    expect(callback.searchParams.get('iss')).toBe(issuer);
+  }
+  expect(await tx.query.oauthAuthorizationRequests.findMany({ where: (columns, { eq }) => eq(columns.tenantId, f.tenantId) })).toEqual([]);
 }));
 
 it('reuses a fresh covering grant silently and asks consent for any ungranted scope', () => scenario(async (tx) => {
@@ -632,35 +679,62 @@ const assertTokenThrottle = async (response: Response, now: string) => {
   expect(await response.json()).toEqual({ error: 'temporarily_unavailable', error_description: 'Too many requests' });
 };
 
-it('returns the token throttle error when a failure bucket fills after its precheck', () => scenario(async (tx) => {
+it('returns the token throttle error when an atomic failure claim is refused', () => scenario(async (tx) => {
   const f = await fixture(tx);
-  const oauth2 = f.deps.oauth2;
-  if (oauth2 === undefined) throw new Error('Missing fixture provider');
-  const precheck = vi.spyOn(oauth2.rateLimitReader, 'hasCapacity').mockResolvedValue(true);
-  vi.spyOn(f.deps.rateLimitBuckets, 'claim').mockImplementation(async ({ scope }) => scope !== 'oauth2-token:client-failure');
-  vi.spyOn(oauth2.crypto, 'verifyClientSecret').mockReturnValue(false);
-  await assertTokenThrottle(await f.exchange('unissued'), f.clock.nowIso());
-  expect(precheck).toHaveBeenCalledOnce();
+  const claim = vi.spyOn(f.deps.rateLimitBuckets, 'claim').mockResolvedValue(false);
+  await assertTokenThrottle(await f.exchange('unissued', { basic: wrongBasic(f.id) }), f.clock.nowIso());
+  expect(claim).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    scope: 'oauth2-token:client-failure', key: `${f.id}:${sourceIp}`, limit: 5,
+  }));
 }));
 
-it('rejects both valid and invalid credentials from a source with five recorded failures before verification', () => scenario(async (tx) => {
+it.each([
+  { scope: 'oauth2-token:client-failure', limit: 5, source: sourceIp },
+  { scope: 'oauth2-token:client-failure-total', limit: 30, source: '203.0.113.8' },
+])('isolates authenticated exchanges from a full $scope budget', ({ scope, limit, source }) => scenario(async (tx) => {
+  const f = await fixture(tx);
+  const code = await f.issueCode();
+  const time = Date.parse(f.clock.nowIso());
+  const startedAt = Math.floor(time / 60_000) * 60_000;
+  for (let count = 0; count < limit; count++) {
+    expect(await f.deps.rateLimitBuckets.claim({
+      scope, key: scope === 'oauth2-token:client-failure' ? `${f.id}:${sourceIp}` : f.id, limit,
+      windowStartedAt: new Date(startedAt).toISOString(), expiresAt: new Date(startedAt + 60_000).toISOString(),
+    })).toBe(true);
+  }
+  const claim = vi.spyOn(f.deps.rateLimitBuckets, 'claim');
+  await assertTokenThrottle(await f.exchange(code, { basic: wrongBasic(f.id), ip: source }), f.clock.nowIso());
+  expect(claim.mock.calls.every(([bucket]) => bucket.scope !== 'oauth2-token:authenticated-client')).toBe(true);
+  claim.mockClear();
+  expect((await f.exchange(code)).status).toBe(200);
+  expect(claim).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    scope: 'oauth2-token:authenticated-client', key: f.id, limit: 1000,
+  }));
+  f.advance(60_000);
+  expect((await f.exchange('unissued', { basic: wrongBasic(f.id) })).status).toBe(401);
+}));
+
+it('charges failed authentication to strict source and client budgets only', () => scenario(async (tx) => {
+  const f = await fixture(tx);
+  const claim = vi.spyOn(f.deps.rateLimitBuckets, 'claim');
+  expect((await f.exchange('unissued', { basic: wrongBasic(f.id) })).status).toBe(401);
+  expect(claim.mock.calls.map(([{ scope, key, limit }]) => ({ scope, key, limit }))).toEqual([
+    { scope: 'oauth2-token:client-failure', key: `${f.id}:${sourceIp}`, limit: 5 },
+    { scope: 'oauth2-token:client-failure-total', key: f.id, limit: 30 },
+  ]);
+}));
+
+it('enforces the authenticated budget before exchanging a code', () => scenario(async (tx) => {
   const f = await fixture(tx);
   const oauth2 = f.deps.oauth2;
   if (oauth2 === undefined) throw new Error('Missing fixture provider');
-  const code = await f.issueCode();
-  const verify = vi.spyOn(oauth2.crypto, 'verifyClientSecret');
-  const bad = { basic: wrongBasic(f.id) };
-  for (let count = 0; count < 5; count++) expect((await f.exchange(code, bad)).status).toBe(401);
-  expect(verify).toHaveBeenCalledTimes(5);
-
-  for (const options of [undefined, bad]) {
-    const limited = await f.exchange(code, options);
-    await assertTokenThrottle(limited, f.clock.nowIso());
-  }
-  expect(verify).toHaveBeenCalledTimes(5);
-  expect((await f.exchange(code, { ip: '203.0.113.8' })).status).toBe(200);
-  f.advance(60_000);
-  expect((await f.exchange('unissued')).status).toBe(400);
+  const exchange = vi.spyOn(oauth2.repository, 'exchangeCode');
+  const claim = vi.spyOn(f.deps.rateLimitBuckets, 'claim').mockResolvedValue(false);
+  await assertTokenThrottle(await f.exchange('unissued'), f.clock.nowIso());
+  expect(claim).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    scope: 'oauth2-token:authenticated-client', key: f.id, limit: 1000,
+  }));
+  expect(exchange).not.toHaveBeenCalled();
 }));
 
 it('admits six concurrent valid exchanges from one source IP', () => scenario(async (tx) => {
@@ -701,14 +775,14 @@ it('does not claim a failure slot after a successful exchange or an invalid gran
   const claim = vi.spyOn(f.deps.rateLimitBuckets, 'claim');
   expect((await f.exchange(code)).status).toBe(200);
   expect((await f.exchange('unissued')).status).toBe(400);
-  expect(claim.mock.calls.map(([bucket]) => bucket.scope)).toEqual(['oauth2-token:client-ip', 'oauth2-token:client-ip']);
+  expect(claim.mock.calls.map(([bucket]) => bucket.scope)).toEqual(['oauth2-token:authenticated-client', 'oauth2-token:authenticated-client']);
 }));
 
-it('rate-limits authorization by IP and token work by client and IP', () => scenario(async (tx) => {
+it('admits ordinary authenticated traffic above the former token budget and limits authorization separately', () => scenario(async (tx) => {
   const f = await fixture(tx);
   const code = await f.issueCode();
-  for (let count = 0; count < 30; count++) expect((await f.exchange('unissued')).status).toBe(400);
-  await assertTokenThrottle(await f.exchange(code), f.clock.nowIso());
+  for (let count = 0; count < 31; count++) expect((await f.exchange('unissued')).status).toBe(400);
+  expect((await f.exchange(code)).status).toBe(200);
   for (let count = 0; count < 59; count++) expect((await f.authorize({ params: { scope: 'offline_access' } })).status).toBe(302);
   expect((await f.authorize()).status).toBe(429);
 }));

@@ -260,7 +260,10 @@ describe('Dormant sign-in client HTTP management', () => {
         expect(await dormant.json(), label).toEqual({ ok: false, error: { code: 'not_found', message: 'OAuth endpoint not found' } });
 
         const enabled = await request(enabledApp, method, path, headers);
-        if (isSafeMethod(method)) {
+        if (path.startsWith('/api/platform/sign-in-clients/')) {
+          expect(enabled.status, label).toBe(404);
+          expect(await enabled.json(), label).toEqual({ ok: false, error: { code: 'not_found', message: 'OAuth endpoint not found' } });
+        } else if (isSafeMethod(method)) {
           expect(enabled.status, label).toBe(403);
           expect(await enabled.json(), label).toEqual({
             ok: false, error: { code: 'forbidden', message: 'platform:sign-in-client:activate is not permitted' },

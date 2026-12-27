@@ -19,12 +19,15 @@ type ProceedToCheckout = () => void;
 
 export const SUBMIT_LOCKER_CHECK_WAIT_MS = 5_000;
 
-const settleWithin = (check: Promise<LockerCheck | null>, code: string): Promise<LockerCheck | null> =>
+const settleWithin = (check: CheckLocker, code: string): Promise<LockerCheck | null | undefined> =>
   new Promise((resolve) => {
     const timer = setTimeout(() => resolve({ status: 'unavailable', code }), SUBMIT_LOCKER_CHECK_WAIT_MS);
-    void check.then((result) => {
+    void Promise.resolve().then(check).then((result) => {
       clearTimeout(timer);
       resolve(result);
+    }, () => {
+      clearTimeout(timer);
+      resolve(undefined);
     });
   });
 
@@ -60,26 +63,36 @@ export interface LockerHoldInput {
 
 export const useLockerHold = (input: LockerHoldInput): { holding: boolean; submit: () => void } => {
   const [heldCode, setHeldCode] = useState<string | null>(null);
+  const held = useRef<{ code: string; requestKey: string } | null>(null);
   const latest = useRef<LockerHoldInput | null>(input);
   useEffect(() => {
     latest.current = input;
-  });
+    const hold = held.current;
+    if (hold !== null && (!input.ready || input.requestKey !== hold.requestKey || deliveryPickupPointCode(input.delivery) !== hold.code)) {
+      held.current = null;
+      setHeldCode(null);
+    }
+  }, [input]);
   useEffect(() => () => {
     latest.current = null;
+    held.current = null;
   }, []);
   const submit = () => {
-    if (heldCode !== null || !input.ready) return;
+    if (held.current !== null || !input.ready) return;
     const code = submitLockerCheckDue(input.state, input.delivery);
     if (code === null) {
       input.proceed();
       return;
     }
-    const requestKey = input.requestKey;
+    const hold = { code, requestKey: input.requestKey };
+    held.current = hold;
     setHeldCode(code);
-    void settleWithin(input.checkLocker(), code).then((check) => {
+    void settleWithin(input.checkLocker, code).then((check) => {
+      if (held.current !== hold) return;
+      held.current = null;
       setHeldCode(null);
       const current = latest.current;
-      if (current === null || check?.status === 'rejected' || !current.ready || current.requestKey !== requestKey ||
+      if (current === null || check === undefined || check?.status === 'rejected' || !current.ready || current.requestKey !== hold.requestKey ||
         deliveryPickupPointCode(current.delivery) !== code) return;
       current.proceed();
     });

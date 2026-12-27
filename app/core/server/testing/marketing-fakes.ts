@@ -1047,6 +1047,7 @@ export class InMemorySuppressionRepository implements SuppressionRepository {
 }
 
 export interface InMemoryEmailOutboxItem extends EmailOutboxItem {
+  nextAttemptAt: string;
   status: 'queued' | 'sending' | 'sent' | 'failed';
 }
 
@@ -1062,6 +1063,9 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
     this.items.push({
       id: input.id, tenantId: input.tenantId, to: input.to, payload: structuredClone(input.payload),
       attempts: 0,
+      hadAmbiguousSend: null,
+      createdAt: input.now,
+      nextAttemptAt: input.now,
       status: 'queued',
       sesMessageId: null,
       transport: null,
@@ -1086,17 +1090,30 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
     return ok({ id: input.id });
   }
 
-  async claimBatch(input: { limit: number; now: string; attemptsCap: number; runId: string }): Promise<Result<EmailOutboxItem[], AppError>> {
-    const claimed = this.items
-      .filter(
-        (row) =>
-          row.status === 'queued' ||
-          (row.status === 'failed' && row.attempts < input.attemptsCap),
-      )
+  async deferTenant(tenantId: string, input: { now: string; nextAttemptAt: string; attemptsCap: number }): Promise<void> {
+    for (const row of this.items) if (row.tenantId === tenantId && row.nextAttemptAt <= input.now && row.attempts < 2_147_483_647
+      && (row.status === 'queued' || (row.status === 'failed' && row.attempts < input.attemptsCap))) row.nextAttemptAt = input.nextAttemptAt;
+  }
+
+  async claimBatch(input: Parameters<EmailOutboxRepository['claimBatch']>[0]): Promise<Result<EmailOutboxItem[], AppError>> {
+    for (const row of this.items) if (row.status === 'sending' && Date.parse(row.nextAttemptAt) < Date.parse(input.now) - 900_000) {
+      row.attempts += 1;
+      row.hadAmbiguousSend = true;
+      row.status = row.attempts >= input.attemptsCap ? 'failed' : 'queued';
+      row.nextAttemptAt = input.now;
+    }
+    const claimed = this.items.filter((row) => row.attempts < 2_147_483_646 && row.nextAttemptAt <= input.now
+      && !input.excludedIds?.includes(row.id) && (row.tenantId === null || !input.excludedTenantIds?.includes(row.tenantId))
+      && (row.status === 'queued' && (row.hadAmbiguousSend === false || row.attempts < input.attemptsCap)
+        || row.status === 'failed' && row.attempts < input.attemptsCap))
+      .sort((left, right) => left.nextAttemptAt.localeCompare(right.nextAttemptAt) || (left.createdAt ?? '').localeCompare(right.createdAt ?? '') || left.id.localeCompare(right.id))
       .slice(0, input.limit);
+    const items = claimed.map((row) => ({ ...structuredClone(row), hadAmbiguousSend: row.status === 'failed' || (row.hadAmbiguousSend ?? row.attempts > 0) }));
     for (const row of claimed) {
       const retry = row.status === 'failed';
       row.status = 'sending';
+      row.nextAttemptAt = input.now;
+      row.hadAmbiguousSend = true;
       if (row.tenantId !== null) {
         if (retry) {
           await this.events.append(row.tenantId, emailEventSchema.parse({
@@ -1122,7 +1139,7 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
         }));
       }
     }
-    return ok(claimed.map((row) => structuredClone(row)));
+    return ok(items);
   }
 
   async markSent(input: { id: string; sentAt: string; sesMessageId: string; transport: TransactionalEmailTransport; runId: string }): Promise<Result<void, AppError>> {
@@ -1147,11 +1164,13 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
     return ok(undefined);
   }
 
-  async markFailed(input: { id: string; attempts: number; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string }): Promise<Result<{ redacted: boolean }, AppError>> {
+  async markFailed(input: Parameters<EmailOutboxRepository['markFailed']>[0]): Promise<Result<{ redacted: boolean }, AppError>> {
     const found = this.items.find((row) => row.id === input.id);
-    if (found !== undefined) {
-      found.status = 'failed';
+    if (found !== undefined && found.status === 'sending' && found.attempts === input.attempts - 1) {
+      found.status = input.retryable === true ? 'queued' : 'failed';
       found.attempts = input.attempts;
+      found.nextAttemptAt = input.nextAttemptAt;
+      if (input.hadAmbiguousSend !== undefined) found.hadAmbiguousSend = input.hadAmbiguousSend;
       if (input.transport !== null) found.transport = input.transport;
       if (found.tenantId !== null) {
         await this.events.append(found.tenantId, emailEventSchema.parse({

@@ -155,6 +155,13 @@ export const createEmailOutboxRepository = (
   db: Db,
   attemptsCap = 5,
 ): EnrollmentEmailOutboxRepository => ({
+  deferTenant: async (tenantId, input) => {
+    await db.update(emailOutbox).set({ nextAttemptAt: input.nextAttemptAt }).where(and(
+      eq(emailOutbox.tenantId, tenantId), lte(emailOutbox.nextAttemptAt, input.now),
+      lt(emailOutbox.attempts, 2_147_483_647), dispatchableKinds,
+      or(eq(emailOutbox.status, 'queued'), and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, input.attemptsCap))),
+    ));
+  },
   hasPurchaseConfirmation: async (tenantId, { orderId, outboxId }) => {
     const [existing] = await db.select({ id: emailOutbox.id }).from(emailOutbox).where(and(
       eq(emailOutbox.tenantId, tenantId),
@@ -243,6 +250,7 @@ export const createEmailOutboxRepository = (
           .set({
             status: sql`case when ${emailOutbox.attempts} + 1 >= ${input.attemptsCap} then 'failed' else 'queued' end`,
             attempts: sql`${emailOutbox.attempts} + 1`,
+            hadAmbiguousSend: true,
             nextAttemptAt: input.now,
           })
           .where(and(
@@ -258,6 +266,8 @@ export const createEmailOutboxRepository = (
             to: emailOutbox.to,
             payload: emailOutbox.payload,
             attempts: emailOutbox.attempts,
+            createdAt: emailOutbox.createdAt,
+            hadAmbiguousSend: emailOutbox.hadAmbiguousSend,
             status: emailOutbox.status,
             sesMessageId: emailOutbox.sesMessageId,
             transport: emailOutbox.transport,
@@ -269,13 +279,18 @@ export const createEmailOutboxRepository = (
           .from(emailOutbox)
           .where(
             and(
-              or(eq(emailOutbox.status, 'queued'), eq(emailOutbox.status, 'failed')),
-              lt(emailOutbox.attempts, input.attemptsCap),
+              or(
+                and(eq(emailOutbox.status, 'queued'), or(eq(emailOutbox.hadAmbiguousSend, false), lt(emailOutbox.attempts, input.attemptsCap))),
+                and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, input.attemptsCap)),
+              ),
+              lt(emailOutbox.attempts, 2_147_483_646),
               lte(emailOutbox.nextAttemptAt, input.now),
               dispatchableKinds,
+              input.excludedTenantIds?.length ? or(isNull(emailOutbox.tenantId), notInArray(emailOutbox.tenantId, input.excludedTenantIds)) : undefined,
+              input.excludedIds?.length ? notInArray(emailOutbox.id, input.excludedIds) : undefined,
             ),
           )
-          .orderBy(emailOutbox.nextAttemptAt, emailOutbox.createdAt)
+          .orderBy(emailOutbox.nextAttemptAt, emailOutbox.createdAt, emailOutbox.id)
           .limit(input.limit)
           .for('update', { skipLocked: true });
         const cancelled = await cancelErasedOwnerOutboxSends(tx, candidates.map((row) => row.id), input.now);
@@ -284,7 +299,7 @@ export const createEmailOutboxRepository = (
         if (ids.length > 0) {
           await tx
             .update(emailOutbox)
-            .set({ status: 'sending', nextAttemptAt: input.now })
+            .set({ status: 'sending', nextAttemptAt: input.now, hadAmbiguousSend: true })
             .where(inArray(emailOutbox.id, ids));
           const lifecycle = claimed.flatMap((row) => row.tenantId === null
             ? []
@@ -316,6 +331,8 @@ export const createEmailOutboxRepository = (
       }, { isolationLevel: 'read committed' });
       const items: EmailOutboxItem[] = rows.map((row) => ({
         ...row,
+        createdAt: new Date(row.createdAt).toISOString(),
+        hadAmbiguousSend: row.status === 'failed' || (row.hadAmbiguousSend ?? row.attempts > 0),
         deliveryOccurredAt: row.deliveryOccurredAt === null
           ? null
           : new Date(row.deliveryOccurredAt).toISOString(),
@@ -383,8 +400,9 @@ export const createEmailOutboxRepository = (
         if (scope?.tenantId != null) await lockEmailEventErasure(tx, scope.tenantId);
         const claimedAttempts = input.attempts - 1;
         const [row] = await tx.update(emailOutbox).set({
-          status: 'failed',
+          status: input.retryable === true ? 'queued' : 'failed',
           attempts: input.attempts,
+          ...(input.hadAmbiguousSend === undefined ? {} : { hadAmbiguousSend: input.hadAmbiguousSend }),
           nextAttemptAt: input.nextAttemptAt,
           lastError: sql`case when ${ownedSendRedaction(tx, emailOutbox)} then null else ${input.error}::text end`,
           lastErrorCode: input.errorCode,

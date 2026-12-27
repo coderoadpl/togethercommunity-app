@@ -7,6 +7,8 @@ import {
 
 import {
   err,
+  emailSendError,
+  type EmailSendError,
   integrationAuth,
   integrationUnavailable,
   internal,
@@ -17,6 +19,7 @@ import {
   type Result,
 } from '#core/domain/index.js';
 import type { EmailPort } from '#core/server/index.js';
+import { sesSendFailure } from './send-failure.js';
 
 export interface SesEmailSettings {
   from: string;
@@ -28,7 +31,7 @@ export interface SesEmailSettings {
 }
 
 export interface SesSender {
-  send(command: SendEmailCommand): Promise<SendEmailCommandOutput>;
+  send(command: SendEmailCommand, options?: { disableRetries: boolean }): Promise<SendEmailCommandOutput>;
   healthcheck(): Promise<void>;
 }
 
@@ -59,12 +62,14 @@ const sesConnectionFailure = (cause: unknown): AppError =>
     : integrationUnavailable('Could not connect to SES.');
 
 const defaultSender = (settings: SesEmailSettings): SesSender => {
-  const client = new SESClient({
+  const config = {
     ...(settings.region === undefined ? {} : { region: settings.region }),
     ...(settings.credentials === undefined ? {} : { credentials: settings.credentials }),
-  });
+  };
+  const client = new SESClient(config);
+  const workerClient = new SESClient({ ...config, maxAttempts: 1 });
   return {
-    send: (command) => client.send(command),
+    send: (command, options) => (options?.disableRetries === true ? workerClient : client).send(command),
     healthcheck: async () => {
       await client.send(new GetAccountSendingEnabledCommand({}));
     },
@@ -91,10 +96,10 @@ export const createSesEmailPort = (
         ? ok({ code: 'email.available', message: 'SES accepted the connection settings.' })
         : healthy;
     },
-    send: async (message): Promise<Result<{ messageId: string }, AppError>> => {
+    send: async (message): Promise<Result<{ messageId: string }, EmailSendError>> => {
       const replyTo = Object.entries(message.headers ?? {}).find(([name]) => name.toLowerCase() === 'reply-to')?.[1] ?? settings.replyTo;
       const parsedReplyTo = replyTo === undefined ? null : marketingReplyToSchema.safeParse(replyTo);
-      if (parsedReplyTo !== null && !parsedReplyTo.success) return err(validation('Invalid Reply-To address'));
+      if (parsedReplyTo !== null && !parsedReplyTo.success) return err(emailSendError(validation('Invalid Reply-To address'), { kind: 'rejected' }));
       try {
         const output = await sender.send(
           new SendEmailCommand({
@@ -112,9 +117,10 @@ export const createSesEmailPort = (
               ? {}
               : { ConfigurationSetName: settings.configurationSet }),
           }),
+          { disableRetries: message.disableProviderRetries === true },
         );
         if (output.MessageId === undefined || output.MessageId === '') {
-          return err(internal('SES accepted the email without returning a MessageId'));
+          return err(emailSendError(internal('SES accepted the email without returning a MessageId'), { kind: 'ambiguous' }));
         }
         return ok({ messageId: output.MessageId });
       } catch (cause) {
@@ -122,9 +128,9 @@ export const createSesEmailPort = (
           && typeof cause === 'object' && cause !== null && 'name' in cause
           && (cause.name === 'ConfigurationSetDoesNotExistException' || cause.name === 'EventDestinationDoesNotExistException')) {
           await settings.configurationRecovery.repair(settings.configurationRecovery.tenantId);
-          return err(integrationUnavailable('SES transactional configuration was missing; retry this message through the outbox'));
+          return err(emailSendError(integrationUnavailable('SES transactional configuration was missing; retry this message through the outbox'), { kind: 'blocked' }));
         }
-        return err(internal(`Could not send SES email: ${String(cause)}`));
+        return err(emailSendError(internal(`Could not send SES email: ${String(cause)}`), sesSendFailure(cause)));
       }
     },
   };

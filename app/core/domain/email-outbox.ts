@@ -64,10 +64,10 @@ export const emailOutboxPayloadSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('auth-magic-link') }).strict(),
   z.object({ kind: z.literal('auth-password-reset') }).strict(),
   z.object({ kind: z.literal('auth-email-verification') }).strict(),
-  z.object({ kind: z.literal('welcome-sign-in'), language: z.string(), tenantName: z.string(), actionUrl: z.string().url(), productType: welcomeSignInProductTypeSchema.default('course'), purchase: purchaseEmailDetailsSchema.optional(), branding: brandingSchema.optional() }),
-  z.object({ kind: z.literal('reset-password'), language: z.string(), actionUrl: z.string().url() }),
-  z.object({ kind: z.literal('verify-email'), language: z.string(), actionUrl: z.string().url() }),
-  z.object({ kind: z.literal('magic-link'), language: z.string(), tenantName: z.string(), url: z.string().url(), branding: brandingSchema.optional() }),
+  z.object({ kind: z.literal('welcome-sign-in'), tokenIssuedAt: z.string().datetime().optional(), language: z.string(), tenantName: z.string(), actionUrl: z.string().url(), productType: welcomeSignInProductTypeSchema.default('course'), purchase: purchaseEmailDetailsSchema.optional(), branding: brandingSchema.optional() }),
+  z.object({ kind: z.literal('reset-password'), tokenIssuedAt: z.string().datetime().optional(), language: z.string(), actionUrl: z.string().url() }),
+  z.object({ kind: z.literal('verify-email'), tokenIssuedAt: z.string().datetime().optional(), language: z.string(), actionUrl: z.string().url() }),
+  z.object({ kind: z.literal('magic-link'), tokenIssuedAt: z.string().datetime().optional(), language: z.string(), tenantName: z.string(), url: z.string().url(), branding: brandingSchema.optional() }),
   z.object({ kind: z.literal('thread-reply'), language: z.string(), tenantName: z.string(), lessonName: z.string(), authorDisplay: z.string(), snippet: z.string(), url: z.string().url() }),
   z.object({ kind: z.literal('lesson-question'), language: z.string(), tenantName: z.string(), lessonName: z.string(), authorDisplay: z.string(), snippet: z.string(), url: z.string().url() }),
   z.object({ kind: z.literal('space-post'), language: z.string(), tenantName: z.string(), spaceName: z.string(), authorDisplay: z.string(), snippet: z.string(), url: z.string().url() }),
@@ -161,7 +161,7 @@ const redactedAuthMessage = (kind: RedactedAuthEmailKind) => ({
   text: 'Redacted',
 });
 
-const renderParsedEmailOutboxPayload = (value: EmailOutboxPayload) => {
+const renderParsedEmailOutboxPayload = (value: EmailOutboxPayload, omitExpiredSignIn: boolean) => {
   if (isRedactedAuthEmailPayload(value)) {
     return {
       success: true as const,
@@ -183,7 +183,7 @@ const renderParsedEmailOutboxPayload = (value: EmailOutboxPayload) => {
     };
   }
   const message = value.kind === 'welcome-sign-in'
-    ? welcomeSignIn(value.language, { tenantName: value.tenantName, actionUrl: value.actionUrl, productType: value.productType, ...(value.purchase === undefined ? {} : { purchase: value.purchase }), ...(value.branding === undefined ? {} : { branding: value.branding }) })
+    ? welcomeSignIn(value.language, { tenantName: value.tenantName, actionUrl: value.actionUrl, omitExpiredSignIn, productType: value.productType, ...(value.purchase === undefined ? {} : { purchase: value.purchase }), ...(value.branding === undefined ? {} : { branding: value.branding }) })
     : value.kind === 'reset-password'
       ? resetPassword(value.language, { actionUrl: value.actionUrl })
       : value.kind === 'verify-email'
@@ -257,9 +257,9 @@ const renderParsedEmailOutboxPayload = (value: EmailOutboxPayload) => {
   return { success: true as const, data: emailMessageSchema.parse(message) };
 };
 
-export const renderEmailOutboxPayload = (raw: unknown) => {
+export const renderEmailOutboxPayload = (raw: unknown, options?: { omitExpiredSignIn: boolean }) => {
   const payload = emailOutboxPayloadSchema.safeParse(raw);
   if (!payload.success) return payload;
-  const rendered = renderParsedEmailOutboxPayload(payload.data);
+  const rendered = renderParsedEmailOutboxPayload(payload.data, options?.omitExpiredSignIn === true);
   return rendered.success ? { ...rendered, payload: payload.data } : rendered;
 };

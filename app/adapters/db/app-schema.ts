@@ -2169,6 +2169,7 @@ export const emailOutbox = pgTable(
     payload: jsonb('payload').notNull(),
     status: text('status', { enum: ['queued', 'sending', 'sent', 'failed'] }).notNull().default('queued'),
     attempts: integer('attempts').notNull().default(0),
+    hadAmbiguousSend: boolean('had_ambiguous_send'),
     nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true, mode: 'string' }).notNull(),
     lastError: text('last_error'),
     lastErrorCode: text('last_error_code'),

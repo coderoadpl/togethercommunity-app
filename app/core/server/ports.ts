@@ -1,3 +1,4 @@
+import type { EmailSendError } from '../domain/email-send-failure.js';
 import type { ErasureBackfillCursor, ErasureBackfillEventPosition } from '../domain/erasure-backfill.js';
 import type { MarketingSesCorrelation } from '../domain/marketing-sns-erasure.js';
 import type { SesSendFailure } from '../domain/marketing-ses-outcome.js';
@@ -2543,7 +2544,7 @@ export interface PurchaseRepository {
 }
 
 export interface EmailPort {
-  send(message: { to: string; headers?: Record<string, string>; messageId?: string } & EmailMessage): Promise<Result<{ messageId: string }, AppError>>;
+  send(message: { to: string; headers?: Record<string, string>; messageId?: string; disableProviderRetries?: boolean } & EmailMessage): Promise<Result<{ messageId: string }, EmailSendError>>;
   healthcheck(): Promise<Result<{ healthy: true }, AppError>>;
   test(): Promise<Result<ProviderDiagnostic, AppError>>;
 }
@@ -2555,10 +2556,11 @@ export interface TransactionalEmailSender {
     headers?: Record<string, string>;
     messageId?: string;
     tenantTransportRequired?: boolean;
+    disableProviderRetries?: boolean;
     forcePlatformTransport?: boolean;
     /** Sign-in mail must keep working after the lifetime starter pool is spent, so it is never charged to it. */
     unmeteredPlatformSend?: boolean;
-  } & EmailMessage): Promise<Result<{ messageId: string; transport: TransactionalEmailTransport }, AppError>>;
+  } & EmailMessage): Promise<Result<{ messageId: string; transport: TransactionalEmailTransport }, EmailSendError>>;
 }
 
 export interface TransactionalEmailTransportResolver {
@@ -2605,6 +2607,8 @@ export interface EmailSendRepository {
 }
 
 export interface EmailOutboxItem {
+  createdAt?: string;
+  hadAmbiguousSend?: boolean | null;
   id: string;
   tenantId: string | null;
   to: string;
@@ -2636,10 +2640,11 @@ export interface EmailOutboxEnqueueInput {
 }
 
 export interface EmailOutboxRepository {
+  deferTenant(tenantId: string, input: { now: string; nextAttemptAt: string; attemptsCap: number }): Promise<void>;
   enqueue(input: EmailOutboxEnqueueInput): Promise<Result<{ id: string }, AppError>>;
-  claimBatch(input: { now: string; limit: number; attemptsCap: number; runId: string }): Promise<Result<EmailOutboxItem[], AppError>>;
+  claimBatch(input: { now: string; limit: number; attemptsCap: number; runId: string; excludedTenantIds?: string[]; excludedIds?: string[] }): Promise<Result<EmailOutboxItem[], AppError>>;
   markSent(input: { id: string; sentAt: string; sesMessageId: string; transport: TransactionalEmailTransport; runId: string }): Promise<Result<void, AppError>>;
-  markFailed(input: { id: string; attempts: number; nextAttemptAt: string; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string }): Promise<Result<{ redacted: boolean }, AppError>>;
+  markFailed(input: { id: string; attempts: number; nextAttemptAt: string; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string; retryable?: boolean; hadAmbiguousSend?: boolean }): Promise<Result<{ redacted: boolean }, AppError>>;
   correlateBySesMessageId?(tenantId: string, sesMessageId: string, hmac?: EmailHmac): Promise<(EmailOutboxItem & { redacted?: boolean }) | null>;
   markDelivery?(input: {
     tenantId: string;

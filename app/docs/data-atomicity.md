@@ -399,8 +399,10 @@ transaction's level.
   no periodic scan to replace that lost timer. Per-recipient enqueue and cursor writes,
   and delivery-count writes, already run inside `MarketingDeliveryTransaction.run`
   at `READ COMMITTED`; the page of recipients is read before that transaction.
-  A tick whose computed send budget is zero schedules a continuation but keeps
-  its lease until it expires.
+  An empty campaign whose snapshot upper bound is null and whose `toSend` is
+  zero finishes and clears its lease first, even when its computed budget is
+  zero. Otherwise a tick whose computed send budget is zero requests a
+  continuation but keeps its lease until it expires.
 - Campaign start and staff changes: `CampaignRepository.transition`, which
   starts, schedules, pauses, resumes and cancels a campaign and returns it to
   draft, writes only the columns it changes, and only while the status, the
@@ -465,13 +467,17 @@ transaction's level.
   the message stays pending in its send record, and the outbox becomes `retry`
   with a future attempt time. The dispatcher ends that pass rather than retrying
   in a loop. A running campaign with pending sends releases its lease and
-  schedules its next tick at the tick interval, including in development; that
-  tick reads sender settings again. Production refreshes provider statistics
-  before campaign and standalone outbox dispatch when the stored refresh time
-  is at least 15 minutes old; API enqueue has the same freshness threshold.
-  Development does not automatically refresh provider statistics. A stored
-  settings snapshot that stays older than the bucket therefore keeps deferring
-  sends until settings catch up.
+  requests its next tick at the tick interval. The development scheduler honors
+  that time; the production scheduler ignores it and scans running campaigns.
+  Each dispatch reads sender settings again. Production attempts to refresh
+  provider statistics before campaign and standalone outbox dispatch when the
+  stored refresh time is missing or at least 15 minutes old; API enqueue uses
+  the same threshold when its quota reader is configured. The development
+  campaign timer does not refresh provider statistics itself. A separate worker
+  can run sender identity checks, but that maintenance path does not read quota
+  statistics; onboarding polling does. Fifteen minutes is the threshold for
+  attempting a refresh, not a guarantee, so restored older settings or failing
+  refreshes can defer sending without a time limit.
   This is not a hard daily-quota guarantee across newer snapshots: a provider
   reading can omit messages reserved under an earlier snapshot that have not yet
   been accepted or counted. Resetting that earlier counter makes those

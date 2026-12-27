@@ -1376,6 +1376,17 @@ export class FakeScheduler implements SchedulerPort {
   }
 }
 
+const postgresTimestampMicroseconds = (timestamp: string): bigint => {
+  const fractionalSeconds = /\.\d+/u.exec(timestamp)?.[0] ?? '0';
+  const unroundedMicroseconds = Number(fractionalSeconds) * 1_000_000;
+  const nearestMicrosecond = Math.round(unroundedMicroseconds);
+  const microseconds = unroundedMicroseconds % 1 === 0.5 && nearestMicrosecond % 2 !== 0
+    ? nearestMicrosecond - 1
+    : nearestMicrosecond;
+  const wholeSecondEpochMilliseconds = Date.parse(timestamp.replace(/\.\d+/u, ''));
+  return BigInt(wholeSecondEpochMilliseconds) * 1000n + BigInt(microseconds);
+};
+
 export class InMemoryMarketingThrottleRepository implements MarketingThrottleRepository {
   private readonly buckets = new Map<string, {
     tokens: number;
@@ -1399,8 +1410,9 @@ export class InMemoryMarketingThrottleRepository implements MarketingThrottleRep
       quotaSnapshotAt: input.quotaSnapshotAt,
       reservedSinceSnapshot: 0,
     };
-    const incomingSnapshotAt = Date.parse(input.quotaSnapshotAt);
-    const storedSnapshotAt = Date.parse(current.quotaSnapshotAt);
+    if (!this.buckets.has(tenantId)) this.buckets.set(tenantId, current);
+    const incomingSnapshotAt = postgresTimestampMicroseconds(input.quotaSnapshotAt);
+    const storedSnapshotAt = postgresTimestampMicroseconds(current.quotaSnapshotAt);
     if (incomingSnapshotAt < storedSnapshotAt) return false;
     const elapsedSeconds = Math.max(0, (Date.parse(input.now) - Date.parse(current.lastRefillAt)) / 1000);
     const available = Math.min(capacity, current.tokens + elapsedSeconds * input.ratePerSecond);

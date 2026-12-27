@@ -1,7 +1,6 @@
 import { OAUTH2_ACCESS_TOKEN_LIFETIME_SECONDS } from '#core/domain/oauth2.js';
-import { err } from '#core/domain/index.js';
 import { signInClientSecretSchema } from '#core/domain/sign-in-client.js';
-import type { OAuth2Crypto, OAuth2Signing } from '#core/server/oauth2-ports.js';
+import type { OAuth2Client, OAuth2Crypto, OAuth2Signing } from '#core/server/oauth2-ports.js';
 
 import { findOAuth2Client, oauth2ScopeClaims, type OAuth2Deps } from './shared.js';
 
@@ -13,14 +12,18 @@ export interface OAuth2TokenInput {
   verifier: string;
 }
 
-export const exchangeOAuth2Token = async (input: OAuth2TokenInput, deps: OAuth2Deps & {
-  crypto: Pick<OAuth2Crypto, 'verifyClientSecret' | 'hashCode' | 'verifyPkceS256' | 'generateAccessToken' | 'hashAccessToken'>;
+export const authenticateOAuth2Client = async (input: Pick<OAuth2TokenInput, 'clientId' | 'secret'>, deps: OAuth2Deps & {
+  crypto: Pick<OAuth2Crypto, 'verifyClientSecret'>;
+}): Promise<OAuth2Client | null> => {
+  const client = await findOAuth2Client(input.clientId, deps);
+  return client !== null && signInClientSecretSchema.safeParse(input.secret).success
+    && deps.crypto.verifyClientSecret(input.secret, client.secretHash) ? client : null;
+};
+
+export const exchangeOAuth2Token = async (input: OAuth2TokenInput, client: OAuth2Client, deps: OAuth2Deps & {
+  crypto: Pick<OAuth2Crypto, 'hashCode' | 'verifyPkceS256' | 'generateAccessToken' | 'hashAccessToken'>;
   signing: OAuth2Signing;
 }) => {
-  const client = await findOAuth2Client(input.clientId, deps);
-  if (client === null || !signInClientSecretSchema.safeParse(input.secret).success
-    || !deps.crypto.verifyClientSecret(input.secret, client.secretHash)) return err('invalid_client' as const);
-
   const accessToken = deps.crypto.generateAccessToken();
   return deps.repository.exchangeCode(client.tenantId, client.id, {
     credentialVersion: client.credentialVersion,

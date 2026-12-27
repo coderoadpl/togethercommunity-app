@@ -71,7 +71,7 @@ export const attestPlatformSignInClientHost = async (
   const tenant = await clientTenant(input.id, deps);
   if (!tenant.ok) return tenant;
   const result = await deps.signInClientActivation.attestHost(tenant.value, input.id, {
-    ...stamp(ctx, deps), attestationEnabled: deps.attestationEnabled, reason: reason.data,
+    ...stamp(ctx, deps), allowedHosts: deps.signInClientHosts, attestationEnabled: deps.attestationEnabled, reason: reason.data,
   });
   return result.ok ? result : err(activationRefusal(result.error));
 };

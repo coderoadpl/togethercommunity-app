@@ -516,7 +516,9 @@ On a public host:
   same body as a path that matches no route; the eight `/api/oauth2/*` routes
   instead answer their own `404` with `OAuth endpoint not found` on every host
   except the issuer host, because that check runs before the guard, and the
-  six sign-in client routes answer the same way while the provider is off;
+  four platform sign-in client routes also require the issuer host, whether
+  the provider is on or off; the two workspace activation routes answer the
+  same way while the provider is off;
 - the request reaches every other route without its `Cookie` header, so the
   session cookie, the impersonation cookie and the staff checkout test-mode
   cookie are not seen, and every route that is not `platform` also loses its
@@ -2744,7 +2746,7 @@ or any shop, billing, or entitlement permission.
 Creation, listing, rotation, retirement and workspace activation steps require
 a verified owner in their own session with a direct workspace grant. The exact
 deployment allowlist `SIGN_IN_CLIENT_HOSTS` is required for creation, rotation,
-activation request and approval and for ongoing OIDC use. It does not prove
+activation request, host verification, attestation and approval and for ongoing OIDC use. It does not prove
 host control or grant approval. A return host stays reserved for the life of
 the deployment, including after retirement and workspace deletion.
 
@@ -2799,11 +2801,14 @@ described in [recent authentication](#recent-authentication). The consent SPA do
 a `same-origin` referrer policy: it sends no referrer to other origins while
 preserving the issuer origin for same-origin step-up requests. The authorize
 redirect and consent API responses keep `Referrer-Policy: no-referrer`.
-The token endpoint allows 5 failed client authentications per
-`client_id` and trusted source IP per minute. It checks the failure count
-before verification and counts failures after verification. Concurrent
-requests can exceed the failure limit, but the limit of 30 requests per
-`client_id` and source IP per minute bounds that overshoot.
+The token endpoint authenticates the client before choosing its rate-limit
+budget. Failed authentication allows 5 responses per `client_id` and trusted
+source IP per minute and 30 per `client_id` across source IPs; further failures
+receive `429`. Both failure claims are atomic. These budgets limit responses,
+not the preceding credential lookup and digest verification. A verified client
+has a separate budget of 1,000 token exchanges per minute across source IPs,
+including exchanges that return `invalid_grant`. Only verified credentials can
+charge that budget; failures do not block ordinary authenticated traffic.
 
 Codes expire after 60 seconds and are single-use; replay revokes access tokens
 issued from that code. Opaque access tokens expire after 10 minutes and are

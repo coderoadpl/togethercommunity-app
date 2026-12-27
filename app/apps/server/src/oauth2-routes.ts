@@ -7,15 +7,15 @@ import {
 import { err, impersonationCookieName, notFound, type AppError } from '#core/domain/index.js';
 import type { OAuth2Error } from '#core/domain/oauth2.js';
 import type { OAuth2Crypto, OAuth2Signing } from '#core/server/oauth2-ports.js';
-import type { AuthPort, Clock, PublicRateLimitReader, PublicRateLimitRepository } from '#core/server/ports.js';
+import type { AuthPort, Clock, PublicRateLimitRepository } from '#core/server/ports.js';
 import type { SessionAuthenticationReader } from '#core/server/session-authentication.js';
 import { authorizeOAuth2 } from '#core/server/usecases/oauth2/authorize.js';
 import { decideOAuth2Consent, getOAuth2Consent } from '#core/server/usecases/oauth2/consent.js';
 import { oauth2Discovery } from '#core/server/usecases/oauth2/discovery.js';
 import type { OAuth2Deps } from '#core/server/usecases/oauth2/shared.js';
-import { exchangeOAuth2Token } from '#core/server/usecases/oauth2/token.js';
+import { authenticateOAuth2Client, exchangeOAuth2Token } from '#core/server/usecases/oauth2/token.js';
 import { oauth2Userinfo } from '#core/server/usecases/oauth2/userinfo.js';
-import { checkRateLimitWindow, claimRateLimitWindow, type PublicRateLimitDeps } from '#core/server/usecases/public-rate-limit.js';
+import { claimRateLimitWindow, type PublicRateLimitDeps } from '#core/server/usecases/public-rate-limit.js';
 
 import type { AppVars } from './app-vars.js';
 import { trustedClientIp } from './auth-network.js';
@@ -26,7 +26,6 @@ import { recordAppError } from './telemetry.js';
 export type OAuth2RouteDeps = OAuth2Deps & {
   crypto: OAuth2Crypto;
   signing: OAuth2Signing;
-  rateLimitReader: PublicRateLimitReader;
 };
 
 interface RouteDeps {
@@ -108,19 +107,17 @@ const token = async (c: Context<AppVars>, deps: RouteDeps, oauth2: OAuth2RouteDe
   const parsed = oauth2TokenForm(new URLSearchParams(form), authorization);
   if (!parsed.ok) return parsed.error === 'invalid_client' ? invalidClient() : jsonError(c, parsed.error);
   const input = parsed.value;
-  const key = `${input.clientId}:${clientIp(c, deps)}`;
-  const rate = await rateLimit('oauth2-token:client-ip', key, 30, deps);
-  if (!rate.ok) return tokenThrottle(rate.error);
-  const failureBucket = { scope: 'oauth2-token:client-failure', key, window: { limit: 5, windowMs: minute } };
-  const available = await checkRateLimitWindow(failureBucket, { buckets: oauth2.rateLimitReader, clock: deps.clock });
-  if (!available.ok) return tokenThrottle(available.error);
-  const result = await exchangeOAuth2Token(input, oauth2);
-  if (result.ok) return c.json(result.value);
-  if (result.error === 'invalid_client') {
-    const failures = await claimRateLimitWindow(failureBucket, limiter(deps));
+  const client = await authenticateOAuth2Client(input, oauth2);
+  if (client === null) {
+    const source = await rateLimit('oauth2-token:client-failure', `${input.clientId}:${clientIp(c, deps)}`, 5, deps);
+    if (!source.ok) return tokenThrottle(source.error);
+    const failures = await rateLimit('oauth2-token:client-failure-total', input.clientId, 30, deps);
     return failures.ok ? invalidClient() : tokenThrottle(failures.error);
   }
-  return jsonError(c, result.error);
+  const rate = await rateLimit('oauth2-token:authenticated-client', client.id, 1000, deps);
+  if (!rate.ok) return tokenThrottle(rate.error);
+  const result = await exchangeOAuth2Token(input, client, oauth2);
+  return result.ok ? c.json(result.value) : jsonError(c, result.error);
 };
 
 const userinfo = async (c: Context<AppVars>, oauth2: OAuth2RouteDeps) => {

@@ -49,7 +49,8 @@ export const authorizeOAuth2 = async (
   const requiresLogin = session === null || prompt.includes('login') || maxAge === 0 || (maxAge !== null
     && (authTime === null || Date.parse(now) - Date.parse(authTime) > maxAge * 1000));
   const silent = prompt.includes('none');
-  if (requiresLogin && silent) return refuse('login_required');
+  const freshAuthentication = authTime !== null && oauth2SessionIsFresh(authTime, now, maxAge);
+  if (silent && (requiresLogin || !freshAuthentication)) return refuse('login_required');
   const authorization = { redirectUri: target.redirect_uri, scopes, nonce, codeChallenge };
   const signedIn = requiresLogin ? null : session;
   const binding = signedIn === null ? null : { sessionId: signedIn.user.sessionId, userId: signedIn.user.userId };
@@ -58,7 +59,7 @@ export const authorizeOAuth2 = async (
     if (!user.emailVerified || await deps.repository.findEligibleUser(client.tenantId, user.userId) === null) {
       return refuse('access_denied');
     }
-    if (authTime !== null && oauth2SessionIsFresh(authTime, now, maxAge) && !prompt.includes('consent')) {
+    if (authTime !== null && freshAuthentication && !prompt.includes('consent')) {
       const code = deps.crypto.generateCode();
       if (await deps.repository.issueCodeForGrant(client.tenantId, client.id, {
         ...authorization, sessionId: user.sessionId, userId: user.userId, authTime, codeHash: deps.crypto.hashCode(code),

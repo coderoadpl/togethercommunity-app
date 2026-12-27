@@ -7,5 +7,7 @@ export const expectedRefundPreviewPl = {
   title: 'Po zwrocie całej kwoty Stripe może nadal pobierać płatności za subskrypcję',
   body: 'Stan magazynu i lista do spakowania zostają bez zmian. To, czy klient zachowa dostęp, zależy od ostatniej płatności za subskrypcję. Jeśli stan albo pakowanie trzeba zmienić, zrób to ręcznie.',
   status: 'Sprawdź status zamówienia po zwrocie.',
-  unverifiedTitle: 'Po zwrocie całej kwoty sprawdź dostęp i status zamówienia.',
+  unverifiedTitle: 'Po zwrocie całej kwoty sprawdź dostęp i status zamówienia',
+  unverifiedAccess: 'Po zwrocie sprawdź dostęp.',
+  unverifiedBody: 'Stan magazynu i lista do spakowania zostają bez zmian. Po zwrocie sprawdź dostęp. Jeśli stan albo pakowanie trzeba zmienić, zrób to ręcznie.',
 } as const;

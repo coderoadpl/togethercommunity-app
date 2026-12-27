@@ -759,7 +759,7 @@ describe('staff refund dialog', () => {
       running: 'Stripe may still collect subscription payments, including an unpaid invoice.',
       unverified: 'The subscription could not be checked and may keep running.',
       hint: 'To stop future renewals, cancel the subscription in the Stripe Dashboard. Check unpaid invoices too.',
-      title: 'After a full refund, Stripe may still collect subscription payments.',
+      title: 'After a full refund, Stripe may still collect subscription payments',
       body: "Stock and the packing list stay as they are. Whether the customer keeps access depends on the subscription's latest payment. Change stock or packing by hand if needed.",
     } },
     { language: 'pl', t: pl, expected: expectedRefundPreviewPl },
@@ -809,11 +809,11 @@ describe('staff refund dialog', () => {
   });
 
   it.each([
-    { language: 'en', action: 'Refund', warning: 'The subscription could not be checked and may keep running.', access: "Whether the customer keeps access depends on the subscription's latest payment." },
-    { language: 'pl', action: expectedRefundPreviewPl.action, warning: expectedRefundPreviewPl.unverified, access: expectedRefundPreviewPl.access },
-  ] as const)('renders the literal unchecked-subscription warning in $language without promising cancellation', async ({ language, action, warning, access }) => {
+    { language: 'en', action: 'Refund', warning: 'The subscription could not be checked and may keep running.', access: 'Check access after the refund.', title: 'After a full refund, check access and the order status', body: 'Stock and the packing list stay as they are. Check access after the refund. Change stock or packing by hand if needed.' },
+    { language: 'pl', action: expectedRefundPreviewPl.action, warning: expectedRefundPreviewPl.unverified, access: expectedRefundPreviewPl.unverifiedAccess, title: expectedRefundPreviewPl.unverifiedTitle, body: expectedRefundPreviewPl.unverifiedBody },
+  ] as const)('renders only the literal unchecked warning in $language when all three flags are true, for full and whole-remainder amounts', async ({ language, action, warning, access, title, body }) => {
     languagePreference.save(language);
-    serve({ order: { ...paidOrder, kind: 'recurring' } }, { ...preview, subscriptionUnverified: true });
+    serve({ order: { ...paidOrder, kind: 'recurring' } }, { ...preview, leavesSubscriptionRunning: true, subscriptionUnverified: true, orderStatusUnverified: true });
     await renderAt('/panel/sales/$orderId', () => <LanguageProvider><OrderDetailPage orderId="o1" /></LanguageProvider>);
     await userEvent.click(await screen.findByRole('button', { name: action }));
     const consequences = within(await screen.findByRole('dialog')).getByTestId('staff-refund-consequences');
@@ -822,12 +822,21 @@ describe('staff refund dialog', () => {
     const messages = (language === 'pl' ? pl : en).sales.staffRefund;
     expect(within(consequences).queryByText(messages.consequenceSubscriptionCancelled)).toBeNull();
     expect(within(consequences).queryByText(messages.consequenceAccessEnds)).toBeNull();
+    expect(within(consequences).queryByText(messages.consequenceSubscriptionRunning)).toBeNull();
+    expect(within(consequences).queryByText(messages.consequenceAccessMayContinue)).toBeNull();
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('switch', { name: new RegExp(messages.partialSwitch) }));
+    expect(within(consequences).getAllByText(warning)[1]).toBeVisible();
+    expect(within(consequences).getAllByText(access)[1]).toBeVisible();
+    expect(within(dialog).getByTestId('staff-refund-partial-info')).toHaveTextContent(`${title}${body}`);
+    expect(within(consequences).queryByText(messages.consequenceSubscriptionRunning)).toBeNull();
+    expect(within(consequences).queryByText(messages.consequenceAccessMayContinue)).toBeNull();
     languagePreference.save('en');
   });
 
   it.each([
-    { language: 'en', t: en, action: 'Refund', status: 'Check the order status after the refund.', access: "Whether the customer keeps access depends on the subscription's latest payment.", title: 'After a full refund, check access and the order status.' },
-    { language: 'pl', t: pl, action: expectedRefundPreviewPl.action, status: expectedRefundPreviewPl.status, access: expectedRefundPreviewPl.access, title: expectedRefundPreviewPl.unverifiedTitle },
+    { language: 'en', t: en, action: 'Refund', status: 'Check the order status after the refund.', access: 'Check access after the refund.', title: 'After a full refund, check access and the order status' },
+    { language: 'pl', t: pl, action: expectedRefundPreviewPl.action, status: expectedRefundPreviewPl.status, access: expectedRefundPreviewPl.unverifiedAccess, title: expectedRefundPreviewPl.unverifiedTitle },
   ] as const)('does not promise an order status change in $language when the refund effect cannot be checked', async ({ language, t, action, status, access, title }) => {
     for (const flags of [{ subscriptionUnverified: true }, { orderStatusUnverified: true }]) {
       languagePreference.save(language);

@@ -260,15 +260,15 @@ const storefrontScreen = (name: string, viewport: 'desktop' | 'mobile', testId: 
 
 export const componentScreens: readonly ScreenSpec[] = [
   ...[
-    { name: 'refund-running-subscription', warning: en.sales.staffRefund.consequenceSubscriptionRunning },
-    { name: 'refund-unverified-subscription', warning: en.sales.staffRefund.consequenceSubscriptionUnverified },
-  ].map(({ name, warning }): ScreenSpec => ({
+    { name: 'refund-running-subscription', warning: en.sales.staffRefund.consequenceSubscriptionRunning, access: en.sales.staffRefund.consequenceAccessMayContinue },
+    { name: 'refund-unverified-subscription', warning: en.sales.staffRefund.consequenceSubscriptionUnverified, access: en.sales.staffRefund.consequenceAccessUnverified },
+  ].map(({ name, warning, access }): ScreenSpec => ({
     name, auth: 'creator', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024,
     ready: async (page) => {
       await page.getByRole('button', { name: en.sales.staffRefund.action, exact: true }).click();
       const dialog = page.getByRole('dialog');
       await dialog.getByText(warning, { exact: true }).first().waitFor(visible);
-      await dialog.getByText(en.sales.staffRefund.consequenceAccessMayContinue, { exact: true }).first().waitFor(visible);
+      await dialog.getByText(access, { exact: true }).first().waitFor(visible);
       if ((page.viewportSize()?.width ?? 1440) < 900) await dialog.getByText(warning, { exact: true }).first().scrollIntoViewIfNeeded();
     },
   })),

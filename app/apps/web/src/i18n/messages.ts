@@ -2124,6 +2124,7 @@ export interface Messages {
       partialFullInfoBody: string;
       partialFullRunningInfoTitle: string;
       partialFullUnverifiedInfoTitle: string;
+      partialFullUnverifiedInfoBody: string;
       partialFullRunningInfoBody: string;
       reasonPlaceholder: string;
       reasonCount: (params: { count: number; max: number }) => string;
@@ -2137,6 +2138,7 @@ export interface Messages {
       consequenceAccessEnds: string;
       consequenceAccessStays: string;
       consequenceAccessMayContinue: string;
+      consequenceAccessUnverified: string;
       consequenceSubscriptionCancelled: string;
       consequenceSubscriptionRunning: string;
       consequenceSubscriptionUnverified: string;

@@ -114,7 +114,7 @@ const fullRefundSubscriptionEffect = async (
   if (subscription === null || subscription.mode !== order.mode) return UNVERIFIED_SUBSCRIPTION_EFFECT;
   const orderStatusUnverified = latest !== null && latest.mode !== order.mode;
   if (subscription.status === 'canceled') return { ...NO_SUBSCRIPTION_EFFECT, orderStatusUnverified };
-  if (orderStatusUnverified) return UNVERIFIED_SUBSCRIPTION_EFFECT;
+  if (orderStatusUnverified) return { ...UNVERIFIED_SUBSCRIPTION_EFFECT, leavesSubscriptionRunning: !subscription.cancelAtPeriodEnd };
   const cancelsSubscription = order.providerObjectIds['invoice'] !== undefined && latest?.id === order.id;
   const endsWithoutRenewal = subscription.status === 'active' && subscription.cancelAtPeriodEnd;
   return { cancelsSubscription, leavesSubscriptionRunning: !cancelsSubscription && !endsWithoutRenewal, subscriptionUnverified: false, orderStatusUnverified: false };

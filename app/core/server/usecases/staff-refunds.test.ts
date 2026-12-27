@@ -130,12 +130,51 @@ describe('staff refund preview', () => {
     ['an unknown subscription', { current: null }],
     ['a subscription stored in the other mode', { current: subscription({ mode: 'test' }) }],
     ['an earlier invoice of a subscription stored in the other mode', { latest: laterOrder, current: subscription({ mode: 'test' }) }],
-    ['a latest order stored in the other mode', { latest: recurringOrder({ mode: 'test' }) }],
     ['a missing order reader', { missingReader: 'orders' }],
     ['a missing subscription reader', { missingReader: 'subscriptions' }],
     ['both missing readers', { missingReader: 'both' }],
   ] as const)('reports an unchecked subscription, never a known running one, for %s', async (_name, input) => {
     expect(await preview(recurringOrder(), input)).toMatchObject({ cancelsSubscription: false, leavesSubscriptionRunning: false, subscriptionUnverified: true, orderStatusUnverified: true });
+  });
+
+  it.each([
+    { status: 'active', cancelAtPeriodEnd: false },
+    { status: 'active', cancelAtPeriodEnd: true },
+    { status: 'past_due', cancelAtPeriodEnd: false },
+    { status: 'past_due', cancelAtPeriodEnd: true },
+  ] as const)('preserves the legacy running warning with an other-mode latest order for $status / period-end $cancelAtPeriodEnd', async ({ status, cancelAtPeriodEnd }) => {
+    const { cancelsSubscription, leavesSubscriptionRunning, subscriptionUnverified, orderStatusUnverified } = await preview(recurringOrder(), {
+      current: subscription({ status, cancelAtPeriodEnd }), latest: recurringOrder({ id: 'order-3', mode: 'test' }),
+    });
+    expect({ cancelsSubscription, leavesSubscriptionRunning, subscriptionUnverified, orderStatusUnverified }).toStrictEqual({
+      cancelsSubscription: false, leavesSubscriptionRunning: !cancelAtPeriodEnd, subscriptionUnverified: true, orderStatusUnverified: true,
+    });
+  });
+
+  it('never loses a legacy warning or adds a cancellation promise across preview branches', async () => {
+    const orders = [recurringOrder(), recurringOrder({ kind: 'one_time' }), recurringOrder({ providerObjectIds: { paymentIntent: 'pi_2' } }),
+      recurringOrder({ providerObjectIds: { paymentIntent: 'pi_2', subscription: 'sub_1' } }), recurringOrder({ mode: 'test' })];
+    const currents = [null, ...(['active', 'past_due', 'canceled'] as const).flatMap((status) =>
+      (['live', 'test'] as const).flatMap((mode) => [false, true].map((cancelAtPeriodEnd) => subscription({ status, mode, cancelAtPeriodEnd }))))];
+    const readers = [undefined, 'orders', 'subscriptions', 'both'] as const;
+    let checked = 0;
+    for (const order of orders) {
+      for (const latest of [null, order, laterOrder, recurringOrder({ id: 'order-3', mode: 'test' })]) {
+        for (const current of currents) {
+          for (const missingReader of readers) {
+            const knowsSubscription = order.kind === 'recurring' && order.providerObjectIds['subscription'] !== undefined && missingReader === undefined
+              && current !== null && current.mode === order.mode && current.status !== 'canceled';
+            const legacyCancels = knowsSubscription && order.providerObjectIds['invoice'] !== undefined && latest?.id === order.id;
+            const legacyWarns = knowsSubscription && !legacyCancels && current?.cancelAtPeriodEnd === false;
+            const actual = await preview(order, { latest, current, ...(missingReader === undefined ? {} : { missingReader }) });
+            expect(actual.cancelsSubscription && !legacyCancels).toBe(false);
+            expect(legacyWarns && !actual.leavesSubscriptionRunning).toBe(false);
+            checked += 1;
+          }
+        }
+      }
+    }
+    expect(checked).toBe(1040);
   });
 
   it('keeps a known canceled subscription separate from an unchecked order status when the latest order has another mode', async () => {

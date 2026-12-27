@@ -3592,10 +3592,15 @@ to refund the payment in the Stripe Dashboard.
   Stripe may still collect subscription payments, including an unpaid invoice
   (`leavesSubscriptionRunning`). The dialog and CLI say: "To stop future
   renewals, cancel the subscription in the Stripe Dashboard. Check unpaid
-  invoices too." For orders granting access, the dialog says: "Whether the
-  customer keeps access depends on the subscription's latest payment."
-  The CLI makes the scope explicit: "After a full refund, access may end or
-  continue, depending on the subscription's latest payment."
+  invoices too." For a verified subscription effect and an order granting
+  access, the dialog says: "Whether the customer keeps access depends on the
+  subscription's latest payment." The CLI makes the scope explicit: "After a
+  full refund, access may end or continue, depending on the subscription's
+  latest payment." An unchecked subscription or order status instead says
+  "Check access after the refund." The whole-remainder information box uses
+  that same instruction when the status is unchecked, keeping its stock and
+  packing guidance unchanged. It does not attribute access to the latest
+  payment when a mode mismatch can make the webhook ignore the event.
 
   Access after the full-refund webhook follows these existing rules, not the
   preview flag. "Latest" means the most recently created order, not the most
@@ -3617,7 +3622,8 @@ to refund the payment in the Stripe Dashboard.
   make the webhook ignore the adjustment before it changes the order or access;
   the preview does not promise a result for that mismatch.
 
-  The warning is suppressed for an `active` subscription set to cancel at
+  For a verified subscription effect, the warning is suppressed for an
+  `active` subscription set to cancel at
   period end, which will not renew, but not for `past_due` with the same flag:
   the open invoice may still be collected before cancellation. Stripe's public
   [cancellation documentation](https://docs.stripe.com/billing/subscriptions/cancel#handle-invoice-items-when-canceling-subscriptions)
@@ -3633,18 +3639,31 @@ to refund the payment in the Stripe Dashboard.
   If the recurring order has a subscription id but the platform cannot check
   it (missing local readers, an unknown subscription, a subscription stored in
   the other mode, or a latest order in the other mode), the preview returns
-  `subscriptionUnverified: true` instead of asserting cancellation or a running
-  subscription. The dialog and CLI say: "The subscription could not be checked
-  and may keep running." They use the qualified access guidance and
+  `subscriptionUnverified: true`. New clients prioritize that flag over the
+  legacy running-subscription flag. The dialog and CLI say: "The subscription
+  could not be checked and may keep running." They show only that subscription
+  warning and use "Check access after the refund" for access, together with the
   Dashboard guidance. The dialog and CLI also say "Check the order status
   after the refund", rather than promising a change to Refunded (or Partially
   refunded). This covers the full refund and a partial amount covering the
   whole remainder, as well as a smaller amount when the preview is unchecked.
   The additive `orderStatusUnverified` flag preserves that status caution when
   a known same-mode subscription is canceled but the latest order has another
-  mode. That case does not claim the subscription may keep running; access is
-  still qualified because the webhook may ignore the adjustment. Both fields
-  default to false for older responses; this check adds no provider request.
+  mode. That case does not claim the subscription may keep running; staff are
+  told to check access because the webhook may ignore the adjustment. Both new
+  fields default to false for older responses; this check adds no provider
+  request.
+
+  For mixed server/client versions, a known same-mode non-canceled subscription
+  with an other-mode latest order keeps `leavesSubscriptionRunning` true unless
+  it is set to cancel at period end, alongside both unverified flags. This
+  preserves the warning understood by older clients. New clients still show
+  only the unchecked warning and access instruction. `cancelsSubscription`
+  remains false for unchecked effects; no new cancellation promise is added.
+  Other branches preserve the old fields or add caution: a verified `past_due`
+  subscription set to cancel at period end still warns about an open invoice.
+  No client-version check or forced reload is needed.
+
   A missing latest order alone does not
   suppress the running-subscription warning when the subscription is known.
   One-time orders and recurring orders without a subscription id have no

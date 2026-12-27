@@ -233,16 +233,19 @@ export const StaffRefundDialog = ({ open, order, preview, requestKey, onClose }:
   const subscriptionPaymentsMayContinue = preview.leavesSubscriptionRunning || preview.subscriptionUnverified;
   const orderStatusUnverified = preview.subscriptionUnverified || preview.orderStatusUnverified;
   const fullRefundStatus = orderStatusUnverified ? messages.consequenceStatusUnverified : messages.consequenceStatusFull;
-  const fullRefundAccess = subscriptionPaymentsMayContinue || orderStatusUnverified ? messages.consequenceAccessMayContinue : messages.consequenceAccessEnds;
+  const fullRefundAccess = orderStatusUnverified ? messages.consequenceAccessUnverified
+    : subscriptionPaymentsMayContinue ? messages.consequenceAccessMayContinue : messages.consequenceAccessEnds;
   const fullRefundSubscription = (
     <>
       {preview.cancelsSubscription ? <Consequence icon={<StatusIcon />}>{messages.consequenceSubscriptionCancelled}</Consequence> : null}
       {subscriptionPaymentsMayContinue ? <Consequence icon={<StatusIcon />} hint={messages.consequenceSubscriptionRunningHint}>{preview.subscriptionUnverified ? messages.consequenceSubscriptionUnverified : messages.consequenceSubscriptionRunning}</Consequence> : null}
     </>
   );
-  const wholeRemainderInfo = subscriptionPaymentsMayContinue || orderStatusUnverified
-    ? { title: subscriptionPaymentsMayContinue ? messages.partialFullRunningInfoTitle : messages.partialFullUnverifiedInfoTitle, body: messages.partialFullRunningInfoBody }
-    : { title: messages.partialFullInfoTitle, body: messages.partialFullInfoBody };
+  const wholeRemainderInfo = orderStatusUnverified
+    ? { title: messages.partialFullUnverifiedInfoTitle, body: messages.partialFullUnverifiedInfoBody }
+    : subscriptionPaymentsMayContinue
+      ? { title: messages.partialFullRunningInfoTitle, body: messages.partialFullRunningInfoBody }
+      : { title: messages.partialFullInfoTitle, body: messages.partialFullInfoBody };
   const partialInfo = wholeRemainderWithAccess
     ? wholeRemainderInfo
     : { title: messages.partialInfoTitle, body: mayEndLater === null ? messages.partialInfoBody : `${messages.partialInfoBody} ${mayEndLater}` };

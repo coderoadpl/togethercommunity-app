@@ -65,8 +65,12 @@ export const refundPreviewLines = (preview: StaffRefundPreview): string => {
             ? 'The subscription could not be checked and may keep running.'
             : 'Stripe may still collect subscription payments, including an unpaid invoice.',
           'To stop future renewals, cancel the subscription in the Stripe Dashboard. Check unpaid invoices too.',
-          ...(preview.grantsAccess ? ["After a full refund, access may end or continue, depending on the subscription's latest payment."] : []),
         ]
+      : []),
+    ...(preview.grantsAccess && (preview.leavesSubscriptionRunning || preview.subscriptionUnverified || preview.orderStatusUnverified)
+      ? [preview.subscriptionUnverified || preview.orderStatusUnverified
+          ? 'Check access after the refund.'
+          : "After a full refund, access may end or continue, depending on the subscription's latest payment."]
       : []),
     ...(preview.subscriptionUnverified || preview.orderStatusUnverified ? ['Check the order status after the refund.'] : []),
     ...(qualifier === null ? [] : [qualifier]),

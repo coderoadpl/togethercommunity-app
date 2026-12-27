@@ -1,8 +1,10 @@
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { emailSendError, err, internal, ok, type EmailOutboxPayload, type EmailSendFailure } from '#core/domain/index.js';
-import type { TransactionalEmailSender } from '#core/server/ports.js';
+import { emailSendError, err, internal, ok, type EmailOutboxPayload, type EmailSendFailure, type TransactionalEmailTransport } from '#core/domain/index.js';
+import type { EmailPort, TransactionalEmailSender } from '#core/server/ports.js';
+import { createLayeredTransactionalEmailSender } from '#core/server/usecases/layered-transactional-email.js';
+import { orderedEmailTransports } from '#core/server/testing/email-transport-fake.js';
 import { dispatchEmailBatch } from '#core/server/usecases/dispatch-email-batch.js';
 import { InMemoryEmailEventRepository, InMemoryEmailOutboxRepository, InMemorySchedulerRunRepository } from '#core/server/testing/marketing-fakes.js';
 import { transactionalEmailMessagesEn } from '#core/domain/transactional-email.en.js';
@@ -29,7 +31,7 @@ beforeAll(async () => {
 afterAll(async () => { await database.close(); });
 beforeEach(async () => { await database.db.delete(emailOutbox); await database.db.delete(emailEvents); });
 
-type StoredState = { status: 'queued' | 'sending' | 'sent' | 'failed'; attempts: number; hadAmbiguousSend: boolean | null; nextAttemptAt: string };
+type StoredState = { transport: TransactionalEmailTransport | null; status: 'queued' | 'sending' | 'sent' | 'failed'; attempts: number; hadAmbiguousSend: boolean | null; nextAttemptAt: string };
 const harness = async (repository: 'memory' | 'postgres', options: { payload?: EmailOutboxPayload; failures?: EmailSendFailure[]; attemptsCap?: number } = {}) => {
   const id = `retry-${String(++sequence)}`;
   const memoryEvents = new InMemoryEmailEventRepository();
@@ -50,16 +52,17 @@ const harness = async (repository: 'memory' | 'postgres', options: { payload?: E
   const deps = { emailOutbox: outbox, events, runs, email: { send }, clock: { nowIso: () => new Date(now).toISOString() },
     ids: { nextId: () => `event-${String(++sequence)}` }, logger, batchSize: 1, attemptsCap: options.attemptsCap ?? 5,
     backoffBaseMs: 1000, backoffCapMs: 900_000, trigger: 'manual' as const };
-  const state = async () => {
+  const stateOf = async (rowId: string) => {
     if (repository === 'memory') {
-      const row = memory.items.find((item) => item.id === id);
+      const row = memory.items.find((item) => item.id === rowId);
       if (row === undefined) throw new Error('Missing outbox row');
       return { ...row, hadAmbiguousSend: row.hadAmbiguousSend ?? null };
     }
-    const [row] = await database.db.select().from(emailOutbox).where(eq(emailOutbox.id, id));
+    const [row] = await database.db.select().from(emailOutbox).where(eq(emailOutbox.id, rowId));
     if (row === undefined) throw new Error('Missing outbox row');
     return { ...row, nextAttemptAt: new Date(row.nextAttemptAt).toISOString() };
   };
+  const state = () => stateOf(id);
   const mutate = async (values: Partial<StoredState>) => {
     if (repository === 'memory') {
       const row = memory.items.find((item) => item.id === id);
@@ -67,13 +70,99 @@ const harness = async (repository: 'memory' | 'postgres', options: { payload?: E
       Object.assign(row, values);
     } else await database.db.update(emailOutbox).set(values).where(eq(emailOutbox.id, id));
   };
-  return { id, deps, events, outbox, send, state, mutate, logger, setNow: (value: number) => { now = value; },
+  return { id, deps, events, outbox, send, state, stateOf, mutate, logger, setNow: (value: number) => { now = value; },
     dispatch: () => dispatchEmailBatch(deps), due: async () => { now = Date.parse((await state()).nextAttemptAt); } };
 };
 
 const rate: EmailSendFailure = { kind: 'retry_later', reason: 'rate' };
+const platformPort = () => ({
+  send: vi.fn<EmailPort['send']>(async () => ok({ messageId: crypto.randomUUID() })),
+  healthcheck: async () => ok({ healthy: true as const }),
+  test: async () => ok({ code: 'email.available', message: 'Email is available.' }),
+});
+const poolFixture = () => ({
+  usage: async () => ({ sent: 0, reserved: 0 }), reserve: vi.fn(async () => true),
+  settle: vi.fn(async () => undefined), recordCapExemptSend: vi.fn(async () => undefined),
+});
+const enqueueTransportSiblings = async (run: Awaited<ReturnType<typeof harness>>) => {
+  const ordinaryId = `${run.id}-01-ordinary`;
+  const authPayloads: EmailOutboxPayload[] = [
+    { kind: 'welcome-sign-in', language: 'en', tenantName: 'Example', actionUrl: 'https://example.test/start', productType: 'course' },
+    { kind: 'reset-password', language: 'en', actionUrl: 'https://example.test/reset' },
+    { kind: 'verify-email', language: 'en', actionUrl: 'https://example.test/verify' },
+    { kind: 'magic-link', language: 'en', tenantName: 'Example', url: 'https://example.test/magic' },
+    purchase('en'),
+  ];
+  const authIds = authPayloads.map((_payload, index) => `${run.id}-auth-${String(index)}`);
+  for (const [index, queuedPayload] of [payload, ...authPayloads].entries()) {
+    const id = index === 0 ? ordinaryId : authIds[index - 1];
+    if (id === undefined) throw new Error('Missing fixture id');
+    expect((await run.outbox.enqueue({ id, tenantId: 'retry-a', owner: { memberId: null, contactId: null }, to: 'recipient@example.test', payload: queuedPayload, now: NOW })).ok).toBe(true);
+  }
+  return { ordinaryId, authIds };
+};
+
 
 describe.each(['memory', 'postgres'] as const)('service provider retry policy (%s)', (repository) => {
+  it.each((['ses', 'smtp', 'resend'] as const).flatMap((transport) =>
+    [rate, { kind: 'retry_later', reason: 'daily_quota' } as const, { kind: 'blocked' } as const].flatMap((failure) =>
+      [1, 8].map((batchSize) => ({ transport, failure, batchSize })))))('keeps platform auth mail outside $transport deferral for $failure with batch $batchSize', async ({ transport, failure, batchSize }) => {
+    const run = await harness(repository);
+    const { ordinaryId, authIds } = await enqueueTransportSiblings(run);
+    const platform = platformPort();
+    const own = { ...platformPort(), send: vi.fn<EmailPort['send']>(async () => err(emailSendError(internal('Provider refusal'), failure))) };
+    const pool = poolFixture();
+    const email = createLayeredTransactionalEmailSender({ platform, pool, platformLimit: 1000,
+      transports: orderedEmailTransports({ resolve: async (_tenantId, selected) => selected === transport ? own : null }) });
+    for (let pass = 1; pass <= (batchSize === 1 ? 6 : 1); pass += 1) {
+      expect((await dispatchEmailBatch({ ...run.deps, email, batchSize })).ok).toBe(true);
+      expect(platform.send).toHaveBeenCalledTimes(Math.min(pass * batchSize - 1, authIds.length));
+    }
+    expect(own.send).toHaveBeenCalledTimes(1);
+    expect(pool.reserve).not.toHaveBeenCalled();
+    expect(pool.recordCapExemptSend).toHaveBeenCalledTimes(authIds.length);
+    expect(await run.state()).toMatchObject({ status: 'queued', attempts: 1, hadAmbiguousSend: false });
+    const ordinary = await run.stateOf(ordinaryId);
+    expect(ordinary).toMatchObject({ status: 'queued', attempts: 0 });
+    expect(ordinary.nextAttemptAt).toBe((await run.state()).nextAttemptAt);
+    for (const id of authIds) expect(await run.stateOf(id)).toMatchObject({ status: 'sent', transport: 'platform', nextAttemptAt: NOW });
+  });
+
+  it.each([1, 8])('keeps an exhausted platform pool clean beyond the cap and defers only pool work (batch %i)', async (batchSize) => {
+    const run = await harness(repository);
+    await run.mutate({ transport: 'platform' });
+    const { ordinaryId, authIds } = await enqueueTransportSiblings(run);
+    const platform = platformPort();
+    const own = platformPort();
+    const pool = poolFixture();
+    pool.reserve.mockResolvedValue(false);
+    let configured = false;
+    const email = createLayeredTransactionalEmailSender({ platform, pool, platformLimit: 1000,
+      transports: orderedEmailTransports({ resolve: async (_tenantId, selected) => configured && selected === 'ses' ? own : null }) });
+    const dispatch = () => dispatchEmailBatch({ ...run.deps, email, batchSize });
+    await dispatch();
+    expect(await run.state()).toMatchObject({ status: 'queued', attempts: 1, hadAmbiguousSend: false });
+    for (let pass = 0; pass < (batchSize === 1 ? authIds.length : 0); pass += 1) await dispatch();
+    expect(platform.send).toHaveBeenCalledTimes(authIds.length);
+    expect(pool.recordCapExemptSend).toHaveBeenCalledTimes(authIds.length);
+    for (let attempt = 2; attempt <= 9; attempt += 1) {
+      await run.due(); await dispatch();
+      expect(await run.state()).toMatchObject({ status: 'queued', attempts: attempt, hadAmbiguousSend: false });
+    }
+    expect(pool.reserve).toHaveBeenCalledTimes(9);
+    expect(pool.settle).not.toHaveBeenCalled();
+    expect(await run.stateOf(ordinaryId)).toMatchObject({ status: 'queued', attempts: 0 });
+    expect((await run.stateOf(ordinaryId)).nextAttemptAt).toBe((await run.state()).nextAttemptAt);
+    for (const id of authIds) expect(await run.stateOf(id)).toMatchObject({ status: 'sent', transport: 'platform' });
+    configured = true;
+    await run.due(); await dispatch(); await dispatch();
+    expect(await run.state()).toMatchObject({ status: 'sent', attempts: 9, hadAmbiguousSend: false });
+    expect(await run.stateOf(ordinaryId)).toMatchObject({ status: 'sent', attempts: 0 });
+    expect(own.send).toHaveBeenCalledTimes(2);
+    expect(platform.send).toHaveBeenCalledTimes(authIds.length);
+    expect(pool.reserve).toHaveBeenCalledTimes(9);
+  });
+
   it('keeps clean refusals pending beyond the cap with unique lifecycle events', async () => {
     const run = await harness(repository, { failures: Array.from({ length: 10 }, () => rate) });
     for (let attempt = 1; attempt <= 10; attempt += 1) {

@@ -192,6 +192,26 @@ const returnFromPayment = () => act(() => {
 describe('simulated checkout submission', () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
+  it.each(['payment first', 'simulation first'] as const)('starts one order when Pay and simulation are pressed in the same tick: %s', async (order) => {
+    serveOffer();
+    server.use(anonymousMe(), http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
+      stripeConfigured: true, simulatedPaymentsEnabled: true,
+    } })));
+    const sessions = captureSessions();
+    const pending = deferred<never>();
+    const simulate = vi.spyOn(actions.simulatePurchase, 'mutationFn').mockImplementation(() => pending.promise);
+    const { pay } = await showCheckout('single', sessions.requests);
+    const simulation = screen.getByRole('button', { name: /^Simulate payment/u });
+    await act(async () => {
+      if (order === 'payment first') { fireEvent.click(pay); fireEvent.click(simulation); }
+      else { fireEvent.click(simulation); fireEvent.click(pay); }
+    });
+    expect(sessions.requests.length + simulate.mock.calls.length).toBe(1);
+    if (order === 'payment first') await sessions.fail(0);
+    else await act(async () => { pending.reject(new Error('Try again')); });
+    await waitFor(() => expect(pay).toBeEnabled());
+  });
+
   it('starts one simulated order for same-tick submissions, including a retry after failure', async () => {
     serveOffer();
     server.use(anonymousMe(), http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {

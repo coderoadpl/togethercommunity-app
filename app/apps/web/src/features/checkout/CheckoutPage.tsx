@@ -450,13 +450,13 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     if (refusal !== null) dispatchCheckout({ type: 'lockerCheckChanged', check: refusal });
   };
   const simulate = () => {
-    if (simulationStarted.current) return;
+    if (simulationStarted.current || inlineSessionRequestKey.current !== null) return;
     simulationStarted.current = true;
     simulatePurchase.mutate({ email: buyerEmail ?? email, ...purchaseRequest() }, { onError: refuseLocker(checkoutState.pickupPointCode) });
   };
 
   const proceed = () => {
-    if (inlineSessionRequestKey.current !== null) return;
+    if (simulationStarted.current || inlineSessionRequestKey.current !== null) return;
     if (stripeConfigured || payableCents === 0) {
       const codeAtSubmit = appliedCoupon === undefined ? null : couponCode;
       const keyAtSubmit = autoValidationKey;

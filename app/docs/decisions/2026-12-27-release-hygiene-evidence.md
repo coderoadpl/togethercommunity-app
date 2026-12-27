@@ -50,8 +50,8 @@ body in the first part, measured at no less than 65793 bytes for title and body.
 Otherwise only its constituent pull requests can supply evidence; a composed release
 does not preserve withdrawn evidence through a chain.
 
-An added line is omitted only when Git attributes that occurrence to a commit in an
-evaluated range and that range's own diff added the same text in the same file. The
+An added non-empty line is omitted only when Git attributes that occurrence to a commit
+in an evaluated range and that range's own diff added the same text in the same file. The
 model still gets unchecked non-empty additions and transient text, merge-only
 additions, the release title and body, all paths and skipped inventory, and messages of
 commits without evidence. An added empty line is sent only as context. Cherry-picked

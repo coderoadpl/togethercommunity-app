@@ -284,7 +284,8 @@ or `development`. No owner approval of the origins below for any deployment is
 recorded. Enabling the form on any deployment requires a separate change that
 links the owner's recorded approval and accepts the residual session-cookie
 risk: Stripe.js runs on buyer checkout documents under the same base-domain
-session cookie exposure as the parcel-locker map above.
+session cookie exposure as the parcel-locker map above. Nothing here authorises a
+merge to `main`, a production deployment or live payments.
 Only the server middleware conditionally lists these origins, only on the three
 checkout form document kinds in the parcel-locker amendment:
 `https://js.stripe.com` and `https://*.js.stripe.com` in `script-src`,

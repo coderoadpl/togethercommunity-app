@@ -57,6 +57,7 @@ export interface AuthClientPort {
     newPassword: string;
     revokeOtherSessions: boolean;
   }): Promise<WriteResult<void>>;
+  verifyPassword(password: string): Promise<WriteResult<void>>;
   signOut(): Promise<WriteResult<void>>;
   registerPasskey(input: { name: string; password: string }): Promise<WriteResult<void>>;
   listPasskeys(): Promise<ReadResult<PasskeyInfo[]>>;

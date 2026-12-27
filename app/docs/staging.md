@@ -99,4 +99,7 @@ exists; do not use build-time seed as a reset mechanism.
 
 `POST /api/internal/sanitize-staging-secrets` remains available for the
 transition from an old copied staging branch. On an empty staging database
-populated by the deployed seed, it has nothing to delete.
+populated by the deployed seed, it has nothing to delete. It keeps OAuth state;
+after a copy, remove copied sign-in state with
+`?copied-sign-in-state=remove`, as described in
+[OIDC provider](oidc-provider.md#staging-sanitation-and-copied-sign-in-state).

@@ -1,6 +1,14 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { customDomainRecords, normalizeCustomDomain, normalizeDnsCustomDomain, tenantDomainStatus } from './custom-domain.js';
+import {
+  customDomainRecords,
+  MAX_CUSTOM_DOMAINS_PER_TENANT,
+  normalizeCustomDomain,
+  normalizeDnsCustomDomain,
+  tenantDomainStatus,
+} from './custom-domain.js';
 
 describe('normalizeCustomDomain', () => {
   it.each([
@@ -129,5 +137,17 @@ describe('tenantDomainStatus', () => {
     [{ verified: false, verification: [], lastError: null }, 'pending-dns'],
   ])('derives %o as %s', (domain, expected) => {
     expect(tenantDomainStatus(domain)).toBe(expected);
+  });
+});
+
+describe('MAX_CUSTOM_DOMAINS_PER_TENANT', () => {
+  it('matches the limit the custom domains guide states', () => {
+    const guide = readFileSync(join(process.cwd(), 'docs', 'custom-domains.md'), 'utf8');
+    const words = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+    const limit = words[MAX_CUSTOM_DOMAINS_PER_TENANT];
+
+    expect(MAX_CUSTOM_DOMAINS_PER_TENANT).toBe(6);
+    expect(guide).toContain(`additionally connect up to ${String(limit)} of their own domains`);
+    expect(guide).toContain(`\n- ${String(limit)} custom domains per workspace;\n`);
   });
 });

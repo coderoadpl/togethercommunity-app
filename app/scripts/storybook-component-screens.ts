@@ -2,6 +2,10 @@ import type { Page } from 'playwright-core';
 import { repaintLocator, visible, type ScreenSpec } from './visual-screen-inventory.js';
 
 const storyByScreen: ReadonlyMap<string, string> = new Map([
+  ['oauth-consent', 'sign-in-oauth-provider--consent'],
+  ['oauth-error', 'sign-in-oauth-provider--authorization-error'],
+  ['sign-in-client-activation', 'sign-in-oauth-provider--activation'],
+  ['platform-sign-in-clients', 'sign-in-oauth-provider--approval-queue'],
   ['meta-capi-consent', 'checkout-meta-capi--default'],
   ['meta-capi-expanded', 'checkout-meta-capi--expanded-fields'],
   ['meta-capi-decided', 'checkout-meta-capi--decided'],
@@ -255,6 +259,10 @@ export const componentScreens: readonly ScreenSpec[] = [
   screen('markdown-editor-compact-content-light', 'mobile'),
   screen('markdown-editor-compact-empty-dark', 'mobile'),
   screen('markdown-editor-compact-content-dark', 'mobile'),
+  ...['oauth-consent', 'oauth-error', 'sign-in-client-activation', 'platform-sign-in-clients'].map((name): ScreenSpec => ({
+    name, auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024,
+    ready: async (page) => { await page.getByTestId(name).waitFor(visible); },
+  })),
 ];
 
 export const componentScreenNames = new Set(componentScreens.map((entry) => entry.name));

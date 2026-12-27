@@ -26,7 +26,7 @@ import { startServerObservability } from './observability.js';
 
 const flushObservability = startServerObservability();
 
-const env = loadEnv();
+const env = await loadEnv();
 const visualClockOverride = env.TOGETHER_VISUAL_CLOCK;
 const pendingWork = createPendingWork();
 const deps = createDeps(env, {

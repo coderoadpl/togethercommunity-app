@@ -337,9 +337,11 @@ describe('sign-in client database checks', () => {
     { name: 'pending without expiry', patch: { secretExpiresAt: null }, check: 'lifecycle' },
     { name: 'retired with unsanitized state', patch: { state: 'retired', retiredAt: tomorrow }, check: 'lifecycle' },
     { name: 'retired without a retirement timestamp', patch: { state: 'retired', name: null, redirectUris: [], secretHash: null, secretExpiresAt: null }, check: 'lifecycle' },
-    { name: 'active state', patch: { state: 'active' }, check: 'lifecycle' },
-    { name: 'pending with proof', patch: { hostVerifiedAt: now }, check: 'activation' },
-    { name: 'pending with activation timestamp', patch: { activatedAt: now }, check: 'activation' },
+    { name: 'active without activation data', patch: { state: 'active' }, check: 'lifecycle' },
+    { name: 'active without a verified host', patch: { state: 'active', activatedAt: now, hostProofMethod: 'dns_txt' }, check: 'lifecycle' },
+    { name: 'pending with verification but no proof method', patch: { pendingHostVerifiedAt: now }, check: 'lifecycle' },
+    { name: 'pending with the active verification timestamp', patch: { hostVerifiedAt: now }, check: 'lifecycle' },
+    { name: 'pending with activation timestamp', patch: { activatedAt: now }, check: 'lifecycle' },
     { name: 'zero credential version', patch: { credentialVersion: 0 }, check: 'version' },
   ];
 
@@ -353,18 +355,21 @@ describe('sign-in client database checks', () => {
     })).rejects.toMatchObject({ cause: { code: '23514', constraint: `sign_in_clients_${check}_check` } });
   });
 
-  it('binds events to their own workspace and limits their state, actor and version', async () => {
+  it('binds events to their own workspace and limits their kind, actor, version and detail', async () => {
     const input = draft('event-constraints.example.org');
     expect(await repository(left).create(workspaceA, input)).toMatchObject({ ok: true });
     const event = { id: 'invalid-event', tenantId: workspaceA, clientId: input.id, kind: 'created', actorKind: 'direct_owner', credentialVersion: 1, occurredAt: now };
     for (const [constraint, patch] of [
-      ['client_fk', { tenantId: workspaceB }], ['kind_check', { kind: 'activated' }],
+      ['client_fk', { tenantId: workspaceB }], ['kind_check', { kind: 'unknown' }],
       ['actor_check', { actorKind: 'operator' }], ['version_check', { credentialVersion: 0 }],
+      ['detail_check', { detail: 'x'.repeat(501) }],
     ] as const) {
       await expect(database.db.insert(signInClientEvents).values({ ...event, ...patch }))
         .rejects.toMatchObject({ cause: { constraint: `sign_in_client_events_${constraint}` } });
     }
     expect(await eventsOf(input.id)).toHaveLength(1);
+    await database.db.insert(signInClientEvents).values({ ...event, id: 'attestation-event', kind: 'host_attested', actorKind: 'platform_owner', detail: 'Verified host control' });
+    expect(await eventsOf(input.id)).toContainEqual(expect.objectContaining({ kind: 'host_attested', actorKind: 'platform_owner' }));
   });
 });
 

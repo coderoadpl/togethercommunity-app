@@ -51,6 +51,8 @@ order after erasure.
   orders' attribution also removes the click identifier from which fbc is built.
   The order locks serialize erasure with dispatch; after erasure commits no
   queued conversion can send. New grants and dispatch also reject deleted members;
+- deletes the linked auth user's OAuth authorization requests, authorization
+  codes, access tokens, grants, and per-workspace subject identifiers in the current workspace;
 - deletes all tenant-scoped `download_copies` for the member;
 - deletes all tenant-scoped `survey_responses` linked to the member;
 - deletes pending `tenant_admin_invitations` for the member's auth user in the

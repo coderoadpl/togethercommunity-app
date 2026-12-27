@@ -136,6 +136,27 @@ add it here before using it in either dictionary.
 | Staff preview of member UI | podgląd uczestnika | member view / member preview | Staff navigation uses `Member preview` while the active banner and audit labels use `Member view`; name whose view it is, without impersonation jargon. |
 | Invoice provider | iFirma | iFirma | Preserve trademark casing. |
 
+## Sign in with Together
+
+Terms of the sign-in provider screens, which appear only where the provider is
+enabled.
+
+| Concept | PL | EN | Decision notes |
+|---|---|---|---|
+| Together as the sign-in provider of another app | logowanie przez Together | sign in with Together | Eyebrow of the consent screen. |
+| External app registered to use Together sign-in | aplikacja korzystająca z logowania | sign-in client | Workspace settings section and lists. In Polish, use aplikacja once the context is clear; never klient. Keep distinct from an API key. |
+| Sign-in client identifier | identyfikator aplikacji | client ID | The workspace owner passes it to the platform operator for an attestation. |
+| Host of the client's registered return address | domena adresu powrotnego | return address host | The host that the host proof covers. Polish names the host domena throughout this flow. |
+| What a member agrees to share with a client | dane udostępniane aplikacji | information shared with the app | Listed on the consent screen; actions Zezwól / Allow and Odmów / Deny. Polish calls the scope zakres zgody, English permissions. |
+| Fresh identity check before a sensitive step | potwierdzenie tożsamości | identity confirmation | Dialog title Potwierdź swoją tożsamość / Confirm it’s you; action Potwierdź tożsamość / Confirm identity. |
+| Making a sign-in client usable | aktywacja | activation | The workspace owner requests it (Poproś o aktywację / Request activation); only platform approval completes it. Statuses: Domena wymaga weryfikacji / Host verification needed, Oczekuje na zatwierdzenie / Awaiting approval, Aktywna / Active, Wycofana / Retired. |
+| Proof of control over the return address host | dowód kontroli nad domeną | host proof | Recorded by DNS verification or an operator attestation; rejection clears it. |
+| Checking the host proof | weryfikacja domeny | host verification | Done through a DNS TXT record, or by an operator attestation where the environment allows it. |
+| DNS record that carries the host proof | rekord TXT | TXT record | Name and value are shown once; the value (wartość TXT / TXT value) expires. Action Sprawdź DNS / Check DNS; a match shows Potwierdzono przez DNS / DNS verified. |
+| Host proof recorded by a platform operator | poświadczenie operatora | operator attestation | Only where the environment allows it. Action Poświadcz domenę / Attest host, with a required Uzasadnienie poświadczenia / Reason for attestation. |
+| Account that reviews sign-in clients for the platform | operator platformy | platform operator | A Together account with the platform owner role, outside the client's workspace. Distinct from the instance operator, who uses the operator secret. Screen eyebrow Administracja platformą / Platform operations. |
+| Clients waiting for platform approval | zatwierdzanie aplikacji | sign-in client approvals | Screen heading; actions Zatwierdź / Approve and Odrzuć / Reject. |
+
 ## Redirects
 
 | Concept | PL | EN | Decision notes |

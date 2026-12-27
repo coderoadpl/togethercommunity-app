@@ -6,11 +6,13 @@ import {
   removePasskeyMutation,
   enableTwoFactorMutation,
   verifyTotpMutation,
+  verifyPasswordMutation,
   disableTwoFactorMutation,
   regenerateBackupCodesMutation,
 } from '#core/client/index.js';
 import { z } from 'zod';
-import { ApiError, createApiClient, type ApiClient, type AuthClientPort } from '#core/client/index.js';
+import { ApiError, createApiClient, type ApiClient, type ApiClientOptions, type AuthClientPort } from '#core/client/index.js';
+import { createSignInClientApi, type SignInClientApi } from '#core/client/sign-in-clients.js';
 import { abortVisualMutation } from '../../../../scripts/visual-request-policy.js';
 import { canonicalJson, fixtureKey, fixtureSchema, type Fixture } from './fixture-key.js';
 
@@ -33,8 +35,10 @@ export const selectFixture = (input: unknown): Fixture => {
   return active;
 };
 
-export const fixtureClient: ApiClient = new Proxy(createApiClient({ baseUrl: '', fetchImpl: () => Promise.reject(new TypeError('Failed to fetch')) }), {
-  get: (target, property) => (...args: unknown[]) => {
+const offlineClientOptions: ApiClientOptions = { baseUrl: '', fetchImpl: () => Promise.reject(new TypeError('Failed to fetch')) };
+
+const fixtureMethods = <C extends object>(client: C): C => new Proxy(client, {
+  get: (target, property) => property === 'then' ? undefined : (...args: unknown[]) => {
     const key = fixtureKey(String(property), args);
     fixtureCalls.add(key);
     if (active === undefined || !Object.hasOwn(active.calls, key)) {
@@ -54,6 +58,10 @@ export const fixtureClient: ApiClient = new Proxy(createApiClient({ baseUrl: '',
     return Promise.resolve(structuredClone(active.calls[key]));
   },
 });
+
+export const fixtureClient: ApiClient = fixtureMethods(createApiClient(offlineClientOptions));
+
+export const fixtureSignInClientApi = async (): Promise<SignInClientApi> => fixtureMethods(createSignInClientApi(offlineClientOptions));
 
 const PREVIEWABLE_PROPOSAL_IMAGE = `data:image/svg+xml,${encodeURIComponent([
   '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180">',
@@ -85,6 +93,7 @@ export const fixtureAuth = {
   requestMagicLink: unavailableAuthPreview,
   resetPassword: unavailableAuthPreview,
   signOut: unavailableAuthPreview,
+  verifyPassword: unavailableAuthPreview,
   signInWithPasskey: unavailableAuthPreview,
   verifyBackupCode: unavailableAuthPreview,
   signInWithGoogle: unavailableAuthPreview,
@@ -126,6 +135,7 @@ export const fixtureAuthActions = {
   removePasskey: removePasskeyMutation(fixtureAuth),
   enableTwoFactor: enableTwoFactorMutation(fixtureAuth),
   verifyTotp: verifyTotpMutation(fixtureAuth),
+  verifyPassword: verifyPasswordMutation(fixtureAuth),
   disableTwoFactor: disableTwoFactorMutation(fixtureAuth),
   regenerateBackupCodes: regenerateBackupCodesMutation(fixtureAuth),
 };

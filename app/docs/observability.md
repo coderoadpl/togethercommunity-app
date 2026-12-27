@@ -589,7 +589,10 @@ tenant secret, attempts to decrypt each one, deletes the ones that fail, and
 records a `sanitize-staging-secrets` platform audit event carrying the counts. It
 refuses with `403` when the deployment identity reports production **or** when
 `DATABASE_URL` fingerprints as the production database, so the route cannot reach
-production data even if someone aims it there.
+production data even if someone aims it there. The routine call leaves OAuth
+state alone; removing sign-in state copied with a database is the explicit
+`?copied-sign-in-state=remove` mode described in
+[OIDC provider](oidc-provider.md#staging-sanitation-and-copied-sign-in-state).
 
 Once the unreadable rows are gone, `tenant-secret-decryption` and
 `storage-presign` report the same "nothing configured here" result they report

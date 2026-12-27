@@ -58,7 +58,10 @@ process.stdout.write(JSON.stringify([JSON.parse(psql), JSON.parse(age)]) + '\\n'
     },
     timeout: 5_000,
   });
-  const baseEnv = { HOME: work, TMPDIR: work, LANG: 'C.UTF-8' };
+  const macOsRuntimeEnvironment = process.platform === 'darwin'
+    ? { __CF_USER_TEXT_ENCODING: process.env['__CF_USER_TEXT_ENCODING'] }
+    : {};
+  const baseEnv = { HOME: work, TMPDIR: work, LANG: 'C.UTF-8', ...macOsRuntimeEnvironment };
   expect(stderr).toBe('');
   expect(stdout.trimEnd().split('\n')).toHaveLength(1);
   expect(JSON.parse(stdout)).toEqual([

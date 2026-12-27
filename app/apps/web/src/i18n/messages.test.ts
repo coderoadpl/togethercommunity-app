@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { EMAIL_SEND_SOURCE_KINDS, SHIPX_SENDER_FIELDS } from '#core/domain/index.js';
+import { EMAIL_SEND_SOURCE_KINDS, MAX_CUSTOM_DOMAINS_PER_TENANT, SHIPX_SENDER_FIELDS } from '#core/domain/index.js';
 
 import { en } from './en.js';
 import { format, type Messages } from './messages.js';
@@ -141,6 +141,14 @@ describe('i18n dictionaries', () => {
     const [one, few, many, twentyTwo] = polishNouns;
     expect(new Set([one, few, many]).size).toBe(3);
     expect(twentyTwo).toBe(few);
+  });
+
+  it('states the custom domain limit in the Studio copy of both languages', () => {
+    expect(en.tenantDomains.limitReached({ max: MAX_CUSTOM_DOMAINS_PER_TENANT }))
+      .toBe('A workspace can hold at most 6 custom domains.');
+    const polish = pl.tenantDomains.limitReached({ max: MAX_CUSTOM_DOMAINS_PER_TENANT });
+    expect(polish).toContain(' 6 ');
+    expect(polish).not.toBe(pl.tenantDomains.limitReached({ max: 3 }).replace(' 3 ', ' 6 '));
   });
 
   it('starts every open-thread link name with the visible link text', () => {

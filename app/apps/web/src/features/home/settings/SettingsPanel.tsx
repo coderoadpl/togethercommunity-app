@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type SyntheticEvent } from 'react';
+import { lazy, Suspense, useState, type FormEvent, type SyntheticEvent } from 'react';
 import {
   Alert,
   Box,
@@ -611,8 +611,15 @@ const EmailVerificationPanel = () => {
   );
 };
 
+const LazySignInClientsPanel = lazy(async () => ({ default: (await import('./SignInClientsPanel.js')).SignInClientsPanel }));
+
+const ProviderSignInClients = ({ tenantId }: { tenantId: string }) => {
+  const tenants = useQuery(actions.tenants);
+  return tenants.data?.oidcProviderEnabled === true ? <Suspense fallback={null}><LazySignInClientsPanel tenantId={tenantId} /></Suspense> : null;
+};
+
 const SecuritySection = ({ hash }: { hash: string }) => {
-  const { tenant } = usePanelContext();
+  const { tenant, emailVerified, impersonating } = usePanelContext();
   const t = useTranslations();
   const navigate = useNavigate();
   const canManageTeam = tenant.staffRole === 'owner';
@@ -644,6 +651,7 @@ const SecuritySection = ({ hash }: { hash: string }) => {
               <EmailVerificationPanel />
             </Box>
             <SecurityPanel />
+            {canManageTeam && emailVerified && !impersonating ? <ProviderSignInClients tenantId={tenant.id} /> : null}
           </>
         ) : null}
         {tab === 'activity' ? <TenantAuditLogSection /> : null}

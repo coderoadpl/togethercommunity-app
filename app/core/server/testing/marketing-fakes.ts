@@ -40,7 +40,9 @@ import {
 
 import type {
   AutomationIdempotencyRepository,
+  CampaignReadState,
   CampaignRepository,
+  CampaignTransitionChanges,
   CampaignSendRepository,
   ConsentConfirmationTokenRepository,
   ConsentDefinitionRepository,
@@ -605,13 +607,44 @@ export class InMemoryCampaignRepository implements CampaignRepository {
     return structuredClone(campaign);
   }
 
+  async transition(tenantId: string, campaignId: string, read: CampaignReadState, changes: CampaignTransitionChanges): Promise<Campaign | null> {
+    if (read.status !== 'scheduled' || changes.status !== 'running') return null;
+    const campaign = this.rows.find((row) => sameTenant(tenantId, row) && row.id === campaignId
+      && row.status === 'scheduled' && row.sendAt === read.sendAt && row.audienceVersion === read.audienceVersion);
+    if (campaign === undefined) return null;
+    return structuredClone(Object.assign(campaign, structuredClone(changes)));
+  }
+
+  async pauseRunning(tenantId: string, campaignId: string, pausedReason: string, decidedFor?: { workerId: string }): Promise<void> {
+    const campaign = this.rows.find((row) => sameTenant(tenantId, row) && row.id === campaignId
+      && row.status === 'running' && (decidedFor === undefined || row.lockedBy === decidedFor.workerId));
+    if (campaign === undefined) return;
+    Object.assign(campaign, { status: 'paused', pausedReason, ...(decidedFor === undefined ? {} : { lockedBy: null, lockedUntil: null }) });
+  }
+
+  async releaseLease(tenantId: string, campaignId: string, input: { workerId: string; lockedUntil: string }): Promise<boolean> {
+    const campaign = this.rows.find((row) => sameTenant(tenantId, row) && row.id === campaignId
+      && row.status === 'running' && row.lockedBy === input.workerId);
+    if (campaign === undefined) return false;
+    Object.assign(campaign, { lockedBy: null, lockedUntil: input.lockedUntil });
+    return true;
+  }
+
+  async finish(tenantId: string, campaignId: string, input: { workerId: string; finishedAt: string }): Promise<boolean> {
+    const campaign = this.rows.find((row) => sameTenant(tenantId, row) && row.id === campaignId
+      && row.status === 'running' && row.lockedBy === input.workerId);
+    if (campaign === undefined) return false;
+    Object.assign(campaign, { status: 'finished', finishedAt: input.finishedAt, lockedBy: null, lockedUntil: null });
+    return true;
+  }
+
   async acquireLease(
     tenantId: string,
     campaignId: string,
     input: { workerId: string; now: string; lockedUntil: string },
   ): Promise<boolean> {
     const campaign = this.rows.find((row) => sameTenant(tenantId, row) && row.id === campaignId);
-    if (campaign === undefined || (campaign.lockedUntil !== null && campaign.lockedUntil > input.now)) return false;
+    if (campaign === undefined || campaign.status !== 'running' || (campaign.lockedUntil !== null && campaign.lockedUntil > input.now)) return false;
     campaign.lockedBy = input.workerId;
     campaign.lockedUntil = input.lockedUntil;
     return true;

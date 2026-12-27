@@ -1,16 +1,17 @@
 import { and, eq } from 'drizzle-orm';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { CampaignRepository } from '#core/server/index.js';
-import { err } from '#core/domain/index.js';
+import { appError, err } from '#core/domain/index.js';
 import { addMarketingListContacts, campaignTick, cancelCampaign, createCampaign, createMarketingList, dispatchMarketingOutbox, pauseCampaign, scheduleCampaign } from '#core/server/index.js';
+import { createDevMarketingScheduler } from '../scheduler/marketing.js';
 import { createContactCampaignFixture } from './marketing-contact-campaign-test-fixture.js';
 import { directoryValue } from './marketing-contact-test-fixture.js';
 import { deliveryCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
 import { campaigns, campaignSends, marketingOutbox, tenantSesSettings } from './schema.js';
 
 let fixture: Awaited<ReturnType<typeof createContactCampaignFixture>>;
-afterEach(async () => { await fixture?.close(); });
+afterEach(async () => { vi.useRealTimers(); await fixture?.close(); });
 
 const setup = async (mode: 'release' | 'finish' | 'empty finish' = 'release') => {
   fixture = await createContactCampaignFixture();
@@ -153,5 +154,103 @@ describe('campaign worker state writes on PostgreSQL', () => {
     directoryValue(await dispatch());
     expect(fixture.sent).toHaveLength(0);
     expect((await fixture.db.select().from(marketingOutbox))[0]?.status).toBe('failed');
+  });
+});
+
+describe('campaign resumption with the development scheduler', () => {
+  it('restores a lost tick after a pause before lease acquisition and waits for daily quota to return', async () => {
+    const campaign = await setup();
+    const scheduler = createDevMarketingScheduler();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(DELIVERY_NOW);
+    await fixture.db.update(tenantSesSettings).set({ quotaSentLast24Hours: 10000 }).where(eq(tenantSesSettings.tenantId, 'delivery-a'));
+    const ticks: Array<ReturnType<typeof campaignTick>> = [];
+    let pauseBeforeLease = true;
+    const acquireLease: CampaignRepository['acquireLease'] = async (tenantId, campaignId, input) => {
+      if (pauseBeforeLease) {
+        pauseBeforeLease = false;
+        directoryValue(await pauseCampaign(deliveryCtx(), { campaignId }, { ...fixture.deps, scheduler }));
+      }
+      return fixture.deps.campaigns.acquireLease(tenantId, campaignId, input);
+    };
+    scheduler.setCampaignHandler(async (tenantId, campaignId) => {
+      const tick = campaignTick(deliveryWorkerCtx(tenantId), { campaignId, workerId: 'development-worker', tickSeconds: 50 }, {
+        ...fixture.deps, scheduler, campaigns: { ...fixture.deps.campaigns, acquireLease },
+      });
+      ticks.push(tick);
+      await tick;
+    });
+
+    directoryValue(await scheduler.scheduleCampaignTick('delivery-a', campaign.id, DELIVERY_NOW));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await Promise.all(ticks)).toMatchObject([{ ok: true, value: { leased: false, sent: 0 } }]);
+    expect(await fixture.deps.campaigns.findById('delivery-a', campaign.id)).toMatchObject({ status: 'paused', sent: 0 });
+    directoryValue(await pauseCampaign(deliveryCtx(), { campaignId: campaign.id, resume: true }, { ...fixture.deps, scheduler }));
+    await Promise.resolve();
+    await Promise.all(ticks);
+    expect(fixture.sent).toHaveLength(0);
+    await fixture.db.update(tenantSesSettings).set({ quotaSentLast24Hours: 0 }).where(eq(tenantSesSettings.tenantId, 'delivery-a'));
+    fixture.setNow('2026-09-09T10:00:50.000Z');
+    await vi.advanceTimersByTimeAsync(50_000);
+    await Promise.all(ticks);
+
+    expect(await fixture.deps.campaigns.findById('delivery-a', campaign.id)).toMatchObject({ status: 'finished', sent: 1 });
+    expect(fixture.sent.map((message) => message.to)).toEqual(['recipient@example.test']);
+    expect(await fixture.deps.sends.listByCampaign('delivery-a', campaign.id)).toMatchObject([{ status: 'sent' }]);
+  });
+
+  it('does not duplicate a recipient when the earlier tick leases the resumed run before its queued tick', async () => {
+    const campaign = await setup();
+    const scheduler = createDevMarketingScheduler();
+    let markLeased = (): void => undefined;
+    const leased = new Promise<void>((resolve) => { markLeased = resolve; });
+    let finishResumedTick = (): void => undefined;
+    const resumedTickFinished = new Promise<void>((resolve) => { finishResumedTick = resolve; });
+    let resumed: Awaited<ReturnType<typeof campaignTick>> | undefined;
+    scheduler.setCampaignHandler(async (tenantId, campaignId) => {
+      await leased;
+      expect(await fixture.deps.campaigns.findById(tenantId, campaignId)).toMatchObject({
+        status: 'running', lockedBy: 'earlier-worker', lockedUntil: '2026-09-09T10:00:50.000Z',
+      });
+      resumed = await campaignTick(deliveryWorkerCtx(tenantId), { campaignId, workerId: 'resumed-worker', tickSeconds: 50 }, { ...fixture.deps, scheduler });
+      finishResumedTick();
+    });
+    const acquireLease: CampaignRepository['acquireLease'] = async (tenantId, campaignId, input) => {
+      directoryValue(await pauseCampaign(deliveryCtx(), { campaignId }, { ...fixture.deps, scheduler }));
+      directoryValue(await pauseCampaign(deliveryCtx(), { campaignId, resume: true }, { ...fixture.deps, scheduler }));
+      const acquired = await fixture.deps.campaigns.acquireLease(tenantId, campaignId, input);
+      expect(acquired).toBe(true);
+      markLeased();
+      return acquired;
+    };
+    const earlier = await campaignTick(deliveryWorkerCtx(), { campaignId: campaign.id, workerId: 'earlier-worker', tickSeconds: 50 }, {
+      ...fixture.deps, scheduler, campaigns: { ...fixture.deps.campaigns, acquireLease },
+      emailTransport: { ...fixture.deps.emailTransport, read: async (tenantId) => {
+        await resumedTickFinished;
+        return fixture.deps.emailTransport.read(tenantId);
+      } },
+    });
+
+    expect(resumed).toMatchObject({ ok: true, value: { leased: false, sent: 0 } });
+    expect(earlier).toMatchObject({ ok: true, value: { leased: true, sent: 1 } });
+    expect(await fixture.deps.campaigns.findRunNumber('delivery-a', campaign.id)).toBe(2);
+    expect(await fixture.deps.campaigns.findById('delivery-a', campaign.id)).toMatchObject({ status: 'finished', sent: 1 });
+    expect(fixture.sent.map((message) => message.to)).toEqual(['recipient@example.test']);
+    expect(await fixture.deps.sends.listByCampaign('delivery-a', campaign.id)).toMatchObject([{ status: 'sent' }]);
+  });
+
+  it('returns a resume scheduling failure without rolling back the successful transition', async () => {
+    const campaign = await setup();
+    directoryValue(await campaignTick(deliveryWorkerCtx(), { campaignId: campaign.id, workerId: 'worker', tickSeconds: 50 }, {
+      ...fixture.deps, marketingOutbox: { ...fixture.deps.marketingOutbox, claim: async () => null },
+    }));
+    directoryValue(await pauseCampaign(deliveryCtx(), { campaignId: campaign.id }, fixture.deps));
+    const failure = err(appError('internal', 'Scheduling failed'));
+
+    expect(await pauseCampaign(deliveryCtx(), { campaignId: campaign.id, resume: true }, {
+      ...fixture.deps, scheduler: { ...fixture.deps.scheduler, enqueueCampaignTick: async () => failure },
+    })).toEqual(failure);
+    expect(await fixture.deps.campaigns.findById('delivery-a', campaign.id)).toMatchObject({ status: 'running' });
+    expect(await fixture.deps.campaigns.findRunNumber('delivery-a', campaign.id)).toBe(2);
   });
 });

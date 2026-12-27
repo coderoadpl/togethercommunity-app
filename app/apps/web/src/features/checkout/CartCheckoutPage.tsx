@@ -339,11 +339,6 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     ...actions.createCartCheckoutSession,
     onSuccess: (data) => {
       if (data.clientSecret !== undefined) inline.markSessionHeld();
-      if (inlineSessionRequestKey.current === null) return;
-      if (data.url !== undefined) {
-        if (data.free === true) window.location.assign(data.url);
-        else paymentRedirect.leaveFor(data.url);
-      } else setInlineError(null);
     },
     onError: (error) => {
       if (!(error instanceof ApiError)) return;
@@ -395,10 +390,18 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     ...(appliedCoupon === undefined ? {} : { couponCode }),
   });
   const startCheckout = () => {
+    if (inlineSessionRequestKey.current !== null) return;
     const code = checkoutState.pickupPointCode;
     paymentRedirect.forget();
     inlineSessionRequestKey.current = checkoutRequestKey;
     checkoutSession.mutate(checkoutRequest(), {
+      onSuccess: (data) => {
+        if (inlineSessionRequestKey.current !== checkoutRequestKey) return;
+        if (data.url !== undefined) {
+          if (data.free === true) window.location.assign(data.url);
+          else paymentRedirect.leaveFor(data.url);
+        } else setInlineError(null);
+      },
       onError: (error) => {
         if (inlineSessionRequestKey.current === checkoutRequestKey) inlineSessionRequestKey.current = null;
         if (error instanceof ApiError && error.appError.code === 'locker_phone_invalid') {
@@ -731,6 +734,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
       {currency !== null && payableCents > 0 && !stripeConfigured ? <Alert severity="error">{t.checkout.paymentUnavailable}</Alert> : null}
       {inline.unavailable && inlineOffered ? <Alert severity="info">{t.checkout.inlineUnavailable}</Alert> : null}
       {inlineError === null ? null : <Alert severity="error">{inlineError}</Alert>}
+      {lockerHold.failed ? <Alert severity="error">{t.errors.messageUnknown}</Alert> : null}
       {checkoutSession.isError && !lockerRefusalError(checkoutSession.error) ? <Alert severity="error">{sessionError(checkoutSession.error)}</Alert> : null}
     </CheckoutLayout>
   );

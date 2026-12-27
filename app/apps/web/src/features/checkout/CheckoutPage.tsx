@@ -315,13 +315,18 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const deliveryRate = delivery.status === 'ready' ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId) : undefined;
   const shipping = delivery.status === 'ready' ? { shipping: delivery.shipping } : {};
 
+  const simulationStarted = useRef(false);
   const simulatePurchase = useMutation({
     ...actions.simulatePurchase,
     onSuccess: (data) => {
       setPurchaseComplete(true);
       setMagicLinkUrl(data.magicLink?.url ?? null);
     },
-    onError: resetCouponOnRefusal,
+    onError: (error) => {
+      simulationStarted.current = false;
+      resetCouponOnRefusal(error);
+    },
+    onSettled: () => { inline.lock.release(); },
   });
 
   const [termsOnPageFallback, setTermsOnPageFallback] = useState(() =>
@@ -332,11 +337,6 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     ...actions.createCheckoutSession,
     onSuccess: (data) => {
       if (data.clientSecret !== undefined) inline.markSessionHeld();
-      if (inlineSessionRequestKey.current === null) return;
-      if (data.url !== undefined) {
-        if (data.free === true) window.location.assign(data.url);
-        else paymentRedirect.leaveFor(data.url);
-      } else setInlineError(null);
     },
     onError: (error) => {
       resetCouponOnRefusal(error);
@@ -440,9 +440,21 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     const refusal = error instanceof ApiError ? lockerRefusal(code, error.appError.details) : null;
     if (refusal !== null) dispatchCheckout({ type: 'lockerCheckChanged', check: refusal });
   };
-  const simulate = () => simulatePurchase.mutate({ email: buyerEmail ?? email, ...purchaseRequest() }, { onError: refuseLocker(checkoutState.pickupPointCode) });
+  const simulate = () => {
+    if (simulationStarted.current || checkoutSession.isPending || lockerHold.isHolding() ||
+      (inlineSessionRequestKey.current !== null && !inlineSessionMatches) || !inline.lock.acquire()) return;
+    simulationStarted.current = true;
+    lockerHold.clearFailure();
+    inlineSessionRequestKey.current = null;
+    inlineConfirm.current = null;
+    inline.retire(checkoutSession.data?.inlineGeneration);
+    checkoutSession.reset();
+    setInlineError(null);
+    simulatePurchase.mutate({ email: buyerEmail ?? email, ...purchaseRequest() }, { onError: refuseLocker(checkoutState.pickupPointCode) });
+  };
 
   const proceed = () => {
+    if (simulationStarted.current || inlineSessionRequestKey.current !== null) return;
     if (stripeConfigured || payableCents === 0) {
       const codeAtSubmit = appliedCoupon === undefined ? null : couponCode;
       const keyAtSubmit = autoValidationKey;
@@ -456,6 +468,13 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
         ...(buyerEmail === undefined ? {} : { email: buyerEmail }),
         ...purchaseRequest(),
       }, {
+        onSuccess: (data) => {
+          if (inlineSessionRequestKey.current !== purchaseRequestKey) return;
+          if (data.url !== undefined) {
+            if (data.free === true) window.location.assign(data.url);
+            else paymentRedirect.leaveFor(data.url);
+          } else setInlineError(null);
+        },
         onError: (error) => {
           if (inlineSessionRequestKey.current === purchaseRequestKey) inlineSessionRequestKey.current = null;
           refuseLocker(checkoutState.pickupPointCode)(error);
@@ -479,7 +498,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   });
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (payDisabled) return;
+    if (payDisabled || simulationStarted.current) return;
     if (inlineSessionMatches) {
       if (inlineConfirm.current === null) setInlineError(t.checkout.inlineLoading);
       else void inlineConfirm.current();
@@ -1112,6 +1131,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
         messages={(
           <>
             {paymentUnavailable ? <Alert severity="error">{t.checkout.paymentUnavailable}</Alert> : null}
+            {lockerHold.failed ? <Alert severity="error">{t.errors.messageUnknown}</Alert> : null}
             {inline.unavailable && inlineOffered ? <Alert severity="info">{t.checkout.inlineUnavailable}</Alert> : null}
             {inlineError === null ? null : <Alert severity="error">{inlineError}</Alert>}
             {checkoutSession.isError && !stripeTermsRefused(checkoutSession.error) && !lockerRefusalError(checkoutSession.error)

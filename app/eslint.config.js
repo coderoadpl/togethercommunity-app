@@ -18,6 +18,67 @@ const sxLayoutBaseline = JSON.parse(
   ),
 );
 
+const BROWSER_SHARED_FILES = [
+  'core/{domain,contract,client}/**/*.ts',
+  'adapters/auth/client-adapter.ts',
+  'adapters/auth/two-factor-challenge.ts',
+  'apps/server/src/direct-sales-link-money.ts',
+  'apps/server/src/storefront-cart-client.ts',
+  'apps/server/src/storefront-live-copy.ts',
+  'apps/server/src/storefront-live-stock-client.ts',
+  'apps/server/src/storefront-markup.ts',
+  'apps/server/src/storefront-offer-read.ts',
+];
+const BROWSER_FILES = ['apps/web/src/**/*.{ts,tsx}', ...BROWSER_SHARED_FILES];
+const BROWSER_IGNORES = ['**/*.test.*', '**/*.stories.*', '**/*.fixture.*', 'apps/web/src/test/**', 'apps/web/src/stories/**'];
+const BROWSER_TARGET_MESSAGE = 'This API is unavailable in Chrome 107, Edge 107, Firefox 104 or Safari 16. Use an established API without mutating shared data.';
+const BROWSER_STATIC_APIS = [
+  { object: 'URL', property: 'canParse' },
+  { object: 'URL', property: 'parse' },
+  { object: 'Array', property: 'fromAsync' },
+  { object: 'Promise', property: 'withResolvers' },
+  { object: 'Object', property: 'groupBy' },
+  { object: 'Map', property: 'groupBy' },
+  { object: 'Promise', property: 'try' },
+  { object: 'RegExp', property: 'escape' },
+  { object: 'Math', property: 'sumPrecise' },
+  { object: 'Intl', property: 'Segmenter' },
+  { object: 'Intl', property: 'DurationFormat' },
+  { object: 'AbortSignal', property: 'any' },
+  { object: 'Uint8Array', property: 'fromBase64' },
+  { object: 'Uint8Array', property: 'fromHex' },
+];
+const BROWSER_API_BANS = [
+  ...BROWSER_STATIC_APIS,
+  ...['toSorted', 'toReversed', 'toSpliced', 'toWellFormed', 'isWellFormed', 'toBase64', 'setFromBase64', 'toHex', 'setFromHex', 'getSetCookie'].map((property) => ({ property })),
+].map((restriction) => ({ ...restriction, message: BROWSER_TARGET_MESSAGE }));
+const SERVER_ONLY_BROWSER_EXPORTS = [
+  { file: 'core/domain/network.ts', name: 'secureApiBaseUrl', property: 'canParse' },
+  { file: 'core/domain/surface-domain.ts', name: 'canonicalTenantDomain', property: 'toSorted' },
+  { file: 'adapters/auth/client-adapter.ts', name: 'readTwoFactorChallengeCookie', property: 'getSetCookie' },
+];
+const staticPropertySelector = (name, field = 'property', owner = '') => {
+  const prefix = owner === '' ? '' : `${owner}.`;
+  const key = `${prefix}${field}`;
+  return `:matches([${prefix}computed=false][${key}.type="Identifier"][${key}.name="${name}"], [${key}.type="Literal"][${key}.value="${name}"], [${key}.type="TemplateLiteral"][${key}.expressions.length=0][${key}.quasis.0.value.cooked="${name}"])`;
+};
+const browserStaticSyntaxBans = (exception) => BROWSER_STATIC_APIS.map(({ object, property }) => {
+  const globals = '/^(window|globalThis|self)$/';
+  const objectKey = staticPropertySelector(object, 'key');
+  const propertyKey = staticPropertySelector(property, 'key');
+  const propertyAccess = staticPropertySelector(property);
+  const qualified = (value) => `[${value}.object.name=${globals}]${staticPropertySelector(object, 'property', value)}`;
+  const selectors = [
+    `MemberExpression[object.name="${object}"]${propertyAccess}`,
+    `MemberExpression${qualified('object')}${propertyAccess}`,
+    `VariableDeclarator${qualified('init')} > ObjectPattern > Property${propertyKey}`,
+    `AssignmentExpression${qualified('right')} > ObjectPattern > Property${propertyKey}`,
+    `:matches(VariableDeclarator[init.name=${globals}], AssignmentExpression[right.name=${globals}]) > ObjectPattern > Property${objectKey} > ObjectPattern > Property${propertyKey}`,
+  ];
+  const outsideException = exception?.property === property ? `:not(VariableDeclarator[id.name="${exception.name}"] *)` : '';
+  return { selector: `:matches(${selectors.join(', ')})${outsideException}`, message: BROWSER_TARGET_MESSAGE };
+});
+
 const AS_BAN = {
   selector: 'TSAsExpression:not([typeAnnotation.typeName.name="const"])',
   message: 'Type assertions (`as`) are forbidden; parse or narrow instead. `as const` is allowed.',
@@ -1352,6 +1413,59 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    files: BROWSER_FILES,
+    ignores: BROWSER_IGNORES,
+    rules: {
+      'no-restricted-properties': ['error', ...BROWSER_API_BANS],
+    },
+  },
+  {
+    files: BROWSER_SHARED_FILES,
+    ignores: BROWSER_IGNORES,
+    rules: {
+      'no-restricted-syntax': ['error', AS_BAN, AUTH_API_LITERAL_BAN, ...browserStaticSyntaxBans()],
+    },
+  },
+  {
+    files: ['apps/web/src/**/*.{ts,tsx}'],
+    ignores: BROWSER_IGNORES,
+    rules: {
+      'no-restricted-syntax': [
+        'error', AS_BAN, AUTH_API_LITERAL_BAN, ...REACT_API_BANS, ...QUERY_HOOK_BANS,
+        NEW_QUERY_CLIENT_BAN, QUERY_KEY_BAN, ...browserStaticSyntaxBans(),
+      ],
+    },
+  },
+  {
+    files: ['apps/web/src/query-client.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error', AS_BAN, AUTH_API_LITERAL_BAN, ...REACT_API_BANS, ...QUERY_HOOK_BANS,
+        QUERY_KEY_BAN, ...browserStaticSyntaxBans(),
+      ],
+    },
+  },
+  {
+    files: ['adapters/auth/{client-adapter,two-factor-challenge}.ts'],
+    rules: {
+      'no-restricted-syntax': ['error', AS_BAN, ...browserStaticSyntaxBans()],
+    },
+  },
+  ...SERVER_ONLY_BROWSER_EXPORTS.map((exception) => ({
+    files: [exception.file],
+    rules: {
+      'no-restricted-properties': ['error', ...BROWSER_API_BANS.filter((ban) => ban.property !== exception.property)],
+      'no-restricted-syntax': [
+        'error', AS_BAN, ...(exception.file.startsWith('adapters/auth/') ? [] : [AUTH_API_LITERAL_BAN]),
+        ...browserStaticSyntaxBans(exception),
+        {
+          selector: `:matches(MemberExpression${staticPropertySelector(exception.property)}, ObjectPattern > Property${staticPropertySelector(exception.property, 'key')}):not(VariableDeclarator[id.name="${exception.name}"] *)`,
+          message: BROWSER_TARGET_MESSAGE,
+        },
+      ],
+    },
+  })),
   {
     // The wide event is the log: no step-logging in the server request path.
     files: ['apps/server/**/*.ts'],

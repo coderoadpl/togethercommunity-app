@@ -149,7 +149,7 @@ export const DashboardPanel = ({ setup, gettingStarted }: { setup?: ReactNode; g
   const activeMembers = members.data.members.filter((member) => member.deletedAt === null);
   const removedMembers = members.data.members.length - activeMembers.length;
   const newMembers = activeMembers.filter((member) => nowMs - new Date(member.createdAt).getTime() <= NEW_MEMBER_WINDOW_MS).length;
-  const recent = activeMembers.toSorted((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 5);
+  const recent = [...activeMembers].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 5);
   const productTitles = new Map(products.data.products.map((product) => [product.id, product.title]));
   const published = products.data.products.filter((product) => product.published).length;
   const activeSpaces = spaces.data?.spaces.filter((space) => space.archivedAt === null).length;

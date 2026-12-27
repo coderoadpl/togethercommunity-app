@@ -167,7 +167,7 @@ const changedLiveName = (before: string, live: string | null | undefined): strin
 export const changeProposalGroupCourseNameDrift = (items: readonly (CourseRenameFacts & Partial<Pick<ChangeProposalOwnerView, 'groupPosition'>>)[]): ReadonlyMap<string, string> => {
   const seen = new Set<string>();
   const drift = new Map<string, string>();
-  for (const item of items.toSorted((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0))) {
+  for (const item of [...items].sort((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0))) {
     const id = item.input['id'];
     if (typeof id !== 'string' || isChangeProposalReference(id) || seen.has(id)) continue;
     const rename = recordedRename(item);

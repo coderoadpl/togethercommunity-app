@@ -35,6 +35,9 @@ The dev server serves the built SPA from `dist/web`, not directly from
 `apps/web/src`. `pnpm run dev:server` and `pnpm run db:reseed` compare mtimes and
 rebuild a stale bundle automatically. After pulling changes, run
 `pnpm run build:web` before starting the server if you use another entry point.
+The web build supports Chrome 107, Edge 107, Firefox 104 and Safari 16 or newer;
+Vite targets these versions explicitly and adds no API polyfills. Browser-runtime
+imports and standalone storefront clients are checked by ESLint for newer APIs.
 
 Transactional mail uses the database-backed development sink by default.
 To exercise the real SMTP adapter, select `EMAIL_PROVIDER=smtp` as described in

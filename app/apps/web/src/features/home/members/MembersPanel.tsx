@@ -157,8 +157,8 @@ export const MembersPanel = () => {
   const openCheckoutLinks = () =>
     void navigate({ to: '/panel/products', hash: 'product-actions' });
 
-  const searchedMembers = (members.data?.members ?? [])
-    .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))
+  const searchedMembers = [...(members.data?.members ?? [])]
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .filter((member) => matchesQuery(query, member.email, member.displayName));
   const visibleMembers = searchedMembers.filter((member) => matchesGrantFilter(member, grantFilter));
   const paged = usePagedList(visibleMembers, `${query}|${grantFilter}`);

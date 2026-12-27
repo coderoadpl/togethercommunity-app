@@ -131,8 +131,8 @@ export const CoursesListPanel = () => {
   const matchesVisibility = (course: Course, value: VisibilityFilter) => value === 'all' || (value === 'public') === course.publiclyVisible;
 
   const loadedCourses = courses.data?.courses ?? [];
-  const visibleCourses = loadedCourses
-    .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))
+  const visibleCourses = [...loadedCourses]
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .filter((course) => matchesQuery(query, course.name))
     .filter((course) => matchesVisibility(course, visibilityFilter));
   const paged = usePagedList(visibleCourses, `${query}|${visibilityFilter}|${archived}`);

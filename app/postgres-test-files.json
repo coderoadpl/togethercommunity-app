@@ -52,6 +52,7 @@
   "adapters/db/email-event-erasure.integration.test.ts",
   "adapters/db/email-outbox-workspace-scope.integration.test.ts",
   "adapters/db/email-outbox.test.ts",
+  "adapters/db/email-provider-quota.integration.test.ts",
   "adapters/db/email-send-ownership-workspace-scope.integration.test.ts",
   "adapters/db/email-sends-workspace-scope.integration.test.ts",
   "adapters/db/email-sends.integration.test.ts",

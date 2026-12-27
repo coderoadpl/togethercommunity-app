@@ -1071,27 +1071,36 @@ describe('visual clock policy', () => {
 });
 
 describe('inline payment form flag', () => {
-  it('stays off unless set and may be enabled outside production', () => {
+  it('stays off by default', () => {
     expect(envSchema.parse({}).STRIPE_ELEMENTS_ENABLED).toBe(false);
-    expect(envSchema.parse({ APP_ENV: 'staging', STRIPE_ELEMENTS_ENABLED: 'true' }).STRIPE_ELEMENTS_ENABLED).toBe(true);
+    expect(envSchema.parse(productionEnvironment()).STRIPE_ELEMENTS_ENABLED).toBe(false);
   });
 
-  it('refuses the flag in production', () => {
-    const parsed = envSchema.safeParse(productionEnvironment({ STRIPE_ELEMENTS_ENABLED: 'true' }));
+  it.each([
+    {},
+    { NODE_ENV: 'development', APP_ENV: 'development' },
+    { NODE_ENV: 'test', APP_ENV: '' },
+  ])('accepts the flag in local development and automated tests: %j', (environment) => {
+    expect(envSchema.parse({ ...environment, STRIPE_ELEMENTS_ENABLED: 'true' }).STRIPE_ELEMENTS_ENABLED).toBe(true);
+  });
+
+  it.each([
+    { APP_ENV: 'staging' },
+    { APP_ENV: 'preview' },
+    productionEnvironment(),
+    { APP_ENV: 'unknown' },
+    productionEnvironment({ APP_ENV: '' }),
+    productionEnvironment({ APP_ENV: undefined }),
+    { NODE_ENV: 'test', APP_ENV: 'staging' },
+  ])('refuses the flag outside local development: %j', (environment) => {
+    const parsed = envSchema.safeParse({ ...environment, STRIPE_ELEMENTS_ENABLED: 'true' });
 
     expect(parsed.success).toBe(false);
     if (!parsed.success) {
-      expect(parsed.error.flatten().fieldErrors.STRIPE_ELEMENTS_ENABLED).toEqual(['STRIPE_ELEMENTS_ENABLED cannot be enabled in production']);
-    }
-    expect(envSchema.safeParse(productionEnvironment()).success).toBe(true);
-  });
-
-  it('refuses the flag on a production build that does not name its environment', () => {
-    const parsed = envSchema.safeParse(productionEnvironment({ APP_ENV: undefined, STRIPE_ELEMENTS_ENABLED: 'true' }));
-
-    expect(parsed.success).toBe(false);
-    if (!parsed.success) {
-      expect(parsed.error.flatten().fieldErrors.STRIPE_ELEMENTS_ENABLED).toEqual(['STRIPE_ELEMENTS_ENABLED cannot be enabled in production']);
+      expect(parsed.error.flatten().fieldErrors.STRIPE_ELEMENTS_ENABLED).toEqual([
+        'STRIPE_ELEMENTS_ENABLED can only be enabled in local development '
+        + '(NODE_ENV must not be production and APP_ENV must be unset or development)',
+      ]);
     }
   });
 });

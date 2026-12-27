@@ -730,16 +730,15 @@ verification and the signed mode check happen before any lookup.
 
 ## Inline payment form
 
-Hosted Stripe Checkout is the default. A deployment can offer an inline payment
-form instead (Stripe's Payment Element and Express Checkout Element on the
-Together checkout page) when the server sets `STRIPE_ELEMENTS_ENABLED=true`.
-Server environment validation refuses that value in production, so the form is
-available only on development and staging deployments. A workspace opts in by
-saving a publishable key next to the restricted key in **Integrations →
-Payments**; saving it creates and cancels one SetupIntent to prove that both
-keys belong to the same account and mode, so the restricted key then also needs
-write access to SetupIntents. Without a publishable key, or for orders that
-need shipping, checkout keeps using the hosted page.
+Hosted Stripe Checkout is the default. The inline payment form (Stripe's Payment
+Element and Express Checkout Element) is available only in local development and
+automated tests with `STRIPE_ELEMENTS_ENABLED=true`. Environment validation
+refuses it everywhere else: `NODE_ENV` must not be `production` and `APP_ENV`
+must be unset or `development`. A workspace opts in by saving a publishable key
+next to the restricted key in **Integrations → Payments**; saving it creates and
+cancels one SetupIntent to prove that both keys belong to the same account and
+mode, so the restricted key also needs write access to SetupIntents. Without a
+publishable key, or for orders that need shipping, checkout uses the hosted page.
 
 The buyer fills in the form and submits it once; only then does the server
 create a custom-mode Checkout Session and the page load Stripe.js. Each page
@@ -930,19 +929,14 @@ An installation that never enables the flag sees these changes:
 - a direct sales link checkout whose provider returns no hosted URL is refused,
   and the created session is expired before its stock reservation is released.
 
-To try it on staging, use checkout documents served directly by the server,
-not static hosting or the edge, and set `STRIPE_ELEMENTS_ENABLED=true` on that
-deployment. The policy of static hosting blocks Stripe.js, and so does the policy
-of rewritten `/offer/` form documents behind the edge. `/checkout/` form
-documents keep the server's policy behind the edge:
-there no further barrier stops the form once the workspace has a publishable key.
-Do not set the flag on a deployment that
-buyers reach through static hosting or the edge, or in production, without a
-separate change with the owner's recorded approval and acceptance of the
-residual session-cookie risk. This is a rule for operators, not a technical
-barrier; only production refuses the flag.
+No owner approval of the [listed Stripe origins](security.md#account-and-delivery-boundaries)
+for any deployment is recorded. Enabling the form on any deployment requires a
+separate change that links the owner's recorded approval and accepts the residual
+base-domain session-cookie risk described in `app/CLAUDE.md`. Staging and preview
+refuse the flag just like production, regardless of hosting or edge policies.
 
-Save the workspace's sandbox `rk_test_` restricted key (with the
+To try it locally, serve checkout documents directly from the development server
+and set `STRIPE_ELEMENTS_ENABLED=true`. Save the workspace's sandbox `rk_test_` restricted key (with the
 SetupIntents permission) together with its `pk_test_` publishable key in the
 **Test mode** card, sign in as an owner, enable **Stripe test mode** on a
 digital product checkout and pay with a Stripe test card. Wallets, BLIK,

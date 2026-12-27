@@ -5,6 +5,8 @@ import { buildSync } from 'esbuild';
 import { resolveConfig } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { STOREFRONT_PRODUCT_SCRIPT } from '../apps/server/src/storefront-product-script.js';
+
 const appRoot = join(import.meta.dirname, '..');
 const eslint = new ESLint({ cwd: appRoot });
 
@@ -63,6 +65,23 @@ describe('browser build target', () => {
     for (const file of bundle.outputFiles) {
       expect(file.text).not.toMatch(/\bURL\.(?:canParse|parse)\b|\.(?:toSorted|toReversed|toSpliced|withResolvers|fromAsync|groupBy|getSetCookie)\s*\(/u);
     }
+  });
+
+  it('checks inline signup, embed, storefront and direct-checkout scripts with the same API restrictions', async () => {
+    const marketing = readFileSync(join(appRoot, 'apps/server/src/public-marketing-pages.ts'), 'utf8');
+    const salesLink = readFileSync(join(appRoot, 'apps/server/src/direct-sales-link-page.ts'), 'utf8');
+    const scripts = [STOREFRONT_PRODUCT_SCRIPT];
+    for (const name of ['submitPendingScript', 'focusAlertScript']) {
+      const literal = new RegExp(`const ${name} = ("(?:[^"\\\\]|\\\\.)*");`, 'u').exec(marketing)?.[1];
+      if (literal === undefined) throw new Error(`Missing ${name}`);
+      const script: unknown = JSON.parse(literal);
+      if (typeof script !== 'string') throw new Error(`Invalid ${name}`);
+      scripts.push(script);
+    }
+    const checkout = /<script[^>]*>([\s\S]*?)<\/script>/u.exec(salesLink)?.[1];
+    if (checkout === undefined) throw new Error('Missing direct-checkout script');
+    scripts.push(checkout);
+    for (const script of scripts) expect(await lintProbe(eslint, browserPaths[0] ?? '', script)).toEqual([]);
   });
 
   it.each(browserPaths)('rejects unsupported APIs in %s without losing existing syntax bans', async (path) => {

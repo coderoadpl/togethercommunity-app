@@ -403,6 +403,9 @@ const findMessage = (
 
 beforeAll(async () => {
   createFixtureWorkspace();
+  for (const entry of ['apps/web/src/main.tsx', 'apps/server/src/storefront-cart-client.ts', 'apps/server/src/storefront-live-stock-client.ts']) {
+    writeFixture(entry, 'export {};\n');
+  }
   writeFixture(join('adapters', 'db', 'client.ts'), 'export const clientProbe = 1;\n');
   writeFixture(join('apps', 'server', 'src', 'entry.vercel.ts'), 'export const entry = 1;\n');
   writeFixture(join('apps', 'server', 'src', 'composition.ts'), 'export const composition = 1;\n');

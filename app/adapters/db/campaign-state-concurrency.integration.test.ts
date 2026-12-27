@@ -404,6 +404,17 @@ describe.each(['database', 'in-memory'] as const)('campaign writes of the %s rep
     return operation(deps);
   };
 
+  it.each(['draft', 'scheduled', 'paused', 'cancelled', 'finished'] as const)('takes or renews an expired lease on a %s campaign before the running-state guard', async (status) => {
+    const repository = await repositoryWith({ status, sent: 17, failed: 3, skipped: 5, errorCount: 2, cursorContactId: 'preserved-cursor' });
+    const stored = await repository.findById(TENANT, CAMPAIGN);
+    const lease = { workerId: WORKER, now: DELIVERY_NOW, lockedUntil: LEASED_UNTIL };
+
+    expect(await repository.acquireLease('delivery-b', CAMPAIGN, lease)).toBe(false);
+    expect(await repository.acquireLease(TENANT, CAMPAIGN, lease)).toBe(true);
+    expect(await repository.acquireLease(TENANT, CAMPAIGN, { ...lease, now: LEASED_UNTIL, lockedUntil: TOMORROW })).toBe(true);
+    expect(await repository.findById(TENANT, CAMPAIGN)).toEqual({ ...stored, lockedBy: WORKER, lockedUntil: TOMORROW });
+  });
+
   it.each<[string, string, StaffChange, StaffChange, Partial<typeof campaigns.$inferInsert>, Partial<Campaign>]>([
     ['resumption', 'the next run was paused automatically', resume, inOrder(resume, pauseAutomatically), { status: 'paused', pausedReason: 'Paused by staff' }, { status: 'paused', pausedReason: 'Reputation' }],
     ['pause', 'the next run started', pause, inOrder(pause, resume), { status: 'running' }, { status: 'running', pausedReason: null }],

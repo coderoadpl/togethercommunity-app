@@ -753,7 +753,7 @@ export class InMemoryCampaignRepository implements CampaignRepository {
     input: { workerId: string; now: string; lockedUntil: string },
   ): Promise<boolean> {
     const campaign = this.rows.find((row) => sameTenant(tenantId, row) && row.id === campaignId);
-    if (campaign === undefined || (campaign.lockedUntil !== null && campaign.lockedUntil > input.now)) return false;
+    if (campaign === undefined || campaign.status !== 'running' || (campaign.lockedUntil !== null && campaign.lockedUntil > input.now)) return false;
     campaign.lockedBy = input.workerId;
     campaign.lockedUntil = input.lockedUntil;
     return true;

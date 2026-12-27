@@ -384,12 +384,21 @@ transaction's level.
   which end a tick, write only the status, the end time and the lease, and only
   while the campaign is running and leased to that worker. After every tick,
   `CampaignRepository.releaseStoppedLease` clears the lease the worker still
-  holds on a campaign that is no longer running. `pauseRunning`, `finish`,
-  `releaseLease`, `releaseStoppedLease` and `retryUncertain` state
+  holds on a campaign that is no longer running. `acquireLease`, `pauseRunning`,
+  `finish`, `releaseLease`, `releaseStoppedLease` and `retryUncertain` state
   `READ COMMITTED`, and so does `transition` when it starts or resumes a
-  campaign; inside another transaction each keeps the level of that transaction. For the pause inside a delivery transaction that level is the
-  same; `transition` called by the contact campaign schedule runs at
-  `REPEATABLE READ`.
+  campaign; inside another transaction each keeps the level of that transaction.
+  For the pause inside a delivery transaction that level is the same;
+  `transition` called by the contact campaign schedule runs at `REPEATABLE READ`.
+  The dispatch send lookup (`CampaignSendRepository.findById`), the throttle
+  reservation (`MarketingThrottleRepository.claim`) and a standalone outbox
+  deferral (`MarketingOutboxRepository.save`) also state `READ COMMITTED`.
+  These tick operations can wait for another writer; at a `REPEATABLE READ`
+  session default an unwrapped operation could then fail with `40001` and end
+  the tick before it schedules its continuation. The development scheduler has
+  no periodic scan to replace that lost timer. Recipient enumeration and
+  delivery-count writes already run inside `MarketingDeliveryTransaction.run`
+  at `READ COMMITTED`.
   A tick that stops early while the campaign keeps running, for example because
   the daily quota is used up, keeps its lease until it expires.
 - Campaign start and staff changes: `CampaignRepository.transition`, which
@@ -421,16 +430,29 @@ transaction's level.
   gives a serialization error once it commits, answered with `conflict`. A
   refused `transition` also answers `conflict` and rolls back the snapshot with
   its recipient copies.
-  Two limits remain. A scheduled campaign that does not use a contact audience
-  can still be edited, and `updateContent` then stores a new product filter or
-  consent definition without taking a new snapshot: the tick reads recipients
-  with the new values, but only up to the last member of the old snapshot, and
-  a campaign whose old snapshot was empty finishes without sending.
-  `CampaignRepository.acquireLease` checks only that no lease is in force, not
-  the status, so a campaign cancelled or paused just after the tick read it as
-  running can be leased for a moment; `advanceCursor` then refuses the first
-  recipient, whose delivery transaction rolls back, and the lease is cleared at
-  the end of the tick.
+  Known limits include edits to a scheduled campaign that does not use a
+  contact audience. `updateContent` can store a new product filter or consent
+  definition without taking a new snapshot: the tick reads recipients with the
+  new values, but only up to the last member of the old snapshot, and a campaign
+  whose old snapshot was empty finishes without sending.
+  `CampaignRepository.acquireLease` leases only a running campaign on which no
+  lease is in force. A campaign that is still paused or cancelled when that
+  statement runs is not leased. A standalone lease acquisition that waited for
+  a campaign write rechecks the row at `READ COMMITTED`, rather than failing
+  merely because the session default is `REPEATABLE READ`. If a pause and resume
+  both finish before lease acquisition, the earlier tick may lease the current
+  running campaign and send.
+  While a campaign remains stopped after a lease, `advanceCursor` refuses the
+  next recipient, whose delivery transaction rolls back, and that worker's
+  stopped lease is cleared at the end of the tick. This does not recall a
+  message from a dispatcher that already passed its campaign status check: each
+  such dispatcher can still deliver its current message after the stop, so
+  multiple dispatchers can each deliver one.
+  A successful resume queues a new tick through `enqueueCampaignTick`; the
+  development scheduler runs it as a microtask, and the production cron
+  scheduler treats that call as a no-op because it scans running campaigns.
+  As with scheduling a campaign, a scheduling failure is returned after the
+  successful state transition, without rolling the transition back.
 - Marketing outbox expiry: `MarketingOutboxRepository.expireUncertain` takes
   the tenant erasure lock first, at an explicit `READ COMMITTED`, and then
   closes the outbox rows, their sends and the campaign counters. Feedback takes
@@ -851,14 +873,16 @@ the code and is not complete:
 - transactional e-mail: `EnrollmentTransactionPort.run`,
   `PlatformAuthSendLog.settle`, and the `enqueue`, `claimBatch`, `markSent` and
   `markFailed` methods of `EmailOutboxRepository`;
-- marketing: the `enqueue`, `claim`, `recoverExpired`, `reconcile`,
+- marketing: the `enqueue`, `claim`, `save`, `recoverExpired`, `reconcile`,
   `markNotSent`, `expireUncertain` and `retryUncertain` methods of
   `MarketingOutboxRepository`, the `record` and `claim` methods of
   `MarketingSnsInboxRepository`, the creation of a campaign that is already
   running in `CampaignRepository.create`, the start or resumption of a campaign
-  in `CampaignRepository.transition`, the
-  `claimRecipient`, `recordPreparation` and `update` methods of
-  `CampaignSendRepository`, `SuppressionRepository.record`,
+  in `CampaignRepository.transition`, the `acquireLease`, `pauseRunning`,
+  `finish`, `releaseLease` and `releaseStoppedLease` methods of
+  `CampaignRepository`, the `findById`, `claimRecipient`, `recordPreparation`
+  and `update` methods of `CampaignSendRepository`,
+  `MarketingThrottleRepository.claim`, `SuppressionRepository.record`,
   `MarketingConsentRepository.purgeStalePending`,
   `ConsentDefinitionRepository.update`, and the `saveDraft` and `publishDraft`
   methods of `TenantDocumentRepository`;

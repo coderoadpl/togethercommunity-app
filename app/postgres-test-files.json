@@ -79,6 +79,7 @@
   "adapters/db/lesson-editions.integration.test.ts",
   "adapters/db/lesson-placement-query.integration.test.ts",
   "adapters/db/lesson-url-upcast.integration.test.ts",
+  "adapters/db/marketing-campaign-state.integration.test.ts",
   "adapters/db/marketing-contact-audience.integration.test.ts",
   "adapters/db/marketing-contact-campaigns.integration.test.ts",
   "adapters/db/marketing-contact-imports.integration.test.ts",

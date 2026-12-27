@@ -112,9 +112,9 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
     }).where(and(eq(marketingOutbox.tenantId, tenantId), eq(marketingOutbox.id, row.id))).returning();
     return claimed === undefined ? null : parse(claimed);
   }, { isolationLevel: 'read committed' }),
-  save: async (tenantId, row) => (await db.update(marketingOutbox).set({ ...marketingOutboxSchema.parse(row), tenantId }).where(and(
+  save: async (tenantId, row) => db.transaction(async (tx) => (await tx.update(marketingOutbox).set({ ...marketingOutboxSchema.parse(row), tenantId }).where(and(
     eq(marketingOutbox.tenantId, tenantId), eq(marketingOutbox.id, row.id), eq(marketingOutbox.claimVersion, row.claimVersion),
-  )).returning({ id: marketingOutbox.id })).length > 0,
+  )).returning({ id: marketingOutbox.id })).length > 0, { isolationLevel: 'read committed' }),
   recoverExpired: async (tenantId, now) => db.transaction(async (tx) => {
     const expired = await tx.select({ id: marketingOutbox.id }).from(marketingOutbox)
       .where(and(eq(marketingOutbox.tenantId, tenantId), eq(marketingOutbox.status, 'dispatching'), lte(marketingOutbox.lockedUntil, now)))

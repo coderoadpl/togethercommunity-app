@@ -17,10 +17,12 @@ import {
 } from '#core/server/index.js';
 import { InMemoryCampaignRepository } from '#core/server/testing/marketing-fakes.js';
 
+import { createDevMarketingScheduler } from '../scheduler/marketing.js';
 import type { Db } from './client.js';
+import { createMarketingOutboxRepository } from './marketing-outbox.js';
 import { createContactCampaignFixture } from './marketing-contact-campaign-test-fixture.js';
 import { deliveryCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
-import { createCampaignRepository } from './marketing-repositories.js';
+import { createCampaignRepository, createCampaignSendRepository, createMarketingThrottleRepository } from './marketing-repositories.js';
 import { serializationFailure } from './pg-errors.js';
 import { campaigns, members } from './schema.js';
 
@@ -116,7 +118,10 @@ const startUncommitted = async (change: StaffChange) => {
   let markChanged: (pid: number) => void = () => undefined;
   const changed = new Promise<number>((resolve) => { markChanged = resolve; });
   const transaction = fixture.db.transaction(async (tx: Db) => {
-    const result = await change({ ...fixture.deps, campaigns: createCampaignRepository(tx) });
+    const result = await change({
+      ...fixture.deps, campaigns: createCampaignRepository(tx), sends: createCampaignSendRepository(tx),
+      marketingOutbox: createMarketingOutboxRepository(tx), throttle: createMarketingThrottleRepository(tx),
+    });
     if (!result.ok) throw new Error('The competing change was refused');
     const [backend] = await tx.select({ pid: sql<number>`pid` }).from(sql`pg_backend_pid() as pid`);
     if (backend === undefined) throw new Error('The session has no backend id');
@@ -298,6 +303,116 @@ describe.each(SESSION_DEFAULTS)('a delivery tick overlapping a staff change of t
   });
 });
 
+describe.each(SESSION_DEFAULTS)('development tick lock waits with %s as the session default', (isolation) => {
+  useFixture(isolation);
+  const running = { status: 'running' as const, sendAt: DELIVERY_NOW, startedAt: DELIVERY_NOW, snapshotMaxMemberId: 'member-2', toSend: 2 };
+
+  const queueOneRecipient = async () => {
+    await seedRecipients();
+    await seedCampaign(running);
+    expect(await tick({ batchCap: 1, marketingOutbox: { ...fixture.deps.marketingOutbox, claim: async () => null } })).toMatchObject({ ok: true });
+    const [send] = await fixture.deps.sends.listByCampaign(TENANT, CAMPAIGN);
+    if (send === undefined) throw new Error('The recipient was not queued');
+    return send;
+  };
+
+  it('finishes both recipients when the resumed tick waits for the earlier delivery count write', async () => {
+    await seedRecipients();
+    await seedCampaign(running);
+    const scheduler = createDevMarketingScheduler();
+    let countsWritten = (): void => undefined;
+    const written = new Promise<void>((resolve) => { countsWritten = resolve; });
+    let resumed: Promise<Awaited<ReturnType<typeof campaignTick>> | '40001'> | undefined;
+    let settled = false;
+    scheduler.setCampaignHandler(async (tenantId, campaignId) => {
+      await written;
+      resumed = campaignTick(deliveryWorkerCtx(tenantId), { campaignId, workerId: 'resumed-worker', tickSeconds: 50 }, {
+        ...fixture.deps, scheduler, batchCap: 1,
+      }).catch((cause: unknown): '40001' => {
+        if (serializationFailure(cause)) return '40001';
+        throw cause;
+      }).finally(() => { settled = true; });
+      await resumed;
+    });
+    let waited = false;
+    const delivery = fixture.deps.delivery;
+    const earlier = await tick({
+      scheduler, batchCap: 1,
+      ses: { send: async (message) => {
+        expect(await pauseCampaign(deliveryCtx(), { campaignId: CAMPAIGN }, { ...fixture.deps, scheduler })).toMatchObject({ ok: true });
+        expect(await pauseCampaign(deliveryCtx(), { campaignId: CAMPAIGN, resume: true }, { ...fixture.deps, scheduler })).toMatchObject({ ok: true });
+        return fixture.deps.ses.send(message);
+      } },
+      delivery: { run: (tenantId, operation) => delivery.run(tenantId, (repos) => operation({
+        ...repos, campaigns: { ...repos.campaigns, addDeliveryCounts: async (workspaceId, campaignId, counts) => {
+          await repos.campaigns.addDeliveryCounts(workspaceId, campaignId, counts);
+          const writers = await fixture.db.select({ pid: sql<number>`activity.pid` }).from(sql`pg_stat_activity as activity`).where(sql`
+            activity.datname = current_database() and activity.state = 'idle in transaction'
+            and exists (select 1 from pg_locks where pid = activity.pid and relation = 'campaigns'::regclass
+              and mode = 'RowExclusiveLock' and granted)
+          `);
+          expect(writers).toHaveLength(1);
+          const [writer] = writers;
+          if (writer === undefined) throw new Error('The delivery transaction has no campaign lock');
+          countsWritten();
+          const deadline = Date.now() + LOCK_WAIT_LIMIT_MS;
+          while (!settled && !waited && Date.now() < deadline) waited = await sessionBlockedBy(writer.pid);
+        } },
+      })) },
+    });
+    const resumedOutcome = await resumed;
+
+    expect(waited).toBe(true);
+    expect(earlier).toMatchObject({ ok: true, value: { sent: 1 } });
+    expect.soft(resumedOutcome).not.toBe('40001');
+    expect(await storedCampaign()).toMatchObject({ status: 'finished', sent: 2, toSend: 2 });
+    expect(resumedOutcome).toMatchObject({ ok: true, value: { sent: 1 } });
+    expect(fixture.sent.map((message) => message.to).sort()).toEqual(['member-1@example.test', 'member-2@example.test']);
+  });
+
+  it('keeps a standalone throttle claim after waiting for another claim', async () => {
+    const input = { requested: 1, now: DELIVERY_NOW, ratePerSecond: 5, dailyQuota: 10000, sentLast24Hours: 0, quotaSnapshotAt: DELIVERY_NOW };
+    expect(await fixture.deps.throttle.claim(TENANT, { ...input, requested: 0 })).toBe(true);
+
+    const { waited, outcome } = await overlappedBy(
+      async (deps) => ({ ok: await deps.throttle.claim(TENANT, input) }),
+      async (interrupt) => { await interrupt(); return fixture.deps.throttle.claim(TENANT, input); },
+    );
+
+    expect(waited).toBe(true);
+    expect(outcome).toBe(true);
+  });
+
+  it('keeps a standalone outbox deferral after waiting for a row write', async () => {
+    await queueOneRecipient();
+    const row = await fixture.deps.marketingOutbox.claim(TENANT, { workerId: WORKER, now: DELIVERY_NOW, lockedUntil: TOMORROW });
+    if (row === null) throw new Error('The outbox row was not claimed');
+
+    const { waited, outcome } = await overlappedBy(
+      async (deps) => ({ ok: await deps.marketingOutbox.save(TENANT, { ...row, lastError: 'Earlier write' }) }),
+      async (interrupt) => { await interrupt(); return fixture.deps.marketingOutbox.save(TENANT, { ...row, lockedBy: null, lockedUntil: null }); },
+    );
+
+    expect(waited).toBe(true);
+    expect(outcome).toBe(true);
+  });
+
+  it.each(['without redaction lookup', 'with redaction lookup'] as const)('reads a dispatch send %s after waiting for its update', async (lookup) => {
+    const send = await queueOneRecipient();
+
+    const { waited, outcome } = await overlappedBy(
+      async (deps) => ({ ok: await deps.sends.update(TENANT, { ...send, status: 'failed' }) !== null }),
+      async (interrupt) => {
+        await interrupt();
+        return fixture.deps.sends.findById(TENANT, send.id, lookup === 'with redaction lookup' ? fixture.deps.hmac : undefined);
+      },
+    );
+
+    expect(waited).toBe(true);
+    expect(outcome).toMatchObject({ id: send.id, status: 'failed' });
+  });
+});
+
 describe.each(SESSION_DEFAULTS)('a staff change overlapping another committed change of the same campaign with %s as the session default', (isolation) => {
   const { expectAfterWaiting } = useFixture(isolation);
   const draft = { status: 'draft' as const };
@@ -404,6 +519,36 @@ describe.each(['database', 'in-memory'] as const)('campaign writes of the %s rep
     return operation(deps);
   };
 
+  describe.each([
+    ['without a lease', { lockedBy: null, lockedUntil: null }],
+    ['with its expired lease', { lockedBy: WORKER, lockedUntil: DELIVERY_NOW }],
+    ['with another worker\'s expired lease', { lockedBy: 'other-worker', lockedUntil: DELIVERY_NOW }],
+  ])('lease acquisition %s', (_description, storedLease) => {
+    it.each(['draft', 'scheduled', 'paused', 'cancelled', 'finished'] as const)('refuses a %s campaign without changing it', async (status) => {
+      const repository = await repositoryWith({ status, ...storedLease, sent: 17, failed: 3, skipped: 5, errorCount: 2, cursorContactId: 'preserved-cursor' });
+      const stored = await repository.findById(TENANT, CAMPAIGN);
+      const lease = { workerId: WORKER, now: DELIVERY_NOW, lockedUntil: LEASED_UNTIL };
+
+      expect(await repository.acquireLease('delivery-b', CAMPAIGN, lease)).toBe(false);
+      expect(await repository.acquireLease(TENANT, CAMPAIGN, lease)).toBe(false);
+      expect(await repository.findById(TENANT, CAMPAIGN)).toEqual(stored);
+      expect(await repository.findRunNumber(TENANT, CAMPAIGN)).toBe(0);
+    });
+  });
+
+  it('takes an available running lease, refuses an active lease, and takes it again at expiry', async () => {
+    const repository = await repositoryWith({ status: 'running' });
+    const lease = { workerId: WORKER, now: DELIVERY_NOW, lockedUntil: LEASED_UNTIL };
+
+    expect(await repository.acquireLease('delivery-b', CAMPAIGN, lease)).toBe(false);
+    expect(await repository.acquireLease(TENANT, CAMPAIGN, lease)).toBe(true);
+    expect(await repository.acquireLease(TENANT, CAMPAIGN, lease)).toBe(false);
+    expect(await repository.acquireLease(TENANT, CAMPAIGN, { ...lease, workerId: 'other-worker' })).toBe(false);
+    expect(await repository.acquireLease(TENANT, CAMPAIGN, { ...lease, now: LEASED_UNTIL, lockedUntil: TOMORROW })).toBe(true);
+    expect(await repository.acquireLease(TENANT, CAMPAIGN, { ...lease, workerId: 'other-worker', now: TOMORROW, lockedUntil: TOMORROW })).toBe(true);
+    expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject({ status: 'running', lockedBy: 'other-worker', lockedUntil: TOMORROW });
+  });
+
   it.each<[string, string, StaffChange, StaffChange, Partial<typeof campaigns.$inferInsert>, Partial<Campaign>]>([
     ['resumption', 'the next run was paused automatically', resume, inOrder(resume, pauseAutomatically), { status: 'paused', pausedReason: 'Paused by staff' }, { status: 'paused', pausedReason: 'Reputation' }],
     ['pause', 'the next run started', pause, inOrder(pause, resume), { status: 'running' }, { status: 'running', pausedReason: null }],
@@ -445,12 +590,13 @@ describe.each(['database', 'in-memory'] as const)('campaign writes of the %s rep
   });
 
   it('writes only the named columns of a transition', async () => {
-    const repository = await repositoryWith({ status: 'scheduled', sendAt: DELIVERY_NOW, sent: 3 });
+    const progress = { sent: 17, failed: 3, skipped: 5, errorCount: 2, cursorContactId: 'preserved-cursor' };
+    const repository = await repositoryWith({ status: 'scheduled', sendAt: DELIVERY_NOW, ...progress });
     const read = { ...firstRun, status: 'scheduled' as const, sendAt: DELIVERY_NOW };
 
     expect(await repository.transition('delivery-b', CAMPAIGN, read, { status: 'cancelled' })).toBeNull();
     expect(await repository.transition(TENANT, CAMPAIGN, read, { status: 'cancelled' }))
-      .toMatchObject({ status: 'cancelled', sendAt: DELIVERY_NOW, sent: 3, subject: 'News' });
+      .toMatchObject({ status: 'cancelled', sendAt: DELIVERY_NOW, ...progress, subject: 'News' });
   });
 
   it.each([
@@ -470,6 +616,8 @@ describe.each(['database', 'in-memory'] as const)('campaign writes of the %s rep
 
   it.each([
     ['a paused campaign', { ...leased, status: 'paused' as const }],
+    ['a cancelled campaign', { ...leased, status: 'cancelled' as const }],
+    ['a finished campaign', { ...leased, status: 'finished' as const }],
     ['a campaign leased to another worker', { ...leased, lockedBy: 'other-worker' }],
     ['a campaign without a lease', { ...leased, lockedBy: null, lockedUntil: null }],
   ])('neither releases nor finishes %s', async (_campaign, stored) => {
@@ -481,15 +629,17 @@ describe.each(['database', 'in-memory'] as const)('campaign writes of the %s rep
   });
 
   it('releases and finishes a running campaign for the worker that holds its lease', async () => {
-    const repository = await repositoryWith(leased);
+    const progress = { sent: 17, failed: 3, skipped: 5, errorCount: 2, cursorContactId: 'preserved-cursor' };
+    const repository = await repositoryWith({ ...leased, ...progress });
 
     expect(await repository.finish('delivery-b', CAMPAIGN, finish)).toBe(false);
+    expect(await repository.releaseLease('delivery-b', CAMPAIGN, release)).toBe(false);
     expect(await repository.releaseLease(TENANT, CAMPAIGN, release)).toBe(true);
     expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject({ status: 'running', lockedBy: null, lockedUntil: DELIVERY_NOW });
     expect(await repository.acquireLease(TENANT, CAMPAIGN, { workerId: WORKER, now: DELIVERY_NOW, lockedUntil: LEASED_UNTIL })).toBe(true);
     expect(await repository.finish(TENANT, CAMPAIGN, finish)).toBe(true);
     expect(await repository.findById(TENANT, CAMPAIGN))
-      .toMatchObject({ status: 'finished', finishedAt: DELIVERY_NOW, lockedBy: null, lockedUntil: null });
+      .toMatchObject({ ...progress, status: 'finished', finishedAt: DELIVERY_NOW, lockedBy: null, lockedUntil: null });
   });
 
   it.each([

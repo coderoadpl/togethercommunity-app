@@ -577,10 +577,10 @@ export const createCampaignRepository = (db: Db): CampaignRepository => ({
     .set({ status: 'finished', finishedAt: input.finishedAt, lockedBy: null, lockedUntil: null })
     .where(runningAndLeasedTo(tenantId, campaignId, input.workerId))
     .returning({ id: campaigns.id })).length > 0, READ_COMMITTED),
-  acquireLease: async (tenantId, campaignId, input) => (await db.update(campaigns).set({ lockedBy: input.workerId, lockedUntil: input.lockedUntil }).where(and(
-    eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId),
+  acquireLease: async (tenantId, campaignId, input) => db.transaction(async (tx) => (await tx.update(campaigns).set({ lockedBy: input.workerId, lockedUntil: input.lockedUntil }).where(and(
+    eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId), eq(campaigns.status, 'running'),
     or(isNull(campaigns.lockedUntil), lte(campaigns.lockedUntil, input.now)),
-  )).returning({ id: campaigns.id })).length > 0,
+  )).returning({ id: campaigns.id })).length > 0, READ_COMMITTED),
   advanceCursor: async (tenantId, campaignId, input) => {
     const [row] = await db.update(campaigns).set({
       ...(input.cursorMemberId === undefined ? {} : { cursorMemberId: input.cursorMemberId }),
@@ -660,9 +660,9 @@ export const createSesMaintenanceBackoffRepository = (db: Db): SesMaintenanceBac
 });
 
 export const createMarketingThrottleRepository = (db: Db): MarketingThrottleRepository => ({
-  claim: async (tenantId, input) => {
+  claim: async (tenantId, input) => db.transaction(async (tx) => {
     const capacity = Math.max(1, input.ratePerSecond);
-    await db.insert(marketingThrottleBuckets).values({
+    await tx.insert(marketingThrottleBuckets).values({
       tenantId,
       tokens: capacity,
       lastRefillAt: input.now,
@@ -671,7 +671,7 @@ export const createMarketingThrottleRepository = (db: Db): MarketingThrottleRepo
     }).onConflictDoNothing();
     const available = sql<number>`least(${capacity}, ${marketingThrottleBuckets.tokens} + greatest(0, extract(epoch from (${input.now}::timestamptz - ${marketingThrottleBuckets.lastRefillAt}))) * ${input.ratePerSecond})`;
     const reserved = sql<number>`case when ${marketingThrottleBuckets.quotaSnapshotAt} = ${input.quotaSnapshotAt}::timestamptz then ${marketingThrottleBuckets.reservedSinceSnapshot} else 0 end`;
-    const [claimed] = await db.update(marketingThrottleBuckets).set({
+    const [claimed] = await tx.update(marketingThrottleBuckets).set({
       tokens: sql`${available} - ${input.requested}`,
       lastRefillAt: input.now,
       quotaSnapshotAt: input.quotaSnapshotAt,
@@ -682,7 +682,7 @@ export const createMarketingThrottleRepository = (db: Db): MarketingThrottleRepo
       sql`${input.sentLast24Hours} + ${reserved} + ${input.requested} <= ${input.dailyQuota}`,
     )).returning({ tenantId: marketingThrottleBuckets.tenantId });
     return claimed !== undefined;
-  },
+  }, READ_COMMITTED),
 });
 
 const marketingMessageRows = (db: Db, redaction = sendRedaction(db, campaignSends)) => db.select({
@@ -786,9 +786,9 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
       throw cause;
     }
   },
-  findById: async (tenantId, sendId, hmac) => hmac === undefined
-    ? findCampaignSend(db, tenantId, eq(campaignSends.id, sendId))
-    : correlateCampaignSend(db, tenantId, eq(campaignSends.id, sendId), hmac),
+  findById: async (tenantId, sendId, hmac) => db.transaction((tx) => hmac === undefined
+    ? findCampaignSend(tx, tenantId, eq(campaignSends.id, sendId))
+    : correlateCampaignSend(tx, tenantId, eq(campaignSends.id, sendId), hmac), READ_COMMITTED),
   isErasedForDispatch: async (tenantId, sendId) => {
     const [row] = await db.select({ erased: campaignSendErasedForDispatch(db) }).from(campaignSends)
       .where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, sendId))).limit(1);

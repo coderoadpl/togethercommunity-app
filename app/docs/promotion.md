@@ -1,7 +1,10 @@
 # Production promotion
 
 Production is promoted through a pull request from `staging` to `main`.
-`promote-*` branches are no longer used.
+`promote-*` branches are no longer used. The operator proposals for
+[release 2, migrations 0206–0209](release-composition-0206-0209.md), and
+[release 3, migration 0210](release-composition-0210.md), add their release-specific
+checks and requested decisions; they are not approvals.
 
 ## Runbook
 

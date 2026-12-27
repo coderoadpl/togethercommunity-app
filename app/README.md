@@ -245,7 +245,9 @@ network failures.
 
 [Migration release classes](docs/migration-release-classes.md) declare scheduling
 constraints for every SQL migration. The existing migration lint validates them;
-they do not change the runner or authorize execution.
+they do not change the runner or authorize execution. Operator proposals cover
+[release 2, migrations 0206–0209](docs/release-composition-0206-0209.md), and
+[release 3, migration 0210](docs/release-composition-0210.md).
 
 The Vitest projects discover <!--count:test-files-->1117<!--/count-->
 test files across the Node suite and the web suite, which runs in jsdom. The

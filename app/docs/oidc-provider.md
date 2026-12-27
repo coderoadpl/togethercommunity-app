@@ -76,6 +76,10 @@ cannot log in to Together or authorize any other Together API.
 The [migration review](oidc-migration-review.md) records the SQL hash, lock and
 compatibility analysis, scheduling conditions and historical evidence. It does
 not authorize executing the migration before its predecessors are committed.
+The [0210 release composition](release-composition-0210.md) specifies the isolated
+release and its operator holds. Keep `OIDC_PROVIDER` unset; resolve
+[open issue #903](https://github.com/coderoadpl/togethercommunity-app/issues/903)
+under its checks and decisions before enablement.
 
 1. Record the dated decision for the target environment. It must cover the
    exact host pairs and permanent host reservations, proof method, who will

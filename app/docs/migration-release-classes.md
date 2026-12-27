@@ -11,6 +11,10 @@ old-application compatibility, or measure locks, duration, or production data.
 The migration runner, transaction handling, release process, and deployment
 configuration do not consume these declarations and remain unchanged.
 
+The operator proposals for [0206–0209](release-composition-0206-0209.md) and
+[0210](release-composition-0210.md) record release-specific rollout and rollback
+conditions. Neither proposal grants the production approval it requests.
+
 ## Classes
 
 - **additive-safe**: intended to run while the old application version still

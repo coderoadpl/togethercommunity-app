@@ -2805,7 +2805,9 @@ The token endpoint authenticates the client before choosing its rate-limit
 budget. Failed authentication allows 5 responses per `client_id` and trusted
 source IP per minute and 30 per `client_id` across source IPs; further failures
 receive `429`. Both failure claims are atomic. These budgets limit responses,
-not the preceding credential lookup and digest verification. A verified client
+not the preceding credential lookup and digest verification, so a correct
+secret is accepted even after they are used up. Resistance to guessing comes
+from the secret itself: the server generates 256 random bits. A verified client
 has a separate budget of 1,000 token exchanges per minute across source IPs,
 including exchanges that return `invalid_grant`. Only verified credentials can
 charge that budget; failures do not block ordinary authenticated traffic.

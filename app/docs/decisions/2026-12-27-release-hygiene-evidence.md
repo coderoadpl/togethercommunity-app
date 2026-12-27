@@ -1,8 +1,10 @@
 # Evidence for oversized release hygiene checks (proposal)
 
 **Status: proposed. No owner approval is recorded. Pull request #907 may merge only
-following the repository owner's personal approving review of its exact head. Passing
-checks, independent reviews and an integration merge are not owner approval.**
+after the repository owner personally approves this record in a review or comment on
+it. The approval covers the rule and limits described here; a change to either needs a
+new one. Passing checks, independent reviews and an integration merge are not owner
+approval.**
 
 The date in this proposal's filename identifies the proposal, not an owner decision.
 This record proposes a change to the model check in

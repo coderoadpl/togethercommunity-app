@@ -45,7 +45,9 @@ export const PlatformSignInClients = () => {
   const t = useTranslations();
   const oauth = useOAuthTranslations();
   const tenants = useQuery({ ...actions.tenants, retry: false });
-  if (tenants.data?.oidcProviderEnabled === true) return <PlatformActivationControls />;
+  const issuerOrigin = tenants.data?.oidcIssuerOrigin;
+  const providerEnabled = tenants.data?.oidcProviderEnabled === true;
+  if (providerEnabled && issuerOrigin === window.location.origin) return <PlatformActivationControls />;
   return (
     <FocusCard width="wide" eyebrow={oauth.operatorEyebrow}>
       <Stack spacing={2}>
@@ -54,7 +56,9 @@ export const PlatformSignInClients = () => {
           ? errorCodeOf(tenants.error) === 'unauthorized'
             ? <Button href={loginPathWithReturnTo(PLATFORM_SIGN_IN_CLIENTS_PATH)}>{oauth.signInAgain}</Button>
             : <Alert severity="error">{localizeError(tenants.error, t)}</Alert>
-          : <Alert severity="info">{oauth.providerDisabled}</Alert>}
+          : <Alert severity="info">{providerEnabled ? oauth.approvalsAtIssuer : oauth.providerDisabled}</Alert>}
+        {providerEnabled && issuerOrigin !== undefined
+          ? <Button href={new URL(PLATFORM_SIGN_IN_CLIENTS_PATH, issuerOrigin).toString()}>{t.tenant.signInClientApprovals}</Button> : null}
         <Button href="/">{oauth.backToWorkspaces}</Button>
       </Stack>
     </FocusCard>

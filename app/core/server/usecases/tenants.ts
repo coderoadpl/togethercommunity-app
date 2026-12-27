@@ -21,6 +21,7 @@ export interface MyTenantsResult {
   canCreateTenant: boolean;
   dataResetEnvironment: string | null;
   oidcProviderEnabled?: true;
+  oidcIssuerOrigin?: string;
   canManageSignInClients?: true;
 }
 
@@ -64,6 +65,7 @@ export const listMyTenants = async (
     tenantCreationMode: TenantCreationMode;
     platformReset?: { environment: string; ownerEmails: readonly string[] };
     signInClientActivation?: Pick<PlatformSignInClientDeps, 'ownerEmails' | 'providerEnabled'>;
+    oauth2?: { issuer: string };
   },
 ): Promise<Result<MyTenantsResult, AppError>> => {
   const denial = authorize(ctx, 'tenant:list-own');
@@ -77,7 +79,10 @@ export const listMyTenants = async (
     memberTenants,
     canCreateTenant: await canCreateTenant(ctx, deps),
     dataResetEnvironment: dataResetEnvironment(ctx, deps.platformReset),
-    ...(deps.signInClientActivation?.providerEnabled === true ? { oidcProviderEnabled: true as const } : {}),
+    ...(deps.signInClientActivation?.providerEnabled === true ? {
+      oidcProviderEnabled: true as const,
+      ...(deps.oauth2 === undefined ? {} : { oidcIssuerOrigin: new URL(deps.oauth2.issuer).origin }),
+    } : {}),
     ...(deps.signInClientActivation !== undefined && canManagePlatformSignInClients(ctx, deps.signInClientActivation)
       ? { canManageSignInClients: true as const } : {}),
   });

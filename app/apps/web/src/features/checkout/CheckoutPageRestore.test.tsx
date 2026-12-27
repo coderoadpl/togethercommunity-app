@@ -6,11 +6,13 @@ import { z } from 'zod';
 
 import { CHECKOUT_MODE_CHANGED_MESSAGE, HOSTED_CART_PATH } from '#core/domain/index.js';
 
+import { actions } from '../../api.js';
 import { en } from '../../i18n/en.js';
 import { renderWithProviders } from '../../test/render.js';
 import { anonymousMe, server } from '../../test/server.js';
 import { CartCheckoutPage } from './CartCheckoutPage.js';
 import { CheckoutPage } from './CheckoutPage.js';
+import { SUBMIT_LOCKER_CHECK_WAIT_MS } from './use-locker-check.js';
 
 const { confirm } = vi.hoisted(() => ({
   confirm: vi.fn(async () => ({ type: 'error', error: { code: 'paymentFailed', message: 'Card declined' } })),
@@ -99,6 +101,57 @@ const showCheckout = async (kind: keyof typeof pages, requests: unknown[]) => {
   return { assign, email, pay: screen.getByTestId('checkout-pay-cta'), requests, view };
 };
 
+const captureSessions = () => {
+  const requests: unknown[] = [];
+  const answers: { resolve: (session: Session) => void; reject: (error: Error) => void }[] = [];
+  const start = (input: unknown) => {
+    requests.push(input);
+    const answer = Promise.withResolvers<Session>();
+    answers.push(answer);
+    return answer.promise;
+  };
+  vi.spyOn(actions.createCheckoutSession, 'mutationFn').mockImplementation(start);
+  vi.spyOn(actions.createCartCheckoutSession, 'mutationFn').mockImplementation(start);
+  return {
+    requests,
+    succeed: async (index: number) => act(async () => {
+      answers[index]?.resolve({ url: `${hostedUrl}/${String(index + 1)}` });
+    }),
+    fail: async (index: number) => act(async () => { answers[index]?.reject(new Error('Try again')); }),
+  };
+};
+
+const openLockerCheckout = async (kind: keyof typeof pages) => {
+  const lookup = Promise.withResolvers<Response>();
+  serveOffer();
+  server.use(
+    http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: {
+      tenant: { slug: 'acme', name: 'Acme School' }, contentVersion: 1,
+      products: [{ id: ebook, type: 'physical', deliveryMethod: 'shipping', slug: 'poster', title: 'Poster', description: '',
+        coverUrl: null, priceCents: 2500, currency: 'PLN',
+        prices: [{ id: 'price-poster', kind: 'one_time', interval: null, amountCents: 2500, currency: 'PLN' }] }],
+    } })),
+    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
+      stripeConfigured: true, simulatedPaymentsEnabled: false,
+      shippingRates: [{ id: 'locker', label: 'Parcel locker', amountCents: 500, carrier: 'inpost', pickupPoint: 'inpost_locker' }],
+    } })),
+    http.get('/api/public/parcel-lockers/:code', () => lookup.promise),
+  );
+  const sessions = captureSessions();
+  const page = await showCheckout(kind, sessions.requests);
+  fireEvent.change(screen.getByLabelText(en.shipping.lockerPhoneLabel), { target: { value: '500000000' } });
+  fireEvent.change(screen.getByLabelText(en.shipping.lockerCodeLabel), { target: { value: 'ABC01M' } });
+  return {
+    ...page, sessions,
+    releaseLookup: async () => {
+      await act(async () => { lookup.resolve(HttpResponse.json({ ok: true, data: {
+        status: 'found', code: 'ABC01M', name: null, address: null, usable: true, reason: null,
+      } })); });
+      await waitFor(() => expect(screen.getByTestId('checkout-pickup-point-check')).toHaveTextContent(en.shipping.lockerCheckFound));
+    },
+  };
+};
+
 const showPage = (persisted: boolean) => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted }));
 const restoreFromBackForwardCache = () => act(() => { showPage(true); });
 const waitForLateRequests = () => act(() => new Promise((resolve) => { setTimeout(resolve, 50); }));
@@ -131,7 +184,65 @@ describe.each(['single', 'cart'] as const)('%s checkout page shown again by the 
     confirm.mockClear();
     server.use(anonymousMe());
   });
-  afterEach(() => { vi.restoreAllMocks(); });
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+  it('keeps one locker retry and the newest changed-email session across payment returns', async () => {
+    const { pay, email, assign, requests, sessions, releaseLookup } = await openLockerCheckout(kind);
+    await waitFor(() => expect(pay).toBeEnabled());
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fireEvent.click(pay);
+    act(() => { vi.advanceTimersByTime(SUBMIT_LOCKER_CHECK_WAIT_MS); });
+    vi.useRealTimers();
+    await waitFor(() => expect(requests).toHaveLength(1));
+    await sessions.fail(0);
+    await screen.findByRole('alert');
+    await waitFor(() => expect(pay).toBeEnabled());
+
+    submitTwice(pay);
+    await releaseLookup();
+    const retryCount = requests.length;
+    await sessions.succeed(retryCount - 1);
+    await waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    returnFromPayment();
+    fireEvent.change(email, { target: { value: 'updated@example.test' } });
+    fireEvent.click(pay);
+    await waitFor(() => expect(requests).toHaveLength(retryCount + 1));
+    expect(requests.at(-1)).toMatchObject({ email: 'updated@example.test' });
+    if (retryCount > 2) {
+      await sessions.succeed(1);
+      returnFromPayment();
+    }
+    await sessions.succeed(retryCount);
+
+    expect(assign.mock.calls).toEqual([[`${hostedUrl}/2`], [`${hostedUrl}/3`]]);
+    expect(requests).toHaveLength(3);
+  });
+
+  it('ignores an older successful session after the form and mutation are reset', async () => {
+    const sessions = captureSessions();
+    const { pay, email, assign, view } = await openCheckout(kind, { url: hostedUrl });
+    let resetSession: () => void = () => undefined;
+    const unsubscribe = view.queryClient.getMutationCache().subscribe((event) => {
+      if (event.type === 'observerAdded') resetSession = () => { event.observer.reset(); };
+    });
+    fireEvent.click(pay);
+    await waitFor(() => expect(sessions.requests).toHaveLength(1));
+    unsubscribe();
+    fireEvent.change(email, { target: { value: 'updated@example.test' } });
+    act(resetSession);
+    await waitFor(() => expect(pay).toBeEnabled());
+    fireEvent.click(pay);
+    await waitFor(() => expect(sessions.requests).toHaveLength(2));
+    await sessions.succeed(0);
+    expect(assign).not.toHaveBeenCalled();
+    await sessions.succeed(1);
+    expect(assign.mock.calls).toEqual([[`${hostedUrl}/2`]]);
+    returnFromPayment();
+    fireEvent.click(pay);
+    await waitFor(() => expect(sessions.requests).toHaveLength(3));
+    await sessions.succeed(2);
+    expect(assign.mock.calls).toEqual([[`${hostedUrl}/2`], [`${hostedUrl}/3`]]);
+  });
 
   it('starts a new session when the buyer returns from the payment page and pays again', async () => {
     const { assign, pay, requests } = await openCheckout(kind, { url: hostedUrl });

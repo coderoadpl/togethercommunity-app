@@ -421,16 +421,17 @@ transaction's level.
   gives a serialization error once it commits, answered with `conflict`. A
   refused `transition` also answers `conflict` and rolls back the snapshot with
   its recipient copies.
-  Two limits remain. A scheduled campaign that does not use a contact audience
+  One limit remains. A scheduled campaign that does not use a contact audience
   can still be edited, and `updateContent` then stores a new product filter or
   consent definition without taking a new snapshot: the tick reads recipients
   with the new values, but only up to the last member of the old snapshot, and
   a campaign whose old snapshot was empty finishes without sending.
-  `CampaignRepository.acquireLease` checks only that no lease is in force, not
-  the status, so a campaign cancelled or paused just after the tick read it as
-  running can be leased for a moment; `advanceCursor` then refuses the first
-  recipient, whose delivery transaction rolls back, and the lease is cleared at
-  the end of the tick.
+  `CampaignRepository.acquireLease` leases only a running campaign on which no
+  lease is in force. A campaign cancelled or paused just after the tick read it
+  as running is therefore not leased, and the tick ends without sending. When
+  the stop comes after the lease, `advanceCursor` refuses the next recipient,
+  whose delivery transaction rolls back, and the lease is cleared at the end of
+  the tick.
 - Marketing outbox expiry: `MarketingOutboxRepository.expireUncertain` takes
   the tenant erasure lock first, at an explicit `READ COMMITTED`, and then
   closes the outbox rows, their sends and the campaign counters. Feedback takes

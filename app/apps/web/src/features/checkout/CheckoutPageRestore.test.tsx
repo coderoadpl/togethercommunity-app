@@ -15,14 +15,22 @@ import { CartCheckoutPage } from './CartCheckoutPage.js';
 import { CheckoutPage } from './CheckoutPage.js';
 import { SUBMIT_LOCKER_CHECK_WAIT_MS } from './use-locker-check.js';
 
-const { confirm } = vi.hoisted(() => ({
+const { confirm, walletConfirms, clientSecrets } = vi.hoisted(() => ({
   confirm: vi.fn(async () => ({ type: 'error', error: { code: 'paymentFailed', message: 'Card declined' } })),
+  walletConfirms: new Array<() => void>(),
+  clientSecrets: new Array<string>(),
 }));
 
 vi.mock('@stripe/stripe-js/pure', () => ({ loadStripe: async () => ({}) }));
 vi.mock('@stripe/react-stripe-js/checkout', () => ({
-  CheckoutElementsProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  ExpressCheckoutElement: () => null,
+  CheckoutElementsProvider: ({ children, options }: { children: React.ReactNode; options: { clientSecret: string } }) => {
+    clientSecrets.push(options.clientSecret);
+    return <>{children}</>;
+  },
+  ExpressCheckoutElement: ({ onConfirm }: { onConfirm: (event: { paymentFailed: (error: { message: string }) => void }) => void }) => {
+    walletConfirms.push(() => onConfirm({ paymentFailed: vi.fn() }));
+    return null;
+  },
   PaymentElement: () => <div data-testid="card-fields" />,
   useCheckoutElements: () => ({ type: 'success', checkout: {
     id: 'cs_live_example', livemode: true, canConfirm: true, confirm,
@@ -197,7 +205,9 @@ const openInlineSimulation = async () => {
   server.use(anonymousMe(), http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
     stripeConfigured: true, simulatedPaymentsEnabled: true, stripePublishableKey: 'pk_live_example',
   } })));
-  vi.spyOn(actions.createCheckoutSession, 'mutationFn').mockResolvedValue({ clientSecret: 'cs_live_example_secret', inlineGeneration: 1 });
+  const create = vi.spyOn(actions.createCheckoutSession, 'mutationFn')
+    .mockResolvedValueOnce({ clientSecret: 'cs_live_example_secret', inlineGeneration: 1 })
+    .mockResolvedValue({ clientSecret: 'cs_live_next_secret', inlineGeneration: 3 });
   const simulate = vi.spyOn(actions.simulatePurchase, 'mutationFn').mockResolvedValue({
     memberId: 'member-example', productId: ebook, alreadyOwned: false, subscriptionId: null, orderId: 'order-example', magicLink: null,
   });
@@ -206,11 +216,11 @@ const openInlineSimulation = async () => {
   await screen.findByTestId('card-fields');
   fireEvent.click(page.pay);
   await screen.findByText('Card declined');
-  return { ...page, simulate, simulation: screen.getByRole('button', { name: /^Simulate payment/u }) };
+  return { ...page, create, simulate, simulation: screen.getByRole('button', { name: /^Simulate payment/u }) };
 };
 
 describe('simulated checkout submission', () => {
-  beforeEach(() => { confirm.mockClear(); });
+  beforeEach(() => { confirm.mockClear(); walletConfirms.length = 0; clientSecrets.length = 0; });
   afterEach(() => { vi.restoreAllMocks(); });
 
   it.each(['payment first', 'simulation first'] as const)('keeps only the winning submission after a simulation refusal during a locker lookup: %s', async (order) => {
@@ -232,46 +242,100 @@ describe('simulated checkout submission', () => {
     expect(assign).toHaveBeenCalledTimes(order === 'payment first' ? 1 : 0);
   });
 
-  it('disables simulation for an open declined card session until cancellation retires it', async () => {
+  it.each(['lost', 'false', 'pending'] as const)('replaces a declined card with simulation and retries with the same attempt when retirement is %s', async (outcome) => {
     const retirement = deferred<{ retired: boolean }>();
     const retire = vi.spyOn(actions.retireInlineCheckout, 'mutationFn').mockImplementation(() => retirement.promise);
-    const { pay, simulate, simulation } = await openInlineSimulation();
-    expect(confirm).toHaveBeenCalledOnce();
-    expect(simulation).toBeDisabled();
-    fireEvent.click(simulation);
-    expect(simulate).not.toHaveBeenCalled();
-    const cancel = screen.getByRole('button', { name: en.common.cancel });
-    fireEvent.click(cancel);
-    await waitFor(() => expect(retire).toHaveBeenCalledOnce());
+    const { pay, create, simulate, simulation } = await openInlineSimulation();
+    const card = screen.getByTestId('card-fields');
+    const oldWallet = walletConfirms.at(-1);
+    const pending = deferred<never>();
+    simulate.mockImplementationOnce(() => pending.promise);
+    expect(simulation).toBeEnabled();
+    await act(async () => { fireEvent.click(simulation); oldWallet?.(); });
+    expect(simulate).toHaveBeenCalledOnce();
     expect(retire).toHaveBeenCalledWith(expect.objectContaining({ generation: 1 }), expect.anything());
-    expect(simulation).toBeDisabled();
-    expect(cancel).toBeDisabled();
+    expect(screen.queryByTestId('card-fields')).not.toBeInTheDocument();
     expect(pay).toBeDisabled();
-    const form = pay.closest('form');
-    if (form === null) throw new Error('Checkout form is missing');
-    fireEvent.submit(form);
+    expect(simulation).toBeDisabled();
     expect(confirm).toHaveBeenCalledOnce();
-    await act(async () => { retirement.resolve({ retired: true }); });
-    await waitFor(() => expect(screen.queryByTestId('card-fields')).not.toBeInTheDocument());
-    await waitFor(() => expect(simulation).toBeEnabled());
+    if (outcome === 'lost') await act(async () => { retirement.reject(new Error('Answer lost')); });
+    if (outcome === 'false') await act(async () => { retirement.resolve({ retired: false }); });
+    await act(async () => { pending.reject(new Error('Simulation refused')); });
+    await waitFor(() => expect(pay).toBeEnabled());
+    expect(simulation).toBeEnabled();
+    await act(async () => { oldWallet?.(); });
+    fireEvent.click(pay);
+    const nextCard = await screen.findByTestId('card-fields');
+    expect(nextCard).not.toBe(card);
+    expect(clientSecrets).toContain('cs_live_next_secret');
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(create.mock.calls[0]?.[0].inlineAttemptId).toBeTypeOf('string');
+    expect(create.mock.calls[1]?.[0].inlineAttemptId).toBe(create.mock.calls[0]?.[0].inlineAttemptId);
+    expect(retire.mock.calls[0]?.[0].attemptId).toBe(create.mock.calls[0]?.[0].inlineAttemptId);
+    expect(confirm).toHaveBeenCalledOnce();
+    if (outcome === 'pending') await act(async () => { retirement.resolve({ retired: false }); });
     fireEvent.click(simulation);
     await screen.findByText(en.checkout.accessGrantedTitle);
-    expect(simulate).toHaveBeenCalledOnce();
+    await act(async () => { oldWallet?.(); });
+    expect(simulate).toHaveBeenCalledTimes(2);
     expect(screen.queryByTestId('card-fields')).not.toBeInTheDocument();
     expect(confirm).toHaveBeenCalledOnce();
   });
 
-  it.each(['rejected', 'not retired'] as const)('keeps simulation disabled if card-session cancellation is %s', async (outcome) => {
-    const retire = vi.spyOn(actions.retireInlineCheckout, 'mutationFn');
-    if (outcome === 'rejected') retire.mockRejectedValue(new Error('Retirement failed'));
-    else retire.mockResolvedValue({ retired: false });
-    const { simulate, simulation } = await openInlineSimulation();
+  it('keeps Pay blocked through a price refresh while the replacing simulation and best-effort retirement are pending', async () => {
+    const retirement = deferred<{ retired: boolean }>();
+    vi.spyOn(actions.retireInlineCheckout, 'mutationFn').mockImplementation(() => retirement.promise);
+    const { pay, create, simulate, simulation, view } = await openInlineSimulation();
+    const pending = deferred<never>();
+    simulate.mockImplementationOnce(() => pending.promise);
+    fireEvent.click(simulation);
+    await waitFor(() => expect(simulate).toHaveBeenCalledOnce());
+    expect(screen.queryByTestId('card-fields')).not.toBeInTheDocument();
+    serveOffer(3000);
+    await act(async () => { await view.queryClient.refetchQueries({ queryKey: actions.checkoutOffer(ebook).queryKey }); });
+    await waitFor(() => expect(pay).toHaveTextContent('30.00'));
+    expect(pay).toBeDisabled();
+    await act(async () => { retirement.reject(new Error('Answer lost')); });
+    expect(pay).toBeDisabled();
     expect(simulation).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: en.common.cancel }));
-    expect(await screen.findByText(en.errors.messageUnknown)).toBeVisible();
-    expect(screen.getByTestId('card-fields')).toBeVisible();
-    expect(simulation).toBeDisabled();
+    await act(async () => { pending.reject(new Error('Simulation refused')); });
+    await waitFor(() => expect(pay).toBeEnabled());
+    expect(simulation).toBeEnabled();
+    fireEvent.click(pay);
+    await waitFor(() => expect(clientSecrets).toContain('cs_live_next_secret'));
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(create.mock.calls[1]?.[0].inlineAttemptId).toBe(create.mock.calls[0]?.[0].inlineAttemptId);
+    expect(confirm).toHaveBeenCalledOnce();
+  });
+
+  it('does not replace a card while its confirmation holds the synchronous lock', async () => {
+    vi.spyOn(actions.retireInlineCheckout, 'mutationFn').mockResolvedValue({ retired: false });
+    const { pay, simulate, simulation } = await openInlineSimulation();
+    const pending = deferred<Awaited<ReturnType<typeof confirm>>>();
+    confirm.mockImplementationOnce(() => pending.promise);
+    fireEvent.click(pay);
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
+    fireEvent.click(simulation);
     expect(simulate).not.toHaveBeenCalled();
+    await act(async () => { pending.resolve({ type: 'error', error: { code: 'paymentFailed', message: 'Card declined' } }); });
+    await waitFor(() => expect(simulation).toBeEnabled());
+    fireEvent.click(simulation);
+    await screen.findByText(en.checkout.accessGrantedTitle);
+    expect(simulate).toHaveBeenCalledOnce();
+  });
+
+  it('clears a failed locker lookup when simulation starts', async () => {
+    const { pay } = await openLockerCheckout('single', true);
+    vi.spyOn(actions, 'publicParcelLocker').mockImplementationOnce(() => { throw new Error('Lookup failed'); });
+    const pending = deferred<never>();
+    const simulate = vi.spyOn(actions.simulatePurchase, 'mutationFn').mockImplementation(() => pending.promise);
+    fireEvent.click(pay);
+    await screen.findByText(en.errors.messageUnknown);
+    fireEvent.click(screen.getByRole('button', { name: /^Simulate payment/u }));
+    await waitFor(() => expect(simulate).toHaveBeenCalledOnce());
+    expect(screen.queryByText(en.errors.messageUnknown)).not.toBeInTheDocument();
+    await act(async () => { pending.reject(new Error('Simulation refused')); });
+    await waitFor(() => expect(pay).toBeEnabled());
   });
 
   it.each(['payment first', 'simulation first'] as const)('starts one order when Pay and simulation are pressed in the same tick: %s', async (order) => {
@@ -380,12 +444,15 @@ describe.each(['single', 'cart'] as const)('%s checkout page shown again by the 
     await sessions.succeed(1);
   });
 
-  it('shows an existing error message after a thrown locker lookup and permits a retry', async () => {
-    const { pay, sessions, releaseLookup } = await openLockerCheckout(kind);
+  it.each(['email', 'locker code'] as const)('clears a thrown locker lookup error after the %s changes and permits a retry', async (field) => {
+    const { pay, email, sessions, releaseLookup } = await openLockerCheckout(kind);
     vi.spyOn(actions, 'publicParcelLocker').mockImplementationOnce(() => { throw new Error('Lookup failed'); });
     fireEvent.click(pay);
     expect(await screen.findByText(en.errors.messageUnknown)).toBeVisible();
     expect(sessions.requests).toHaveLength(0);
+    const changed = field === 'email' ? email : screen.getByLabelText(en.shipping.lockerCodeLabel);
+    fireEvent.change(changed, { target: { value: field === 'email' ? 'updated@example.test' : 'ABC02M' } });
+    await waitFor(() => expect(screen.queryByText(en.errors.messageUnknown)).not.toBeInTheDocument());
     await waitFor(() => expect(pay).toBeEnabled());
     fireEvent.click(pay);
     await releaseLookup();

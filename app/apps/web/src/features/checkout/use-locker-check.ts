@@ -61,11 +61,12 @@ export interface LockerHoldInput {
   proceed: ProceedToCheckout;
 }
 
-export const useLockerHold = (input: LockerHoldInput): { holding: boolean; failed: boolean; isHolding: () => boolean; submit: () => void } => {
+export const useLockerHold = (input: LockerHoldInput): { holding: boolean; failed: boolean; clearFailure: () => void; isHolding: () => boolean; submit: () => void } => {
   const [heldCode, setHeldCode] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const held = useRef<{ code: string; requestKey: string } | null>(null);
   const latest = useRef<LockerHoldInput | null>(input);
+  useEffect(() => { setFailed(false); }, [input.requestKey, input.state.pickupPointCode]);
   useEffect(() => {
     latest.current = input;
     const hold = held.current;
@@ -103,5 +104,5 @@ export const useLockerHold = (input: LockerHoldInput): { holding: boolean; faile
       if (check?.status !== 'rejected') current.proceed();
     });
   };
-  return { holding: heldCode !== null, failed, isHolding: () => held.current !== null, submit };
+  return { holding: heldCode !== null, failed, clearFailure: () => setFailed(false), isHolding: () => held.current !== null, submit };
 };

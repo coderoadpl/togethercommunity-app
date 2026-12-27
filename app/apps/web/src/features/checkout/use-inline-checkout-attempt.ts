@@ -16,7 +16,7 @@ export const useInlineCheckoutAttempt = () => {
   const [confirming, setConfirming] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
   const [sessionHeld, setSessionHeld] = useState(false);
-  const { mutate: retireAttempt, mutateAsync: retireAttemptAsync } = useMutation(actions.retireInlineCheckout);
+  const { mutate: retireAttempt } = useMutation(actions.retireInlineCheckout);
   const lock = useMemo<InlineConfirmLock>(() => ({
     acquire: () => {
       if (held.current) return false;
@@ -32,10 +32,9 @@ export const useInlineCheckoutAttempt = () => {
   const retire = useCallback((generation: number | undefined) => {
     if (generation !== undefined) retireAttempt({ attemptId, generation });
   }, [attemptId, retireAttempt]);
-  const retireSession = useCallback((generation: number) => retireAttemptAsync({ attemptId, generation }), [attemptId, retireAttemptAsync]);
   const fallBack = useCallback(() => setUnavailable(true), []);
   const markSessionHeld = useCallback(() => setSessionHeld(true), []);
   const attemptFields = useCallback((inlineRequested: boolean, expectedMode: StripeMode) =>
     (inlineRequested || sessionHeld ? { expectedMode, inlineAttemptId: attemptId } : {}), [attemptId, sessionHeld]);
-  return { attemptId, confirming, lock, unavailable, retire, retireSession, fallBack, markSessionHeld, attemptFields };
+  return { attemptId, confirming, lock, unavailable, retire, fallBack, markSessionHeld, attemptFields };
 };

@@ -335,6 +335,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       simulationStarted.current = false;
       resetCouponOnRefusal(error);
     },
+    onSettled: () => { inline.lock.release(); },
   });
 
   const [termsOnPageFallback, setTermsOnPageFallback] = useState(() =>
@@ -432,25 +433,6 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const purchaseRequestKey = JSON.stringify({ request: purchaseRequest(), buyerEmail: buyerEmail?.trim().toLowerCase(), selectedCurrency, selectedAmountCents, returnUrl, attribution: attributionFromSearchParams(search), payableCents, testEnabled, stripeConfigured, publishableKey, changingMode: testSession.isPending, inlineAvailable });
   const inlineSessionMatches = checkoutSession.data?.clientSecret !== undefined && inlineSessionRequestKey.current === purchaseRequestKey;
   const inlineClientSecret = inlineSessionMatches ? checkoutSession.data?.clientSecret : undefined;
-  const cancelInline = async () => {
-    const generation = checkoutSession.data?.inlineGeneration;
-    if (!inlineSessionMatches || generation === undefined || !inline.lock.acquire()) return;
-    setInlineError(null);
-    try {
-      const result = await inline.retireSession(generation);
-      if (!result.retired) {
-        setInlineError(t.errors.messageUnknown);
-        return;
-      }
-      inlineSessionRequestKey.current = null;
-      inlineConfirm.current = null;
-      checkoutSession.reset();
-    } catch {
-      setInlineError(t.errors.messageUnknown);
-    } finally {
-      inline.lock.release();
-    }
-  };
   useLayoutEffect(() => {
     if (inline.confirming || inlineSessionRequestKey.current === null || inlineSessionRequestKey.current === purchaseRequestKey) return;
     inlineSessionRequestKey.current = null;
@@ -469,8 +451,15 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     if (refusal !== null) dispatchCheckout({ type: 'lockerCheckChanged', check: refusal });
   };
   const simulate = () => {
-    if (simulationStarted.current || inlineSessionRequestKey.current !== null || lockerHold.isHolding()) return;
+    if (simulationStarted.current || checkoutSession.isPending || lockerHold.isHolding() ||
+      (inlineSessionRequestKey.current !== null && !inlineSessionMatches) || !inline.lock.acquire()) return;
     simulationStarted.current = true;
+    lockerHold.clearFailure();
+    inlineSessionRequestKey.current = null;
+    inlineConfirm.current = null;
+    inline.retire(checkoutSession.data?.inlineGeneration);
+    checkoutSession.reset();
+    setInlineError(null);
     simulatePurchase.mutate({ email: buyerEmail ?? email, ...purchaseRequest() }, { onError: refuseLocker(checkoutState.pickupPointCode) });
   };
 
@@ -1165,13 +1154,10 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       />
       {simulationOffered ? (
         <Stack useFlexGap spacing="0.35rem">
-          {inlineSessionMatches ? <Button type="button" variant="text" disabled={inline.confirming} onClick={() => { void cancelInline(); }}>
-            {t.common.cancel}
-          </Button> : null}
           <Button
             type="button"
             variant="outlined"
-            disabled={priceBlocked || couponResolving || soldOut || delivery.status === 'incomplete' || personalization.blocked || pending || inlineSessionMatches}
+            disabled={priceBlocked || couponResolving || soldOut || delivery.status === 'incomplete' || personalization.blocked || pending}
             onClick={simulate}
           >
             {payableCents === 0

@@ -328,6 +328,13 @@ export const envSchema = z
           message: localDevelopmentOnly('AUTH_DEV_EXPOSE_MAGIC_LINKS'),
         });
       }
+      if (env.STRIPE_ELEMENTS_ENABLED) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['STRIPE_ELEMENTS_ENABLED'],
+          message: localDevelopmentOnly('STRIPE_ELEMENTS_ENABLED'),
+        });
+      }
     }
     if (env.OIDC_PROVIDER === 'enabled' && env.OIDC_SIGNING_KEYS === undefined) {
       ctx.addIssue({ code: 'custom', path: ['OIDC_SIGNING_KEYS'], message: 'OIDC signing keys are required when the provider is enabled' });
@@ -355,13 +362,6 @@ export const envSchema = z
     if (!isProductionEnvironment(env)) return;
     if (env.OIDC_HOST_ATTESTATION === 'enabled') {
       ctx.addIssue({ code: 'custom', path: ['OIDC_HOST_ATTESTATION'], message: 'OIDC host attestation cannot be enabled in production' });
-    }
-    if (env.STRIPE_ELEMENTS_ENABLED) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['STRIPE_ELEMENTS_ENABLED'],
-        message: 'STRIPE_ELEMENTS_ENABLED cannot be enabled in production',
-      });
     }
     if (env.BETTER_AUTH_SECRET === 'dev-only-secret-do-not-use-in-prod') {
       ctx.addIssue({

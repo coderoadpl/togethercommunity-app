@@ -79,7 +79,7 @@ const platformPort = () => ({
   send: vi.fn<EmailPort['send']>(async () => ok({ messageId: crypto.randomUUID() })),
   healthcheck: async () => ok({ healthy: true as const }),
   test: async () => ok({ code: 'email.available', message: 'Email is available.' }),
-});
+} satisfies EmailPort);
 const poolFixture = () => ({
   usage: async () => ({ sent: 0, reserved: 0 }), reserve: vi.fn(async () => true),
   settle: vi.fn(async () => undefined), recordCapExemptSend: vi.fn(async () => undefined),

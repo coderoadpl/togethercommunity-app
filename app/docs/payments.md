@@ -1037,11 +1037,48 @@ When a policy blocks Stripe.js, its loader rejects, the page retires the held
 inline session and offers hosted checkout. The next pay action creates a hosted
 session after the earlier one is closed; if that session cannot be closed or
 checked, the action ends in an error. A Stripe.js request that neither loads nor
-fails has no time limit: the form keeps loading and the page does not offer
-hosted checkout. A reload or a change that invalidates the current checkout
-session ends that loading state. If the order still qualifies for inline payment
-and a new inline session is created, the page requests Stripe.js anew after a
-reload or waits for the same pending request after a form change.
+fails reaches the same fallback after 20 seconds. This is a product loading
+budget, not a Stripe deadline or a payment timeout: it leaves time for a slow
+script request without keeping the buyer on a loading form indefinitely. No
+payment is confirmed by the loader. The existing unavailable-form sentence and
+pay action are used in both languages; the action starts hosted checkout, not
+another payment confirmation. Settling the loader once or unmounting it clears
+the timer and ignores later results. A script that arrives after the deadline
+cannot mount Elements, undo the fallback or change a newer attempt's state.
+The script request itself is not cancelled; a newer attempt can reuse the
+library if it has since loaded.
+
+### Buyer-facing inline errors
+
+`InlineStripePayment` forwards the message of an error result from
+`checkout.confirm()` to the page's error alert through `onError`, on both the
+single-product/sales-link page and the cart page. For a wallet confirmation the
+same sentence is also passed to `event.paymentFailed({ message })`. These are
+all the places where this component forwards provider text; neither loader
+rejections nor `useCheckoutElements()` initialization errors display their
+provider message. They retire the inline attempt and use the product's hosted
+fallback sentence. A thrown confirmation error uses the product's
+`inlineFailure` sentence, as does a form that cannot confirm.
+
+Decision: keep messages returned by this Checkout-specific confirmation API.
+Stripe's [custom checkout guide](https://docs.stripe.com/checkout/custom/quickstart#handle-errors)
+says: "Show that error message to your customer so they can try again."
+The installed Stripe.js types model these as buyer errors (`code: null` or
+`code: 'paymentFailed'`), not the general API error union. Do not apply a
+`card_error` type filter to this API: its result has no such `type` field.
+Stripe's [general API error reference](https://docs.stripe.com/api/errors#errors-message)
+limits its broader promise: "For card errors, these messages can be shown to
+your users." That is not permission to display arbitrary API, invalid-request,
+authentication or integration diagnostics; thrown failures here keep the
+product sentence instead.
+
+Stripe's [initialization reference](https://docs.stripe.com/js/initializing#init_stripe_js-options-locale)
+says: "Setting the locale here will localize error strings for all Stripe.js
+methods." This loader leaves the locale at Stripe's documented default,
+`auto`, which follows the browser, not necessarily the page's selected language.
+Stripe owns its Elements field messages too. Product loading, fallback, mismatch
+and exception messages continue to come from the English or Polish dictionary;
+no provider diagnostic is added to those dictionaries.
 
 An installation that never enables the flag sees these changes:
 

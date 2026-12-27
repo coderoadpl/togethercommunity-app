@@ -1,6 +1,6 @@
 import { act, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 
 import { createThemeForMode } from '../../theme.js';
@@ -76,6 +76,7 @@ vi.mock('@stripe/react-stripe-js/checkout', () => ({
 beforeEach(() => {
   stripeBoundary.providerOptions = [];
   stripeBoundary.elementsError = null;
+  stripeBoundary.checkout.checkout.confirm.mockClear();
   stripeLoader.loadStripe.mockReset().mockResolvedValue({});
 });
 
@@ -245,4 +246,61 @@ it('passes the app colours to the payment form and matches wallet buttons to the
     theme: 'night',
     variables: expect.objectContaining({ colorBackground: dark.palette.background.paper, colorText: dark.palette.text.primary }),
   }));
+});
+
+
+afterEach(() => { vi.useRealTimers(); });
+
+it.each(['resolve', 'reject'] as const)('expires a pending loader once and ignores its late %s after a retry', async (outcome) => {
+  vi.useFakeTimers();
+  let resolve: (value: object) => void = () => undefined;
+  let reject: (error: Error) => void = () => undefined;
+  stripeLoader.loadStripe.mockImplementationOnce(() => new Promise((accept, refuse) => { resolve = accept; reject = refuse; }));
+  const unavailable = vi.fn();
+  const register = vi.fn();
+  const verifyConfig = vi.fn(async () => true);
+  const payment = (clientSecret: string) => <InlineStripePayment key={clientSecret} clientSecret={clientSecret} publishableKey="pk_test_example" testEnabled
+    currency="PLN" payableCents={4900} walletTarget={document.body} lock={pageLock()} onUnavailable={unavailable} verifyConfig={verifyConfig}
+    onConfirmReady={register} onError={vi.fn()} />;
+  const view = renderWithProviders(payment('cs_test_expired'));
+  expect(screen.getByRole('status')).toHaveTextContent('The payment form is loading…');
+  await act(async () => { await vi.advanceTimersByTimeAsync(19_999); });
+  expect(unavailable).not.toHaveBeenCalled();
+  expect(register).not.toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(unavailable).toHaveBeenCalledOnce();
+  expect(screen.queryByTestId('stripe-payment-element')).toBeNull();
+  await act(async () => { if (outcome === 'resolve') resolve({}); else reject(new Error('late load failure')); });
+  expect(screen.queryByTestId('stripe-payment-element')).toBeNull();
+  expect(register).not.toHaveBeenCalled();
+  view.rerender(payment('cs_test_retry'));
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.getAllByTestId('stripe-payment-element')).toHaveLength(1);
+  expect(stripeBoundary.providerOptions).toEqual([expect.objectContaining({ clientSecret: 'cs_test_retry' })]);
+  await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+  expect(unavailable).toHaveBeenCalledOnce();
+  expect(verifyConfig).not.toHaveBeenCalled();
+  expect(stripeBoundary.checkout.checkout.confirm).not.toHaveBeenCalled();
+});
+
+it('ignores a pending loader from an unmounted attempt while the retry is loading', async () => {
+  vi.useFakeTimers();
+  const resolutions: Array<(value: object) => void> = [];
+  stripeLoader.loadStripe.mockImplementation(() => new Promise((resolve) => { resolutions.push(resolve); }));
+  const unavailable = vi.fn();
+  const register = vi.fn();
+  const payment = (clientSecret: string) => <InlineStripePayment key={clientSecret} clientSecret={clientSecret} publishableKey="pk_test_example" testEnabled
+    currency="PLN" payableCents={4900} walletTarget={document.body} lock={pageLock()} onUnavailable={unavailable} verifyConfig={async () => true}
+    onConfirmReady={register} onError={vi.fn()} />;
+  const view = renderWithProviders(payment('cs_test_first'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  view.rerender(payment('cs_test_retry'));
+  await act(async () => { resolutions[0]?.({}); await vi.advanceTimersByTimeAsync(10_000); });
+  expect(unavailable).not.toHaveBeenCalled();
+  expect(register).not.toHaveBeenCalled();
+  expect(screen.queryByTestId('stripe-payment-element')).toBeNull();
+  await act(async () => { resolutions[1]?.({}); });
+  expect(screen.getAllByTestId('stripe-payment-element')).toHaveLength(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+  expect(unavailable).not.toHaveBeenCalled();
 });

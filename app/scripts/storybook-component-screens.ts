@@ -269,6 +269,7 @@ export const componentScreens: readonly ScreenSpec[] = [
       const dialog = page.getByRole('dialog');
       await dialog.getByText(warning, { exact: true }).first().waitFor(visible);
       await dialog.getByText(en.sales.staffRefund.consequenceAccessMayContinue, { exact: true }).first().waitFor(visible);
+      if ((page.viewportSize()?.width ?? 1440) < 900) await dialog.getByText(warning, { exact: true }).first().scrollIntoViewIfNeeded();
     },
   })),
   { name: 'anon-home-builtin-storefront', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, ready: async (page) => {

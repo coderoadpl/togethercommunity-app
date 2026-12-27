@@ -404,6 +404,56 @@ describe('GitHub API failures and pagination', () => {
     expect(await projectWith({ events: [...labels, { event: 'base_ref_changed', created_at: day(5) }] }).project.evidence()).toEqual([]);
   });
 
+  it('finds a base change after a short first page of events', async () => {
+    const { project } = projectWith();
+    const read: ReadApi = (path) => {
+      const url = new URL(path, 'https://api.example.com/');
+      if (!url.pathname.endsWith('/events')) return project.read(path);
+      const page = url.searchParams.get('page');
+      return Promise.resolve(page === '1' ? [{ event: 'labeled', created_at: PR_CREATED }]
+        : page === '2' ? [{ event: 'base_ref_changed', created_at: day(5) }] : []);
+    };
+    expect(await project.lookup({ read })).toEqual({ ranges: [], failedLookups: 0 });
+  });
+
+  it('finds a reused branch name after a short first page of pull requests', async () => {
+    const { project, head } = projectWith();
+    project.recordPull('feature/one', head, head, { merged_at: null });
+    const read: ReadApi = (path) => {
+      const url = new URL(path, 'https://api.example.com/');
+      if (!url.pathname.endsWith('/pulls')) return project.read(path);
+      const page = Number(url.searchParams.get('page'));
+      return Promise.resolve(project.pulls.slice(page - 1, page));
+    };
+    expect(await project.lookup({ read })).toEqual({ ranges: [], failedLookups: 0 });
+  });
+
+  it.each(['/pulls?', '/events?'])('counts a nonempty listing at the page bound for %s as a failed lookup', async (fragment) => {
+    const { project } = projectWith();
+    const requestedPages: number[] = [];
+    const read: ReadApi = (path) => {
+      if (!path.includes(fragment)) return project.read(path);
+      requestedPages.push(Number(new URL(path, 'https://api.example.com/').searchParams.get('page')));
+      return Promise.resolve(fragment === '/pulls?' ? project.pulls : [{ event: 'labeled', created_at: PR_CREATED }]);
+    };
+    expect(await project.lookup({ read })).toEqual({ ranges: [], failedLookups: 1 });
+    expect(requestedPages).toEqual(Array.from({ length: 100 }, (_, index) => index + 1));
+  });
+
+  it.each(['/pulls?', '/events?'])('accepts a listing ending with an empty page at the bound for %s', async (fragment) => {
+    const { project, head } = projectWith();
+    const requestedPages: number[] = [];
+    const read: ReadApi = (path) => {
+      if (!path.includes(fragment)) return project.read(path);
+      const page = Number(new URL(path, 'https://api.example.com/').searchParams.get('page'));
+      requestedPages.push(page);
+      return Promise.resolve(page === 1 ? (fragment === '/pulls?' ? project.pulls : [{ event: 'labeled', created_at: PR_CREATED }])
+        : page < 100 ? [{}] : []);
+    };
+    expect(await project.lookup({ read })).toEqual({ ranges: [{ base: project.base, head }], failedLookups: 0 });
+    expect(requestedPages).toEqual(Array.from({ length: 100 }, (_, index) => index + 1));
+  });
+
   it('counts an incomplete run listing as a failed lookup', async () => {
     const { project, head } = projectWith();
     project.runs.set(head, Array.from({ length: 101 }, () => project.run('feature/one', head)));

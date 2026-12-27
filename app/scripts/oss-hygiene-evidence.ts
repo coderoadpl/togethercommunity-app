@@ -48,7 +48,7 @@ async function everyPage(read: ReadApi, path: string): Promise<unknown[]> {
     const batch = await read(`${path}${path.includes('?') ? '&' : '?'}per_page=${String(PAGE_SIZE)}&page=${String(page)}`);
     if (!Array.isArray(batch)) throw new Error('Unexpected GitHub API response');
     items.push(...batch);
-    if (batch.length < PAGE_SIZE) return items;
+    if (batch.length === 0) return items;
   }
   throw new Error('GitHub API listing is too long');
 }

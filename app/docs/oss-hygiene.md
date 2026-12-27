@@ -107,6 +107,10 @@ Never put private patterns or their values in a contribution.
 
 ## Evidence for release pull requests
 
+**Proposed; no owner approval is recorded. Pull request #907 may merge only after
+owner approval.** The [decision proposal](decisions/2026-12-27-release-hygiene-evidence.md)
+records the alternative, limits and revert procedure.
+
 A release pull request (same repository, base `main` or `staging`) can hold more than
 eight parts although each change in it was evaluated in its own pull request. When,
 and only when, the whole change does not fit, the AI plan looks for evidence and gives
@@ -150,8 +154,18 @@ request's merge base and its exact final head. All of these must hold:
   that evidence is withdrawn, within the limits below.
 
 Anything missing, expired, unexpected or unreadable (an API error, a rate limit, an
-incomplete page) means no evidence for that pull request; if the list of pull requests
-cannot be read, there is none at all.
+incomplete listing) means no evidence for that pull request; if the list of pull requests
+cannot be read, there is none at all. Pull requests and issue events are read until an
+empty page, even after a page with fewer than 100 items. Each listing is limited to 100
+pages; if page 100 is nonempty, it gives no evidence and counts as a failed lookup.
+For ordinary API pagination (full pages followed by at most one short page), this adds
+one request per listing whose last nonempty page has fewer than 100 items, and none for
+an empty listing or one ending with exactly 100 items. Short intermediate pages can
+require more requests. A release of about 200 commits represented by 100 candidate
+pull requests with nonempty, short event listings costs 101 extra requests: one for
+pull requests and 100 for events, assuming the pull-request listing also ends short.
+With 200 such candidates it costs 201. Commit count alone does not determine the cost;
+workflow-run lookups are unchanged, and the parts make no evidence API calls.
 An evidence list longer than 100000 bytes is not used. The change is then evaluated or
 refused as before.
 
@@ -182,22 +196,32 @@ A prompt change withdraws all evidence given under the older prompt. A policy ch
 does not: policy drives the deterministic check, which reads the whole change under the
 current policy. A change to the scripts or the model does not withdraw evidence by
 itself; change the prompt in the same contribution when older verdicts must not count.
+The first release after a prompt change is mostly evaluated again, because evidence
+under the older prompt no longer counts; the rest can still exceed eight parts.
 
 Limits to know:
 
 - A meaning that appears only when separately evaluated lines are read together is not
-  evaluated again. Changes that only delete lines are left out of the rest.
-- Someone who may delete workflow runs could remove a later red run.
+  evaluated again.
+- Changes that only delete lines are left out of the rest.
+- Someone who may delete workflow runs could remove a later red run. Cancelled runs
+  are ignored, even when one of their parts had already blocked before cancellation.
 - The rule trusts the base revision GitHub records and the first-parent line of the base
-  branch. A direct push that rewrites or replaces that line is outside this proof; a
-  force push recorded for an open pull request counts as a base change. When a base
-  branch is reset or deleted, pull requests merged into its old line lose their evidence.
+  branch. A direct push that replaces that line is outside this proof; a force push
+  recorded for an open pull request counts as a base change. When a base branch is
+  reset or deleted, pull requests merged into its old line lose their evidence.
+- A change to the scripts or the model does not withdraw evidence by itself; a prompt
+  change does.
 - Whether an old release pull request fitted by itself is measured again, because GitHub
   does not record it. Its commits and base are certain. Three inputs are not: a title or
   body edited after the last evaluation without a new run is measured with the edited
   text, which matters only when the evaluated text was longer than 65793 bytes; the size
   limits and the way the input is assembled are those of the current scripts; and the
   current policy decides how the skipped inventory labels a file.
+
+The measured seven-part result for #906 belongs to commit `41142196`, not its present
+head `dc26ae22`. That head still exceeds eight parts after applying evidence and is
+refused. These measurements do not predict a model verdict.
 
 The plan step reads pull requests, workflow runs and issue events with the workflow's
 own read-only token. The log shows only counts: evaluated pull requests, commits left to
@@ -217,7 +241,9 @@ Regenerate it with Bun and commit the generator and workflow together. The initi
 installation needs the default-branch workflow and compatible guard files on each
 protected PR base before a contribution can pass. PR scans
 compare the merge base to the head; matrix legs reuse the same pinned SHAs and the
-same evidence list from the plan.
+same evidence list from the plan. Re-running only failed jobs reuses the evidence
+list of the original plan; it does not look up later changes to that evidence. Re-run
+the entire workflow to produce a fresh plan and evidence list.
 
 The AI uses `claude-sonnet-5-5` at high effort with read-only tools confined to a
 runner-temporary input directory. `index.txt` lists every input file with its size

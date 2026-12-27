@@ -17,10 +17,12 @@ import {
 } from '#core/server/index.js';
 import { InMemoryCampaignRepository } from '#core/server/testing/marketing-fakes.js';
 
+import { createDevMarketingScheduler } from '../scheduler/marketing.js';
 import type { Db } from './client.js';
+import { createMarketingOutboxRepository } from './marketing-outbox.js';
 import { createContactCampaignFixture } from './marketing-contact-campaign-test-fixture.js';
 import { deliveryCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
-import { createCampaignRepository } from './marketing-repositories.js';
+import { createCampaignRepository, createCampaignSendRepository, createMarketingThrottleRepository } from './marketing-repositories.js';
 import { serializationFailure } from './pg-errors.js';
 import { campaigns, members } from './schema.js';
 
@@ -116,7 +118,10 @@ const startUncommitted = async (change: StaffChange) => {
   let markChanged: (pid: number) => void = () => undefined;
   const changed = new Promise<number>((resolve) => { markChanged = resolve; });
   const transaction = fixture.db.transaction(async (tx: Db) => {
-    const result = await change({ ...fixture.deps, campaigns: createCampaignRepository(tx) });
+    const result = await change({
+      ...fixture.deps, campaigns: createCampaignRepository(tx), sends: createCampaignSendRepository(tx),
+      marketingOutbox: createMarketingOutboxRepository(tx), throttle: createMarketingThrottleRepository(tx),
+    });
     if (!result.ok) throw new Error('The competing change was refused');
     const [backend] = await tx.select({ pid: sql<number>`pid` }).from(sql`pg_backend_pid() as pid`);
     if (backend === undefined) throw new Error('The session has no backend id');
@@ -295,6 +300,116 @@ describe.each(SESSION_DEFAULTS)('a delivery tick overlapping a staff change of t
     expect(await storedCampaign()).toMatchObject({ status: 'cancelled', finishedAt: null });
     expect(waited).toBe(true);
     expect(outcome).toMatchObject({ ok: true, value: { leased: true, sent: 0 } });
+  });
+});
+
+describe.each(SESSION_DEFAULTS)('development tick lock waits with %s as the session default', (isolation) => {
+  useFixture(isolation);
+  const running = { status: 'running' as const, sendAt: DELIVERY_NOW, startedAt: DELIVERY_NOW, snapshotMaxMemberId: 'member-2', toSend: 2 };
+
+  const queueOneRecipient = async () => {
+    await seedRecipients();
+    await seedCampaign(running);
+    expect(await tick({ batchCap: 1, marketingOutbox: { ...fixture.deps.marketingOutbox, claim: async () => null } })).toMatchObject({ ok: true });
+    const [send] = await fixture.deps.sends.listByCampaign(TENANT, CAMPAIGN);
+    if (send === undefined) throw new Error('The recipient was not queued');
+    return send;
+  };
+
+  it('finishes both recipients when the resumed tick waits for the earlier delivery count write', async () => {
+    await seedRecipients();
+    await seedCampaign(running);
+    const scheduler = createDevMarketingScheduler();
+    let countsWritten = (): void => undefined;
+    const written = new Promise<void>((resolve) => { countsWritten = resolve; });
+    let resumed: Promise<Awaited<ReturnType<typeof campaignTick>> | '40001'> | undefined;
+    let settled = false;
+    scheduler.setCampaignHandler(async (tenantId, campaignId) => {
+      await written;
+      resumed = campaignTick(deliveryWorkerCtx(tenantId), { campaignId, workerId: 'resumed-worker', tickSeconds: 50 }, {
+        ...fixture.deps, scheduler, batchCap: 1,
+      }).catch((cause: unknown): '40001' => {
+        if (serializationFailure(cause)) return '40001';
+        throw cause;
+      }).finally(() => { settled = true; });
+      await resumed;
+    });
+    let waited = false;
+    const delivery = fixture.deps.delivery;
+    const earlier = await tick({
+      scheduler, batchCap: 1,
+      ses: { send: async (message) => {
+        expect(await pauseCampaign(deliveryCtx(), { campaignId: CAMPAIGN }, { ...fixture.deps, scheduler })).toMatchObject({ ok: true });
+        expect(await pauseCampaign(deliveryCtx(), { campaignId: CAMPAIGN, resume: true }, { ...fixture.deps, scheduler })).toMatchObject({ ok: true });
+        return fixture.deps.ses.send(message);
+      } },
+      delivery: { run: (tenantId, operation) => delivery.run(tenantId, (repos) => operation({
+        ...repos, campaigns: { ...repos.campaigns, addDeliveryCounts: async (workspaceId, campaignId, counts) => {
+          await repos.campaigns.addDeliveryCounts(workspaceId, campaignId, counts);
+          const writers = await fixture.db.select({ pid: sql<number>`activity.pid` }).from(sql`pg_stat_activity as activity`).where(sql`
+            activity.datname = current_database() and activity.state = 'idle in transaction'
+            and exists (select 1 from pg_locks where pid = activity.pid and relation = 'campaigns'::regclass
+              and mode = 'RowExclusiveLock' and granted)
+          `);
+          expect(writers).toHaveLength(1);
+          const [writer] = writers;
+          if (writer === undefined) throw new Error('The delivery transaction has no campaign lock');
+          countsWritten();
+          const deadline = Date.now() + LOCK_WAIT_LIMIT_MS;
+          while (!settled && !waited && Date.now() < deadline) waited = await sessionBlockedBy(writer.pid);
+        } },
+      })) },
+    });
+    const resumedOutcome = await resumed;
+
+    expect(waited).toBe(true);
+    expect(earlier).toMatchObject({ ok: true, value: { sent: 1 } });
+    expect.soft(resumedOutcome).not.toBe('40001');
+    expect(await storedCampaign()).toMatchObject({ status: 'finished', sent: 2, toSend: 2 });
+    expect(resumedOutcome).toMatchObject({ ok: true, value: { sent: 1 } });
+    expect(fixture.sent.map((message) => message.to).sort()).toEqual(['member-1@example.test', 'member-2@example.test']);
+  });
+
+  it('keeps a standalone throttle claim after waiting for another claim', async () => {
+    const input = { requested: 1, now: DELIVERY_NOW, ratePerSecond: 5, dailyQuota: 10000, sentLast24Hours: 0, quotaSnapshotAt: DELIVERY_NOW };
+    expect(await fixture.deps.throttle.claim(TENANT, { ...input, requested: 0 })).toBe(true);
+
+    const { waited, outcome } = await overlappedBy(
+      async (deps) => ({ ok: await deps.throttle.claim(TENANT, input) }),
+      async (interrupt) => { await interrupt(); return fixture.deps.throttle.claim(TENANT, input); },
+    );
+
+    expect(waited).toBe(true);
+    expect(outcome).toBe(true);
+  });
+
+  it('keeps a standalone outbox deferral after waiting for a row write', async () => {
+    await queueOneRecipient();
+    const row = await fixture.deps.marketingOutbox.claim(TENANT, { workerId: WORKER, now: DELIVERY_NOW, lockedUntil: TOMORROW });
+    if (row === null) throw new Error('The outbox row was not claimed');
+
+    const { waited, outcome } = await overlappedBy(
+      async (deps) => ({ ok: await deps.marketingOutbox.save(TENANT, { ...row, lastError: 'Earlier write' }) }),
+      async (interrupt) => { await interrupt(); return fixture.deps.marketingOutbox.save(TENANT, { ...row, lockedBy: null, lockedUntil: null }); },
+    );
+
+    expect(waited).toBe(true);
+    expect(outcome).toBe(true);
+  });
+
+  it.each(['without redaction lookup', 'with redaction lookup'] as const)('reads a dispatch send %s after waiting for its update', async (lookup) => {
+    const send = await queueOneRecipient();
+
+    const { waited, outcome } = await overlappedBy(
+      async (deps) => ({ ok: await deps.sends.update(TENANT, { ...send, status: 'failed' }) !== null }),
+      async (interrupt) => {
+        await interrupt();
+        return fixture.deps.sends.findById(TENANT, send.id, lookup === 'with redaction lookup' ? fixture.deps.hmac : undefined);
+      },
+    );
+
+    expect(waited).toBe(true);
+    expect(outcome).toMatchObject({ id: send.id, status: 'failed' });
   });
 });
 

@@ -309,6 +309,18 @@ it('requires the issuer host for every platform sign-in client path before readi
   }
 }));
 
+it('publishes the configured issuer origin to the web application only while enabled', () => scenario(async (tx) => {
+  const f = await fixture(tx);
+  for (const OIDC_PROVIDER of ['enabled', 'disabled'] as const) {
+    const app = buildApp(f.dependencies({ OIDC_PROVIDER }));
+    const response = await app.request(`${origin}${API_PATHS.tenants}`, { headers: { cookie: f.actor.cookie } });
+    expect(response.status).toBe(200);
+    const listing = z.object({ data: z.object({ oidcIssuerOrigin: z.string().optional() }) }).parse(await response.json()).data;
+    if (OIDC_PROVIDER === 'enabled') expect(listing.oidcIssuerOrigin).toBe(origin);
+    else expect(listing).not.toHaveProperty('oidcIssuerOrigin');
+  }
+}));
+
 it('trusts only an exact registered callback and returns fixed authorization errors with state and issuer', () => scenario(async (tx) => {
   const f = await fixture(tx);
   for (const redirectUri of [f.redirectUri.replaceAll('%2F', '%2f'), `${f.redirectUri}/`, `https://${f.host}/other`]) {
@@ -471,6 +483,26 @@ it.each(['missing', 'stale'] as const)('requires login for silent authorization 
   expect(await tx.query.oauthAuthorizationRequests.findMany({ where: (columns, { eq }) => eq(columns.tenantId, f.tenantId) })).toEqual([]);
 }));
 
+it.each([
+  ['missing', 'unverified'], ['stale', 'unverified'], ['missing', 'outside the workspace'], ['stale', 'outside the workspace'],
+] as const)('keeps silent eligibility denial with %s evidence for an account %s', (proof, eligibility) => scenario(async (tx) => {
+  const f = await fixture(tx);
+  const actor = proof === 'missing' ? f.actor : await f.newSession(900_001);
+  const cookie = proof === 'missing' ? actor.sessionCookie : actor.cookie;
+  if (eligibility === 'unverified') await f.setVerified(false);
+  else await f.clearMembership();
+  const response = await f.authorize({ cookie, params: { prompt: 'none' } });
+  const callback = new URL(response.headers.get('location') ?? '');
+  expect(callback.searchParams.get('error')).toBe('access_denied');
+  expect(callback.searchParams.get('code')).toBeNull();
+  expect(callback.searchParams.get('state')).toBe('signed in');
+  expect(callback.searchParams.get('iss')).toBe(issuer);
+  const forcedLogin = await f.authorize({ cookie, params: { prompt: 'none', max_age: '0' } });
+  expect(new URL(forcedLogin.headers.get('location') ?? '').searchParams.get('error')).toBe('login_required');
+  expect(await tx.query.oauthAuthorizationRequests.findMany({ where: (columns, { eq }) => eq(columns.tenantId, f.tenantId) })).toEqual([]);
+  expect(await tx.query.oauthAuthorizationCodes.findMany({ where: (columns, { eq }) => eq(columns.tenantId, f.tenantId) })).toEqual([]);
+}));
+
 it('reuses a fresh covering grant silently and asks consent for any ungranted scope', () => scenario(async (tx) => {
   const f = await fixture(tx);
   const silent = { cookie: f.actor.cookie, params: { prompt: 'none', scope: 'openid email' } };
@@ -605,6 +637,36 @@ it('requires OAuth credentials and ignores impersonation cookies at token and us
   expect(await information.json()).toMatchObject({ email: f.email, email_verified: true });
   expect(information.headers.has('set-cookie')).toBe(false);
   expect(sessionRead).not.toHaveBeenCalled();
+}));
+
+it.each([
+  ['rotate', 'basic'], ['rotate', 'post'], ['retire', 'basic'], ['retire', 'post'],
+] as const)('uses the client-authentication refusal for %s during a %s exchange', (change, method) => scenario(async (tx) => {
+  const f = await fixture(tx);
+  const code = await f.issueCode();
+  const oauth2 = f.deps.oauth2;
+  if (oauth2 === undefined) throw new Error('Missing fixture provider');
+  const exchangeCode = oauth2.repository.exchangeCode;
+  vi.spyOn(oauth2.repository, 'exchangeCode').mockImplementationOnce(async (...args) => {
+    const stamp = { at: f.clock.nowIso(), eventId: nextId() };
+    const changed = change === 'retire'
+      ? await f.deps.signInClients.disable(f.tenantId, f.id, stamp)
+      : await f.deps.signInClients.rotate(f.tenantId, f.id, {
+        ...stamp, expectedCredentialVersion: 1, secretHash: f.deps.signInClientCrypto.hash(f.deps.signInClientCrypto.generateSecret()),
+        secretExpiresAt: new Date(Date.parse(f.clock.nowIso()) + 86_400_000).toISOString(),
+      });
+    expect(changed.ok).toBe(true);
+    return exchangeCode(...args);
+  });
+  const claim = vi.spyOn(f.deps.rateLimitBuckets, 'claim');
+  const response = await f.exchange(code, method === 'post' ? { basic: null, extra: { client_id: f.id, client_secret: f.secret } } : {});
+  expect(response.status).toBe(401);
+  expect(await response.json()).toEqual({ error: 'invalid_client' });
+  expect(response.headers.get('www-authenticate')).toBe(method === 'basic' ? 'Basic realm="together"' : null);
+  assertPrivate(response);
+  expect(claim.mock.calls.map(([bucket]) => bucket.scope)).toEqual([
+    'oauth2-token:authenticated-client', 'oauth2-token:client-failure', 'oauth2-token:client-failure-total',
+  ]);
 }));
 
 it('refuses mixed or missing client authentication, unsupported grants, expired secrets and removed host pairs', () => scenario(async (tx) => {

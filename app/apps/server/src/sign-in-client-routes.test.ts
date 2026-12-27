@@ -57,7 +57,7 @@ const machineCredentials = new Map<string, Record<string, string>>();
 const spanExporter = new InMemorySpanExporter();
 const tracerProvider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(spanExporter)] });
 
-const setup = (hosts = '', overrides: Partial<Pick<Env, 'APP_BASE_URL' | 'APP_CUSTOM_DOMAIN_TARGET' | 'OIDC_PROVIDER' | 'OIDC_SIGNING_KEYS'>> = {}, oidcSigning?: Env['oidcSigning']) =>
+const setup = (hosts = '', overrides: Partial<Pick<Env, 'APP_BASE_URL' | 'APP_BASE_DOMAIN' | 'APP_CUSTOM_DOMAIN_TARGET' | 'OIDC_PROVIDER' | 'OIDC_SIGNING_KEYS'>> = {}, oidcSigning?: Env['oidcSigning']) =>
   createDeps({ ...envSchema.parse({
     NODE_ENV: 'test', DATABASE_URL: database.url, REALTIME_TRANSPORT: 'in-process',
     APP_BASE_URL: baseUrl, APP_BASE_DOMAIN: 'localhost', OPERATOR_SECRET: operatorSecret,
@@ -272,6 +272,38 @@ describe('Dormant sign-in client HTTP management', () => {
           await expectOriginDenial(enabled, label);
         }
       }
+    }
+    expect(await readRegistry()).toEqual(before);
+  });
+
+  it('preserves session, impersonation and platform-owner refusals on every issuer-host approval route', async () => {
+    const oidcSigning = await loadOidcSigningKeys(JSON.stringify([await generateOidcSigningKey()]));
+    const enabled = setup(allowed, { APP_BASE_DOMAIN: undefined, OIDC_PROVIDER: 'enabled', OIDC_SIGNING_KEYS: 'lifecycle-only-fixture' }, oidcSigning);
+    const enabledApp = buildApp(enabled);
+    const issuerOrigin = new URL(z.string().parse(enabled.oauth2?.issuer)).origin;
+    const before = await readRegistry();
+    for (const { method, path } of Object.values(PLATFORM_SIGN_IN_CLIENT_ROUTES)) {
+      const target = `${issuerOrigin}${path.replace(':id', pending.client.id)}`;
+      const call = (credential: Record<string, string>) => enabledApp.request(target, {
+        method, headers: { host: new URL(issuerOrigin).host, origin: issuerOrigin, 'x-tenant': 'acme',
+          ...credential, 'content-type': 'application/json' },
+        ...(method === 'POST' ? { body: JSON.stringify(path.endsWith('/attest-host') ? { reason: 'Hosting provider verified control' } : {}) } : {}),
+      });
+      const anonymous = await call({});
+      expect(anonymous.status, path).toBe(401);
+      expect(await anonymous.json(), path).toMatchObject({ error: { code: 'unauthorized' } });
+      const workspaceOwner = await call({ authorization: `Bearer ${session('owner').bearer}` });
+      expect(workspaceOwner.status, path).toBe(403);
+      expect(await workspaceOwner.json(), path).toMatchObject({ error: {
+        code: 'forbidden', message: 'platform:sign-in-client:activate is not permitted',
+      } });
+      const impersonated = await call({ cookie: impersonation });
+      expect(impersonated.status, path).toBe(403);
+      expect(await impersonated.json(), path).toMatchObject({ error: {
+        code: 'impersonation_read_only', message: method === 'GET'
+          ? 'platform:sign-in-client:activate is blocked while viewing as a member'
+          : 'This action is blocked while viewing as a member',
+      } });
     }
     expect(await readRegistry()).toEqual(before);
   });

@@ -1399,9 +1399,12 @@ export class InMemoryMarketingThrottleRepository implements MarketingThrottleRep
       quotaSnapshotAt: input.quotaSnapshotAt,
       reservedSinceSnapshot: 0,
     };
+    const incomingSnapshotAt = Date.parse(input.quotaSnapshotAt);
+    const storedSnapshotAt = Date.parse(current.quotaSnapshotAt);
+    if (incomingSnapshotAt < storedSnapshotAt) return false;
     const elapsedSeconds = Math.max(0, (Date.parse(input.now) - Date.parse(current.lastRefillAt)) / 1000);
     const available = Math.min(capacity, current.tokens + elapsedSeconds * input.ratePerSecond);
-    const reserved = current.quotaSnapshotAt === input.quotaSnapshotAt ? current.reservedSinceSnapshot : 0;
+    const reserved = storedSnapshotAt === incomingSnapshotAt ? current.reservedSinceSnapshot : 0;
     if (available < input.requested || input.sentLast24Hours + reserved + input.requested > input.dailyQuota) return false;
     this.buckets.set(tenantId, {
       tokens: available - input.requested,

@@ -393,6 +393,38 @@ describe('marketing e-mail use-case integration', () => {
     expect(dailyDeps.ses.sent).toHaveLength(0);
   });
 
+  it('schedules a later campaign tick after a stale quota claim and reads settings again before retry', async () => {
+    const deps = await setup();
+    let now = NOW;
+    deps.clock = { nowIso: () => now };
+    await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRefreshedAt: '1998-07-22T09:59:00.000Z' });
+    expect(await deps.throttle.claim('tenant-1', {
+      requested: 1, now, ratePerSecond: settings.quotaRatePerSec, dailyQuota: settings.quotaDaily,
+      sentLast24Hours: settings.quotaSentLast24Hours, quotaSnapshotAt: NOW,
+    })).toBe(true);
+
+    const first = await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'worker-1', tickSeconds: 2 }, deps);
+    expect(first).toMatchObject({ ok: true, value: { leased: true, sent: 0 } });
+    expect(deps.ses.sent).toHaveLength(0);
+    expect(deps.marketingOutbox.rows).toHaveLength(1);
+    expect(deps.marketingOutbox.rows[0]).toMatchObject({
+      status: 'retry', attempts: 0, lockedBy: null, nextAttemptAt: '1998-07-22T10:00:01.000Z',
+    });
+    expect(await deps.campaigns.findById('tenant-1', 'campaign-1')).toMatchObject({ status: 'running' });
+    expect(deps.scheduler.scheduled).toEqual([
+      { tenantId: 'tenant-1', campaignId: 'campaign-1', runAt: '1998-07-22T10:00:02.000Z' },
+    ]);
+
+    await deps.sesSettings.upsert('tenant-1', settings);
+    now = '1998-07-22T10:00:02.000Z';
+    const second = await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'worker-2', tickSeconds: 2 }, deps);
+    expect(second).toMatchObject({ ok: true, value: { leased: true, sent: 1 } });
+    expect(deps.ses.sent).toHaveLength(1);
+    expect(deps.marketingOutbox.rows[0]).toMatchObject({ status: 'sent', attempts: 1 });
+    expect(await deps.campaigns.findById('tenant-1', 'campaign-1')).toMatchObject({ status: 'finished' });
+    expect(deps.scheduler.scheduled).toHaveLength(1);
+  });
+
   it.each(['cancelled', 'paused'] as const)('observes a campaign becoming %s after enqueue', async (status) => {
     const deps = await setup();
     const queued = await enqueueMessages(ctx, [{

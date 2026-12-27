@@ -396,11 +396,11 @@ transaction's level.
   These tick operations can wait for another writer; at a `REPEATABLE READ`
   session default an unwrapped operation could then fail with `40001` and end
   the tick before it schedules its continuation. The development scheduler has
-  no periodic scan to replace that lost timer. Recipient enumeration and
-  delivery-count writes already run inside `MarketingDeliveryTransaction.run`
-  at `READ COMMITTED`.
-  A tick that stops early while the campaign keeps running, for example because
-  the daily quota is used up, keeps its lease until it expires.
+  no periodic scan to replace that lost timer. Per-recipient enqueue and cursor writes,
+  and delivery-count writes, already run inside `MarketingDeliveryTransaction.run`
+  at `READ COMMITTED`; the page of recipients is read before that transaction.
+  A tick whose computed send budget is zero schedules a continuation but keeps
+  its lease until it expires.
 - Campaign start and staff changes: `CampaignRepository.transition`, which
   starts, schedules, pauses, resumes and cancels a campaign and returns it to
   draft, writes only the columns it changes, and only while the status, the
@@ -453,6 +453,35 @@ transaction's level.
   scheduler treats that call as a no-op because it scans running campaigns.
   As with scheduling a campaign, a scheduling failure is returned after the
   successful state transition, without rolling the transition back.
+- Marketing quota reservations: `MarketingThrottleRepository.claim` accepts only
+  a quota snapshot at least as recent as the bucket's stored snapshot. An older
+  snapshot returns `false` without changing the bucket, including its reservation
+  count and snapshot time. The bucket does not store the provider's sent count,
+  so it cannot safely combine the older caller's `sentLast24Hours` with the newer
+  reservation count. Equal snapshot instants share the count; a newer snapshot
+  resets it. The comparison and reservation are one conditional update, including
+  after waiting for another claim. The in-memory repository follows the same rule.
+  A refused dispatch claim follows the existing capacity retry: no provider call,
+  the message stays pending in its send record, and the outbox becomes `retry`
+  with a future attempt time. The dispatcher ends that pass rather than retrying
+  in a loop. A running campaign with pending sends releases its lease and
+  schedules its next tick at the tick interval, including in development; that
+  tick reads sender settings again. Production refreshes provider statistics
+  before campaign and standalone outbox dispatch when the stored refresh time
+  is at least 15 minutes old; API enqueue has the same freshness threshold.
+  Development does not automatically refresh provider statistics. A stored
+  settings snapshot that stays older than the bucket therefore keeps deferring
+  sends until settings catch up.
+  This is not a hard daily-quota guarantee across newer snapshots: a provider
+  reading can omit messages reserved under an earlier snapshot that have not yet
+  been accepted or counted. Resetting that earlier counter makes those
+  reservations available again. For example, with a quota of 100 and a provider
+  count of 99 in both readings, one reservation under each of two increasing
+  snapshot times is accepted, allowing 101 messages in total. The excess can be
+  the earlier reservations still missing from the provider count; repeated
+  refreshes can forget further reservations. Refusing older snapshots does not
+  close this separate window. Tracking outstanding reservations across refreshes
+  requires separate accounting; this change adds no such accounting or schema.
 - Marketing outbox expiry: `MarketingOutboxRepository.expireUncertain` takes
   the tenant erasure lock first, at an explicit `READ COMMITTED`, and then
   closes the outbox rows, their sends and the campaign counters. Feedback takes

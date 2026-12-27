@@ -678,6 +678,7 @@ export const createMarketingThrottleRepository = (db: Db): MarketingThrottleRepo
       reservedSinceSnapshot: sql`${reserved} + ${input.requested}`,
     }).where(and(
       eq(marketingThrottleBuckets.tenantId, tenantId),
+      sql`${marketingThrottleBuckets.quotaSnapshotAt} <= ${input.quotaSnapshotAt}::timestamptz`,
       sql`${available} >= ${input.requested}`,
       sql`${input.sentLast24Hours} + ${reserved} + ${input.requested} <= ${input.dailyQuota}`,
     )).returning({ tenantId: marketingThrottleBuckets.tenantId });

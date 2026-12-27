@@ -92,6 +92,7 @@
   "adapters/db/marketing-repositories-workspace-scope.integration.test.ts",
   "adapters/db/marketing-repositories.test.ts",
   "adapters/db/marketing-sns-inbox.integration.test.ts",
+  "adapters/db/marketing-throttle.integration.test.ts",
   "adapters/db/member-course-progress.integration.test.ts",
   "adapters/db/member-email-reassignment.integration.test.ts",
   "adapters/db/member-events-migration.test.ts",

@@ -42,7 +42,8 @@ Missing, incomplete or unreadable evidence is not used.
 
 The prompt must be byte-identical across the relevant base stretch and equal the
 release base's prompt. A prompt change withdraws older evidence: the first release
-after it is mostly evaluated again and may still exceed eight parts. A pull request
+after it is evaluated again except for changes already evaluated under the new prompt,
+and may still exceed eight parts. A pull request
 into `main` or `staging` gives evidence only if its whole input fits independently in
 six parts, including its commit messages, paths, skipped inventory and its title and
 body in the first part, measured at no less than 65793 bytes for title and body.
@@ -51,12 +52,14 @@ does not preserve withdrawn evidence through a chain.
 
 An added line is omitted only when Git attributes that occurrence to a commit in an
 evaluated range and that range's own diff added the same text in the same file. The
-model still gets unchecked additions and transient text, merge-only additions, the
-release title and body, all paths and skipped inventory, and messages of commits
-without evidence. Cherry-picked and squashed copies are evaluated again. The exact
-conditions and the handling of unreadable files remain in the linked hygiene rule.
-The plan pins the evidence list for all parts. Re-running only failed jobs reuses the
-original plan's list; only a new plan looks up later evidence changes.
+model still gets unchecked non-empty additions and transient text, merge-only
+additions, the release title and body, all paths and skipped inventory, and messages of
+commits without evidence. An added empty line is sent only as context. Cherry-picked
+and squashed copies are evaluated again. The exact conditions and the handling of
+unreadable files remain in the linked hygiene rule.
+The plan pins the evidence list for all parts. Re-running only failed jobs
+after a successful plan reuses its list; only a new plan looks up later evidence
+changes.
 
 ## Limits to know
 
@@ -74,9 +77,10 @@ original plan's list; only a new plan looks up later evidence changes.
 - Whether an old release pull request fitted by itself is measured again, because GitHub
   does not record it. Its commits and base are certain. Three inputs are not: a title or
   body edited after the last evaluation without a new run is measured with the edited
-  text, which matters only when the evaluated text was longer than 65793 bytes; the size
-  limits and the way the input is assembled are those of the current scripts; and the
-  current policy decides how the skipped inventory labels a file.
+  text, which can wrongly keep evidence only when the evaluated text was longer than
+  65793 bytes, while a longer edited text can only withdraw it; the size limits and the
+  way the input is assembled are those of the current scripts; and the current policy
+  decides how the skipped inventory labels a file.
 
 These are the same limits as the hygiene rule. The model no longer sees all separately
 evaluated content together in the release input; this proposal does not claim that

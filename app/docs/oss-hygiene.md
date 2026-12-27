@@ -107,9 +107,8 @@ Never put private patterns or their values in a contribution.
 
 ## Evidence for release pull requests
 
-**Proposed; no owner approval is recorded. Pull request #907 may merge only after
-owner approval.** The [decision proposal](decisions/2026-12-27-release-hygiene-evidence.md)
-records the alternative, limits and revert procedure.
+The [decision record](decisions/2026-12-27-release-hygiene-evidence.md) states its
+approval status, the alternative, the limits and the revert procedure.
 
 A release pull request (same repository, base `main` or `staging`) can hold more than
 eight parts although each change in it was evaluated in its own pull request. When,
@@ -173,13 +172,14 @@ What the model still receives:
 
 - The title and body of the release pull request, the full path list, the full skipped
   inventory and the message of every commit without evidence.
-- Every added line of the net change, unless Git attributes this occurrence of the line
-  to a commit inside an evaluated range **and** the diff of that range showed the same
+- Every added non-empty line of the net change, unless Git attributes this occurrence of
+  the line to a commit inside an evaluated range **and** the diff of that range showed the same
   text as added in the same file. A repeated line, such as a closing brace, is therefore
   judged where it stands. Up to ten lines around each line sent are included when they
   are at most 1000 characters long.
-- Every other text that a commit without evidence added, once per file, even when a
-  later commit removed it or an evaluated line repeats it.
+- Every other non-empty text that a commit without evidence added, once per file, even
+  when a later commit removed it or an evaluated line repeats it. An added empty line is
+  sent only as context.
 - A changed file that cannot be decoded as text, unless an evaluated range showed the
   same bytes in full. Decodable text that Git reports as binary is always sent.
 
@@ -196,8 +196,8 @@ A prompt change withdraws all evidence given under the older prompt. A policy ch
 does not: policy drives the deterministic check, which reads the whole change under the
 current policy. A change to the scripts or the model does not withdraw evidence by
 itself; change the prompt in the same contribution when older verdicts must not count.
-The first release after a prompt change is mostly evaluated again, because evidence
-under the older prompt no longer counts; the rest can still exceed eight parts.
+The first release after a prompt change is evaluated again except for changes already
+evaluated under the new prompt; the rest can still exceed eight parts.
 
 Limits to know:
 
@@ -215,13 +215,10 @@ Limits to know:
 - Whether an old release pull request fitted by itself is measured again, because GitHub
   does not record it. Its commits and base are certain. Three inputs are not: a title or
   body edited after the last evaluation without a new run is measured with the edited
-  text, which matters only when the evaluated text was longer than 65793 bytes; the size
-  limits and the way the input is assembled are those of the current scripts; and the
-  current policy decides how the skipped inventory labels a file.
-
-The measured seven-part result for #906 belongs to commit `41142196`, not its present
-head `dc26ae22`. That head still exceeds eight parts after applying evidence and is
-refused. These measurements do not predict a model verdict.
+  text, which can wrongly keep evidence only when the evaluated text was longer than
+  65793 bytes, while a longer edited text can only withdraw it; the size limits and the
+  way the input is assembled are those of the current scripts; and the current policy
+  decides how the skipped inventory labels a file.
 
 The plan step reads pull requests, workflow runs and issue events with the workflow's
 own read-only token. The log shows only counts: evaluated pull requests, commits left to
@@ -241,8 +238,9 @@ Regenerate it with Bun and commit the generator and workflow together. The initi
 installation needs the default-branch workflow and compatible guard files on each
 protected PR base before a contribution can pass. PR scans
 compare the merge base to the head; matrix legs reuse the same pinned SHAs and the
-same evidence list from the plan. Re-running only failed jobs reuses the evidence
-list of the original plan; it does not look up later changes to that evidence. Re-run
+same evidence list from the plan. Re-running only failed jobs after a
+successful plan reuses its evidence list; it does not look up later changes to that
+evidence. Re-run
 the entire workflow to produce a fresh plan and evidence list.
 
 The AI uses `claude-sonnet-5-5` at high effort with read-only tools confined to a

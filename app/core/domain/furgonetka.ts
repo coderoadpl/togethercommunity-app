@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parsedUrl } from './web-address.js';
 import { storableText } from './storable-text.js';
 
 export const furgonetkaSlotSchema = z.enum(['sandbox', 'production']);
@@ -27,9 +28,8 @@ export const furgonetkaCompanyIdSchema = z.number().int().safe().positive();
 const labelMode = z.enum(['printed', 'digital']);
 const printFormat = z.enum(['pdf_a6', 'zpl']);
 const siteOrigin = z.string().url().refine((value) => {
-  if (!URL.canParse(value)) return false;
-
-  const url = new URL(value);
+  const url = parsedUrl(value);
+  if (url === null) return false;
   return url.protocol === 'https:' && url.origin === value;
 });
 const dimension = z.number().finite().positive();

@@ -10,6 +10,41 @@ import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { AnalyticsSettingsPanel } from './AnalyticsSettingsPanel.js';
 
+it('validates the privacy address without newer URL APIs', async () => {
+  const descriptors = ['canParse', 'parse'].map((name) => [name, Object.getOwnPropertyDescriptor(URL, name)] as const);
+  try {
+    for (const [name] of descriptors) Object.defineProperty(URL, name, { configurable: true, value: undefined });
+    expect(URL.canParse).toBeUndefined();
+    expect(URL.parse).toBeUndefined();
+    server.use(
+      http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings: { name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null } } })),
+      http.get('/api/tenant-secrets', () => HttpResponse.json({ ok: true, data: { secrets: [], stripeMode: null, stripeWebhookUrl: 'https://example.org/api/webhooks/stripe' } })),
+    );
+    const view = renderWithProviders(<ToastProvider><AnalyticsSettingsPanel canEdit /></ToastProvider>);
+    const toggle = await screen.findByRole('switch', { name: en.metaCapi.enabled });
+    await waitFor(() => expect(toggle).toBeEnabled());
+    fireEvent.click(toggle);
+    fireEvent.change(screen.getByLabelText(en.analyticsSettings.metaPixelId), { target: { value: '123456789' } });
+    fireEvent.change(screen.getByLabelText(en.metaCapi.token), { target: { value: 'example-token' } });
+    const privacy = screen.getByRole('textbox', { name: en.legal.privacyLabel });
+    const save = within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save });
+    for (const value of ['invalid', 'ftp://example.org/privacy']) {
+      fireEvent.change(privacy, { target: { value } });
+      expect(save).toBeDisabled();
+    }
+    for (const value of ['https://example.org/privacy', 'http://example.org/privacy']) {
+      fireEvent.change(privacy, { target: { value } });
+      expect(save).toBeEnabled();
+    }
+    view.unmount();
+  } finally {
+    for (const [name, descriptor] of descriptors) {
+      if (descriptor !== undefined) Object.defineProperty(URL, name, descriptor);
+      else Reflect.deleteProperty(URL, name);
+    }
+  }
+});
+
 it.each([' analytics:true', 'analytics:true ', '   '])('preserves the stored consent substring byte-for-byte: %j', async (consentValue) => {
   const updates = vi.fn();
   const settings = { name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null, analyticsConsentCookieValue: consentValue };

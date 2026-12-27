@@ -6,10 +6,12 @@ import { buildSync } from 'esbuild';
 
 const app = join(import.meta.dirname, '..');
 
+export const STOREFRONT_CART_ENTRY_POINTS = ['apps/server/src/storefront-cart-client.ts'];
+
 export const generateStorefrontCartScript = (): string => {
   const bundle = buildSync({
     absWorkingDir: app,
-    entryPoints: ['apps/server/src/storefront-cart-client.ts'],
+    entryPoints: STOREFRONT_CART_ENTRY_POINTS,
     bundle: true,
     write: false,
     format: 'iife',

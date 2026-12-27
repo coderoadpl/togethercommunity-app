@@ -862,8 +862,8 @@ export const LessonsSection = () => {
   const [typeFilter, setTypeFilter] = useState<BlockType | 'all'>('all');
   const query = useDebouncedValue(search);
 
-  const visibleLessons = (lessons.data?.lessons ?? [])
-    .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))
+  const visibleLessons = [...(lessons.data?.lessons ?? [])]
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .filter((lesson) => matchesQuery(query, lesson.name))
     .filter((lesson) => typeFilter === 'all' || lesson.contents.some((block) => block.type === typeFilter));
   const paged = usePagedList(visibleLessons, `${query}|${typeFilter}`);

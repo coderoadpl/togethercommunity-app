@@ -56,6 +56,31 @@ it('validates workspace listings without the newer URL.parse API', () => {
   }
 });
 
+it('validates sign-in clients and consent responses without newer URL functions', () => {
+  const descriptors = ['canParse', 'parse'].map((key) => [key, Object.getOwnPropertyDescriptor(URL, key)] as const);
+  try {
+    for (const [key] of descriptors) Object.defineProperty(URL, key, { configurable: true, value: undefined });
+    expect(URL.canParse).toBeUndefined();
+    expect(URL.parse).toBeUndefined();
+    const client = { id, workspaceSlug: 'acme', redirectHost, redirectUris, name, hostProofMethod: 'dns_txt' };
+    expect(platformSignInClientsPendingOutputSchema.parse({ clients: [client] }).clients).toEqual([client]);
+    expect(platformSignInClientsPendingOutputSchema.safeParse({ clients: [{ ...client, redirectHost: 'other.example.org' }] }).success).toBe(false);
+    expect(oauth2ConsentDecisionOutputSchema.parse({ redirectTo: redirectUris[0] }).redirectTo).toBe(redirectUris[0]);
+    for (const redirectTo of ['invalid', 'http://client.example.org/callback', 'https://user:password@client.example.org/callback', 'https://client.example.org/callback#fragment']) {
+      expect(oauth2ConsentDecisionOutputSchema.safeParse({ redirectTo }).success).toBe(false);
+    }
+    const claims = { sub: `u_${'a'.repeat(22)}`, picture: 'https://example.org/avatar.png' };
+    expect(oauth2UserinfoOutputSchema.parse(claims)).toEqual(claims);
+    expect(oauth2UserinfoOutputSchema.safeParse({ ...claims, picture: 'invalid' }).success).toBe(false);
+    expect(oauth2UserinfoOutputSchema.safeParse({ ...claims, picture: 'http://example.org/avatar.png' }).success).toBe(false);
+  } finally {
+    for (const [key, descriptor] of descriptors) {
+      if (descriptor !== undefined) Object.defineProperty(URL, key, descriptor);
+      else Reflect.deleteProperty(URL, key);
+    }
+  }
+});
+
 it('pins the discovery, authorization, consent, token and userinfo paths and verbs', () => {
   expect(Object.values(OAUTH2_ROUTES).map(({ method, path }) => `${method} ${path}`)).toEqual([
     'GET /api/oauth2/.well-known/openid-configuration', 'GET /api/oauth2/.well-known/jwks.json',

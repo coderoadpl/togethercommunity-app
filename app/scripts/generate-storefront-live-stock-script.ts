@@ -6,10 +6,12 @@ import { buildSync } from 'esbuild';
 
 const app = join(import.meta.dirname, '..');
 
+export const STOREFRONT_LIVE_STOCK_ENTRY_POINTS = ['apps/server/src/storefront-live-stock-client.ts'];
+
 export const generateStorefrontLiveStockScript = (): string => {
   const bundle = buildSync({
     absWorkingDir: app,
-    entryPoints: ['apps/server/src/storefront-live-stock-client.ts'],
+    entryPoints: STOREFRONT_LIVE_STOCK_ENTRY_POINTS,
     bundle: true,
     write: false,
     format: 'iife',

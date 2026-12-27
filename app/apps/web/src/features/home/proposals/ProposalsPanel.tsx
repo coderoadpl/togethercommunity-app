@@ -66,7 +66,7 @@ const pendingCards = (proposals: readonly ChangeProposalOwnerView[]): PendingCar
     });
   }
   const grouped: PendingCard[] = [...groups].map(([groupId, group]) => ({ kind: 'group', key: `group:${groupId}`, groupId, ...group }));
-  return [...singles, ...grouped].toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
+  return [...singles, ...grouped].sort((left, right) => left.createdAt.localeCompare(right.createdAt));
 };
 
 const SettledNotice = ({ outcome, onDismiss }: { outcome: SettledOutcome; onDismiss: () => void }) => {
@@ -266,7 +266,7 @@ const HistoryRow = ({ proposal, siblings }: { proposal: ChangeProposalOwnerView;
   const wholeGroup = useQuery({ ...actions.changeProposalGroup(proposal.groupId ?? ''), enabled: expanded && proposal.groupId !== null, staleTime: 0 });
   const found = wholeGroup.data?.group;
   const group = expanded && found !== undefined && matchesHistoryRow(found, proposal) ? found : null;
-  const members = group?.items.toSorted((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0)) ?? [];
+  const members = [...(group?.items ?? [])].sort((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0));
   const references = group === null ? undefined : groupReferences(members, { applied: group.status === 'applied' });
   const assetStale = mayBeStaleForMissingAsset(proposal);
   const besideNotApplicable = staleBesideNotApplicable(proposal, siblings);

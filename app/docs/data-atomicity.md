@@ -421,17 +421,26 @@ transaction's level.
   gives a serialization error once it commits, answered with `conflict`. A
   refused `transition` also answers `conflict` and rolls back the snapshot with
   its recipient copies.
-  One limit remains. A scheduled campaign that does not use a contact audience
-  can still be edited, and `updateContent` then stores a new product filter or
-  consent definition without taking a new snapshot: the tick reads recipients
-  with the new values, but only up to the last member of the old snapshot, and
-  a campaign whose old snapshot was empty finishes without sending.
+  Known limits include edits to a scheduled campaign that does not use a
+  contact audience. `updateContent` can store a new product filter or consent
+  definition without taking a new snapshot: the tick reads recipients with the
+  new values, but only up to the last member of the old snapshot, and a campaign
+  whose old snapshot was empty finishes without sending.
   `CampaignRepository.acquireLease` leases only a running campaign on which no
-  lease is in force. A campaign cancelled or paused just after the tick read it
-  as running is therefore not leased, and the tick ends without sending. When
-  the stop comes after the lease, `advanceCursor` refuses the next recipient,
-  whose delivery transaction rolls back, and the lease is cleared at the end of
-  the tick.
+  lease is in force. A campaign that is still paused or cancelled when that
+  statement runs is not leased. If a pause and resume both finish before lease
+  acquisition, the earlier tick may lease the current running campaign and send.
+  While a campaign remains stopped after a lease, `advanceCursor` refuses the
+  next recipient, whose delivery transaction rolls back, and that worker's
+  stopped lease is cleared at the end of the tick. This does not recall a
+  message from a dispatcher that already passed its campaign status check: each
+  such dispatcher can still deliver its current message after the stop, so
+  multiple dispatchers can each deliver one.
+  A successful resume queues a new tick through `enqueueCampaignTick`; the
+  development scheduler runs it as a microtask, and the production cron
+  scheduler treats that call as a no-op because it scans running campaigns.
+  As with scheduling a campaign, a scheduling failure is returned after the
+  successful state transition, without rolling the transition back.
 - Marketing outbox expiry: `MarketingOutboxRepository.expireUncertain` takes
   the tenant erasure lock first, at an explicit `READ COMMITTED`, and then
   closes the outbox rows, their sends and the campaign counters. Feedback takes

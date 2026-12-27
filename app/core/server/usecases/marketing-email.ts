@@ -854,9 +854,12 @@ export const pauseCampaign = async (
   const tenantId = staffTenantIdFrom(ctx, 'marketing:campaign:write');
   if (!tenantId.ok) return tenantId;
   const campaign = await findCampaignWithRun(deps.campaigns, tenantId.value, input.campaignId);
-  return transitionCampaign(ctx, campaign, input.resume === true ? 'running' : 'paused', deps, {
+  const transitioned = await transitionCampaign(ctx, campaign, input.resume === true ? 'running' : 'paused', deps, {
     pausedReason: input.resume === true ? null : 'Paused by staff', lockedUntil: null, lockedBy: null,
   });
+  if (!transitioned.ok || input.resume !== true) return transitioned;
+  const queued = await deps.scheduler.enqueueCampaignTick(tenantId.value, transitioned.value.id);
+  return queued.ok ? transitioned : queued;
 };
 
 export const cancelCampaign = async (

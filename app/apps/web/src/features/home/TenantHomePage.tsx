@@ -178,7 +178,8 @@ const PickTenant = ({
         {tenants.data?.dataResetEnvironment == null ? null : (
           <PlatformDataReset environment={tenants.data.dataResetEnvironment} />
         )}
-        {tenants.data?.canManageSignInClients === true ? <Button href={PLATFORM_SIGN_IN_CLIENTS_PATH}>{t.tenant.signInClientApprovals}</Button> : null}
+        {tenants.data?.canManageSignInClients === true && tenants.data.oidcIssuerOrigin !== undefined
+          ? <Button href={new URL(PLATFORM_SIGN_IN_CLIENTS_PATH, tenants.data.oidcIssuerOrigin).toString()}>{t.tenant.signInClientApprovals}</Button> : null}
         {tenants.data?.canCreateTenant ? (
           <Box component="form" onSubmit={submit} sx={{ mt: '1.5rem', display: 'grid', gap: '1rem' }}>
           <Typography variant="h2" component="h2">

@@ -428,6 +428,7 @@ export const tenantListOutputSchema = z.object({
   /** Non-null only for a platform owner on a disposable deployment. */
   dataResetEnvironment: z.string().min(1).nullable().default(null),
   oidcProviderEnabled: z.literal(true).optional(),
+  oidcIssuerOrigin: z.string().url().regex(/^https?:\/\//u).refine((value) => URL.parse(value)?.origin === value).optional(),
   canManageSignInClients: z.literal(true).optional(),
 });
 

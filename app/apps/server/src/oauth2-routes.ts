@@ -107,17 +107,19 @@ const token = async (c: Context<AppVars>, deps: RouteDeps, oauth2: OAuth2RouteDe
   const parsed = oauth2TokenForm(new URLSearchParams(form), authorization);
   if (!parsed.ok) return parsed.error === 'invalid_client' ? invalidClient() : jsonError(c, parsed.error);
   const input = parsed.value;
-  const client = await authenticateOAuth2Client(input, oauth2);
-  if (client === null) {
+  const failedAuthentication = async () => {
     const source = await rateLimit('oauth2-token:client-failure', `${input.clientId}:${clientIp(c, deps)}`, 5, deps);
     if (!source.ok) return tokenThrottle(source.error);
     const failures = await rateLimit('oauth2-token:client-failure-total', input.clientId, 30, deps);
     return failures.ok ? invalidClient() : tokenThrottle(failures.error);
-  }
+  };
+  const client = await authenticateOAuth2Client(input, oauth2);
+  if (client === null) return failedAuthentication();
   const rate = await rateLimit('oauth2-token:authenticated-client', client.id, 1000, deps);
   if (!rate.ok) return tokenThrottle(rate.error);
   const result = await exchangeOAuth2Token(input, client, oauth2);
-  return result.ok ? c.json(result.value) : jsonError(c, result.error);
+  if (result.ok) return c.json(result.value);
+  return result.error === 'invalid_client' ? failedAuthentication() : jsonError(c, result.error);
 };
 
 const userinfo = async (c: Context<AppVars>, oauth2: OAuth2RouteDeps) => {

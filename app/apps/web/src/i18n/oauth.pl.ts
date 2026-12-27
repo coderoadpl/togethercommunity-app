@@ -41,6 +41,7 @@ export const oauthPl: OAuthMessages = {
   previous: 'Poprzednia strona',
   next: 'Następna strona',
   providerDisabled: 'Aktywacja aplikacji jest wyłączona w tym środowisku.',
+  approvalsAtIssuer: 'Zatwierdzanie aplikacji jest dostępne tylko pod głównym adresem dostawcy logowania. Otwórz ten adres, aby kontynuować.',
   dnsNotFound: 'Nie znaleziono pasującego rekordu TXT. Sprawdź jego nazwę i wartość, a następnie spróbuj ponownie.',
   challengeExpired: 'Wartość TXT wygasła albo nie została wygenerowana. Wygeneruj nową wartość.',
   operatorEyebrow: 'Administracja platformą',

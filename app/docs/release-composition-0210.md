@@ -45,8 +45,9 @@ tables finish, including idle-in-transaction readers of either client registry a
 writers of accounts, sessions or workspaces. A queued exclusive lock can queue new
 readers too. Check blockers below; never terminate an unknown transaction blindly.
 Use tested positive `MIGRATION_LOCK_TIMEOUT_MS` and `MIGRATION_STATEMENT_TIMEOUT_MS`
-(lock shorter), plus an operator-agreed total pause budget. A 600 ms lock wait and
-30 s statement limit are rehearsal settings, not production timing promises.
+(lock shorter), plus an operator-agreed total pause budget. A 600 ms contention refusal and
+5 s normal lock limit, both with 30 s statements, are rehearsal settings, not
+production timing promises.
 Pin `MIGRATION_EXPECT_PENDING` to the single tag/hash above; if delivery cannot set
 it, manually compare every journal row/hash against NEW and enforce tested role
 timeouts. The runner's advisory-lock budget does not bound DDL waits; statement
@@ -64,10 +65,12 @@ SELECT id, created_at, hash FROM public.__drizzle_migrations ORDER BY created_at
 SELECT state, count(*) FROM sign_in_clients GROUP BY state ORDER BY state;
 SELECT tenant_id, count(*) AS custom_domains FROM tenant_domains
 WHERE kind = 'custom' GROUP BY tenant_id HAVING count(*) > 3 ORDER BY tenant_id;
-SELECT 'sign_in_clients' AS relation, count(*) AS rows,
-       pg_total_relation_size('sign_in_clients') AS bytes FROM sign_in_clients
-UNION ALL SELECT 'sign_in_client_events', count(*),
-       pg_total_relation_size('sign_in_client_events') FROM sign_in_client_events;
+SELECT 'sign_in_clients' AS relation, count(*) AS rows, pg_relation_size('sign_in_clients') AS heap_bytes,
+ pg_total_relation_size('sign_in_clients') AS total_bytes FROM sign_in_clients
+UNION ALL SELECT 'sign_in_client_events', count(*), pg_relation_size('sign_in_client_events'),
+ pg_total_relation_size('sign_in_client_events') FROM sign_in_client_events;
+SELECT relname, pg_total_relation_size(reltoastrelid) AS toast_bytes FROM pg_class
+WHERE oid IN ('sign_in_clients'::regclass, 'sign_in_client_events'::regclass);
 ```
 
 ```sql
@@ -129,8 +132,8 @@ Before an application rollback, freeze/drain domain and client changes, retain d
 and client inventories, stop/drain NEW and recheck immediately before OLD serves:
 **zero active clients and no workspace above three custom domains**. OLD cannot
 parse active clients; it lists domains but enforces the old three-domain add limit.
-Do not delete domains or
-retire clients with ad hoc SQL to make a check pass; that loses intent or OAuth cleanup.
+Do not delete domains or retire clients with ad hoc SQL to make a check pass;
+that loses intent or OAuth cleanup.
 Pending/retired clients and pre-existing domain lists remain compatible. OLD serves
 alone, provider unset; repeat sign-in/out, course, free-order, domain and 404 probes.
 Keep 0210's schema and journal intact; do not invoke OLD's migrator with NEW pending

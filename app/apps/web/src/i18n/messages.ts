@@ -2123,6 +2123,8 @@ export interface Messages {
       partialFullInfoTitle: string;
       partialFullInfoBody: string;
       partialFullRunningInfoTitle: string;
+      partialFullUnverifiedInfoTitle: string;
+      partialFullUnverifiedInfoBody: string;
       partialFullRunningInfoBody: string;
       reasonPlaceholder: string;
       reasonCount: (params: { count: number; max: number }) => string;
@@ -2136,8 +2138,10 @@ export interface Messages {
       consequenceAccessEnds: string;
       consequenceAccessStays: string;
       consequenceAccessMayContinue: string;
+      consequenceAccessUnverified: string;
       consequenceSubscriptionCancelled: string;
       consequenceSubscriptionRunning: string;
+      consequenceSubscriptionUnverified: string;
       consequenceSubscriptionRunningHint: string;
       consequenceRestock: (params: { units: string }) => string;
       consequenceRestockAndRemove: (params: { units: string }) => string;
@@ -2146,6 +2150,7 @@ export interface Messages {
       consequenceStaysOnPackingList: string;
       consequenceLabel: string;
       consequenceLabelHint: string;
+      consequenceStatusUnverified: string;
       consequenceStatusFull: string;
       consequenceStatusPartial: string;
       consequenceLaterRemainder: (params: { amount: string }) => string;

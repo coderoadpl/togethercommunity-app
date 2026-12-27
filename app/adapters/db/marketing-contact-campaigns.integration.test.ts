@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { addMarketingListContacts, createMarketingList, createCampaign, scheduleCampaign, campaignTick, dispatchMarketingOutbox, updateMarketingCampaign, pauseCampaign, cancelCampaign } from '#core/server/index.js';
 import type { ContactCampaignAudience } from '#core/domain/index.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
-import { createContactCampaignFixture } from './marketing-contact-campaign-test-fixture.js';
+import { campaignBarrier, createContactCampaignFixture } from './marketing-contact-campaign-test-fixture.js';
 import { deliveryCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
 import { directoryValue } from './marketing-contact-test-fixture.js';
 import { campaignSends, campaigns, marketingOutbox, unsubscribeTokens, members, marketingContacts, marketingCampaignAudienceContacts, marketingCampaignAudienceSnapshots } from './schema.js';
@@ -55,7 +55,38 @@ describe('contact campaign materialization and delivery', () => {
   });
   it('excludes archived contacts at dispatch and prevents competing workers from duplicating sends', async () => {
     const { campaign, contact } = await setup();
-    const results = await Promise.all([enumerate(campaign.id), enumerate(campaign.id)]);
+    const bothRead = campaignBarrier();
+    const firstLeased = campaignBarrier();
+    const secondFinished = campaignBarrier();
+    let reads = 0;
+    const worker = (first: boolean) => campaignTick(deliveryWorkerCtx(), {
+      campaignId: campaign.id, workerId: first ? 'first' : 'second', tickSeconds: 50,
+    }, withWorkspaceEmailTransport({ ...fixture.deps,
+      campaigns: { ...fixture.deps.campaigns,
+        findById: async (tenantId, campaignId) => {
+          const read = await fixture.deps.campaigns.findById(tenantId, campaignId);
+          if (read?.status === 'scheduled') {
+            if (++reads === 2) bothRead.resolve();
+            await bothRead.promise;
+            if (!first) await firstLeased.promise;
+          }
+          return read;
+        },
+        acquireLease: async (tenantId, campaignId, input) => {
+          const leased = await fixture.deps.campaigns.acquireLease(tenantId, campaignId, input);
+          if (first) {
+            firstLeased.resolve();
+            await secondFinished.promise;
+          }
+          return leased;
+        },
+      },
+      marketingOutbox: { ...fixture.deps.marketingOutbox, claim: async () => null },
+    }));
+    const first = worker(true);
+    const second = worker(false).finally(() => { secondFinished.resolve(); });
+    const results = await Promise.all([first, second]);
+    expect(results.map((result) => directoryValue(result).leased)).toEqual([true, false]);
     expect(results.every((result) => result.ok)).toBe(true);
     expect(await fixture.db.select().from(campaignSends)).toHaveLength(1);
     await fixture.directory.contacts.archive('delivery-a', { contactId: contact.id, archivedAt: DELIVERY_NOW });

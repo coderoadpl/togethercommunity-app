@@ -7,6 +7,12 @@ import { createMarketingContactCampaignTransaction } from './marketing-contact-c
 import { createMarketingAudienceRepository } from './marketing-repositories.js';
 import { createSchedulerRunRepository } from './scheduler-runs.js';
 
+export const campaignBarrier = () => {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+};
+
 export const createContactCampaignFixture = async () => {
   const fixture = await createDeliveryFixture();
   const infrastructure = { clock: fixture.deps.clock, ids: fixture.deps.ids, hmac: fixture.deps.hmac, contentHash: createContentHash(), logger: { warn: () => undefined } };

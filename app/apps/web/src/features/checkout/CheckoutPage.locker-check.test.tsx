@@ -39,7 +39,11 @@ describe('synchronous locker submission hold', () => {
     const check = deferred<LockerCheck | null>();
     const input = holdInput({ checkLocker: vi.fn(() => check.promise) });
     const { result } = renderHook(() => useLockerHold(input));
-    act(() => { result.current.submit(); result.current.submit(); });
+    act(() => {
+      result.current.submit();
+      expect(result.current.isHolding()).toBe(true);
+      result.current.submit();
+    });
     expect(result.current.holding).toBe(true);
     await act(async () => { check.resolve(foundLocker); });
     expect(input.checkLocker).toHaveBeenCalledOnce();
@@ -59,9 +63,12 @@ describe('synchronous locker submission hold', () => {
     await act(async () => { result.current.submit(); });
     expect(result.current.holding).toBe(false);
     const accepted = outcome === 'found' || outcome === 'unavailable' || outcome === 'empty';
+    expect(result.current.failed).toBe(outcome === 'error' || outcome === 'throw');
     expect(input.proceed).toHaveBeenCalledTimes(accepted ? 1 : 0);
     await act(async () => { result.current.submit(); });
     expect(checkLocker).toHaveBeenCalledTimes(2);
+    expect(result.current.failed).toBe(false);
+    expect(result.current.isHolding()).toBe(false);
     expect(input.proceed).toHaveBeenCalledTimes(accepted ? 2 : 1);
   });
 

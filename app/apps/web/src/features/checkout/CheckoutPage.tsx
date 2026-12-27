@@ -432,6 +432,25 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const purchaseRequestKey = JSON.stringify({ request: purchaseRequest(), buyerEmail: buyerEmail?.trim().toLowerCase(), selectedCurrency, selectedAmountCents, returnUrl, attribution: attributionFromSearchParams(search), payableCents, testEnabled, stripeConfigured, publishableKey, changingMode: testSession.isPending, inlineAvailable });
   const inlineSessionMatches = checkoutSession.data?.clientSecret !== undefined && inlineSessionRequestKey.current === purchaseRequestKey;
   const inlineClientSecret = inlineSessionMatches ? checkoutSession.data?.clientSecret : undefined;
+  const cancelInline = async () => {
+    const generation = checkoutSession.data?.inlineGeneration;
+    if (!inlineSessionMatches || generation === undefined || !inline.lock.acquire()) return;
+    setInlineError(null);
+    try {
+      const result = await inline.retireSession(generation);
+      if (!result.retired) {
+        setInlineError(t.errors.messageUnknown);
+        return;
+      }
+      inlineSessionRequestKey.current = null;
+      inlineConfirm.current = null;
+      checkoutSession.reset();
+    } catch {
+      setInlineError(t.errors.messageUnknown);
+    } finally {
+      inline.lock.release();
+    }
+  };
   useLayoutEffect(() => {
     if (inline.confirming || inlineSessionRequestKey.current === null || inlineSessionRequestKey.current === purchaseRequestKey) return;
     inlineSessionRequestKey.current = null;
@@ -450,7 +469,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     if (refusal !== null) dispatchCheckout({ type: 'lockerCheckChanged', check: refusal });
   };
   const simulate = () => {
-    if (simulationStarted.current || inlineSessionRequestKey.current !== null) return;
+    if (simulationStarted.current || inlineSessionRequestKey.current !== null || lockerHold.isHolding()) return;
     simulationStarted.current = true;
     simulatePurchase.mutate({ email: buyerEmail ?? email, ...purchaseRequest() }, { onError: refuseLocker(checkoutState.pickupPointCode) });
   };
@@ -499,7 +518,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   });
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (payDisabled) return;
+    if (payDisabled || simulationStarted.current) return;
     if (inlineSessionMatches) {
       if (inlineConfirm.current === null) setInlineError(t.checkout.inlineLoading);
       else void inlineConfirm.current();
@@ -1134,6 +1153,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
         messages={(
           <>
             {paymentUnavailable ? <Alert severity="error">{t.checkout.paymentUnavailable}</Alert> : null}
+            {lockerHold.failed ? <Alert severity="error">{t.errors.messageUnknown}</Alert> : null}
             {inline.unavailable && inlineOffered ? <Alert severity="info">{t.checkout.inlineUnavailable}</Alert> : null}
             {inlineError === null ? null : <Alert severity="error">{inlineError}</Alert>}
             {checkoutSession.isError && !stripeTermsRefused(checkoutSession.error) && !lockerRefusalError(checkoutSession.error)
@@ -1145,10 +1165,13 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       />
       {simulationOffered ? (
         <Stack useFlexGap spacing="0.35rem">
+          {inlineSessionMatches ? <Button type="button" variant="text" disabled={inline.confirming} onClick={() => { void cancelInline(); }}>
+            {t.common.cancel}
+          </Button> : null}
           <Button
             type="button"
             variant="outlined"
-            disabled={priceBlocked || couponResolving || soldOut || delivery.status === 'incomplete' || personalization.blocked || pending}
+            disabled={priceBlocked || couponResolving || soldOut || delivery.status === 'incomplete' || personalization.blocked || pending || inlineSessionMatches}
             onClick={simulate}
           >
             {payableCents === 0

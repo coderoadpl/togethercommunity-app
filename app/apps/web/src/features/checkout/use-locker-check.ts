@@ -61,8 +61,9 @@ export interface LockerHoldInput {
   proceed: ProceedToCheckout;
 }
 
-export const useLockerHold = (input: LockerHoldInput): { holding: boolean; submit: () => void } => {
+export const useLockerHold = (input: LockerHoldInput): { holding: boolean; failed: boolean; isHolding: () => boolean; submit: () => void } => {
   const [heldCode, setHeldCode] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
   const held = useRef<{ code: string; requestKey: string } | null>(null);
   const latest = useRef<LockerHoldInput | null>(input);
   useEffect(() => {
@@ -79,6 +80,7 @@ export const useLockerHold = (input: LockerHoldInput): { holding: boolean; submi
   }, []);
   const submit = () => {
     if (held.current !== null || !input.ready) return;
+    setFailed(false);
     const code = submitLockerCheckDue(input.state, input.delivery);
     if (code === null) {
       input.proceed();
@@ -92,10 +94,14 @@ export const useLockerHold = (input: LockerHoldInput): { holding: boolean; submi
       held.current = null;
       setHeldCode(null);
       const current = latest.current;
-      if (current === null || check === undefined || check?.status === 'rejected' || !current.ready || current.requestKey !== hold.requestKey ||
+      if (current === null || !current.ready || current.requestKey !== hold.requestKey ||
         deliveryPickupPointCode(current.delivery) !== code) return;
-      current.proceed();
+      if (check === undefined) {
+        setFailed(true);
+        return;
+      }
+      if (check?.status !== 'rejected') current.proceed();
     });
   };
-  return { holding: heldCode !== null, submit };
+  return { holding: heldCode !== null, failed, isHolding: () => held.current !== null, submit };
 };

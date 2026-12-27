@@ -1,4 +1,5 @@
 import { furgonetkaCheckoutMapSchema } from '#core/domain/furgonetka.js';
+import { parsedUrl } from '#core/domain/web-address.js';
 import { publicSurfaceMapSchema } from '#core/domain/surface-domain.js';
 import { tenantTeamMemberSchema, tenantTeamOrganizationSchema, addTenantAdminInputSchema, removeTenantAdminInputSchema } from '#core/domain/index.js';
 import { createShopManagementKeyInputSchema, shopManagementKeyEventSchema, shopManagementKeyPublicSchema } from '#core/domain/index.js';
@@ -428,7 +429,7 @@ export const tenantListOutputSchema = z.object({
   /** Non-null only for a platform owner on a disposable deployment. */
   dataResetEnvironment: z.string().min(1).nullable().default(null),
   oidcProviderEnabled: z.literal(true).optional(),
-  oidcIssuerOrigin: z.string().url().regex(/^https?:\/\//u).refine((value) => URL.parse(value)?.origin === value).optional(),
+  oidcIssuerOrigin: z.string().url().regex(/^https?:\/\//u).refine((value) => parsedUrl(value)?.origin === value).optional(),
   canManageSignInClients: z.literal(true).optional(),
 });
 

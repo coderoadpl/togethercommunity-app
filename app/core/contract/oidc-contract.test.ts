@@ -42,6 +42,20 @@ it('preserves a public issuer origin in workspace listings without accepting a p
   }
 });
 
+it('validates workspace listings without the newer URL.parse API', () => {
+  const descriptor = Object.getOwnPropertyDescriptor(URL, 'parse');
+  try {
+    Reflect.deleteProperty(URL, 'parse');
+    expect('parse' in URL).toBe(false);
+    const listing = { tenants: [], canCreateTenant: false, oidcProviderEnabled: true, oidcIssuerOrigin: 'https://issuer.example.test' };
+    expect(tenantListOutputSchema.parse(listing).oidcIssuerOrigin).toBe(listing.oidcIssuerOrigin);
+    expect(tenantListOutputSchema.safeParse({ ...listing, oidcIssuerOrigin: 'https://issuer.example.test/api/oauth2' }).success).toBe(false);
+    expect(tenantListOutputSchema.safeParse({ ...listing, oidcIssuerOrigin: 'invalid' }).success).toBe(false);
+  } finally {
+    if (descriptor !== undefined) Object.defineProperty(URL, 'parse', descriptor);
+  }
+});
+
 it('pins the discovery, authorization, consent, token and userinfo paths and verbs', () => {
   expect(Object.values(OAUTH2_ROUTES).map(({ method, path }) => `${method} ${path}`)).toEqual([
     'GET /api/oauth2/.well-known/openid-configuration', 'GET /api/oauth2/.well-known/jwks.json',

@@ -4,6 +4,25 @@ import { marketingSignupFormInputSchema, marketingSignupSubmissionSchema } from 
 
 const form = { slug: 'weekly-news', name: 'Weekly news', consentDefinitionId: 'newsletter', successText: { en: 'Thank you', pl: 'Thank you' } };
 describe('signup form boundaries', () => {
+  it('validates a public signup form definition without newer URL functions', () => {
+    const descriptors = ['canParse', 'parse'].map((name) => [name, Object.getOwnPropertyDescriptor(URL, name)] as const);
+    try {
+      for (const [name] of descriptors) Reflect.deleteProperty(URL, name);
+      expect('canParse' in URL || 'parse' in URL).toBe(false);
+      const definition = { ...form, redirectUrl: 'https://example.org/thanks', allowedOrigins: ['https://example.org'] };
+      expect(marketingSignupFormInputSchema.parse(definition)).toMatchObject(definition);
+      for (const redirectUrl of ['invalid', 'http://example.org', 'https://user:password@example.org']) {
+        expect(marketingSignupFormInputSchema.safeParse({ ...definition, redirectUrl }).success).toBe(false);
+      }
+      for (const origin of ['https://example.org/', 'https://example.org/path', 'https://*.example.org', 'invalid']) {
+        expect(marketingSignupFormInputSchema.safeParse({ ...definition, allowedOrigins: [origin] }).success).toBe(false);
+      }
+    } finally {
+      for (const [name, descriptor] of descriptors) {
+        if (descriptor !== undefined) Object.defineProperty(URL, name, descriptor);
+      }
+    }
+  });
   it('normalizes email and limits optional display names', () => {
     expect(marketingSignupSubmissionSchema.parse({ email: ' Reader@Example.org ', token: 't'.repeat(32) }).email).toBe('reader@example.org');
     expect(marketingSignupSubmissionSchema.safeParse({ email: 'reader@example.org', token: 't'.repeat(32), displayName: 'a'.repeat(121) }).success).toBe(false);

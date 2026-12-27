@@ -12,6 +12,7 @@ import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
 import { DashboardPanel } from './DashboardPanel.js';
 import { PanelContextProvider } from './panel-context.js';
+import { activeSubsection, studioSubsections } from './studio-navigation.js';
 import { heldInvoice } from './sales/sales-test-fixtures.js';
 
 const heldOrder = (id: string): OrderListItem => ({
@@ -56,6 +57,37 @@ const renderDashboard = async (role: 'owner' | 'admin' = 'owner', aside = false,
 };
 
 describe('DashboardPanel', () => {
+  it('starts Studio navigation without copying array methods and preserves destination order', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'toSorted');
+    const destinations = studioSubsections(en).products ?? [];
+    const before = [...destinations];
+    Object.freeze(destinations);
+    try {
+      Reflect.deleteProperty(Array.prototype, 'toSorted');
+      expect('toSorted' in Array.prototype).toBe(false);
+      expect(activeSubsection('/panel/products/sales-links/example', destinations)).toBe('/panel/products/sales-links');
+      expect(activeSubsection('/other', destinations)).toBe(false);
+      expect(destinations).toEqual(before);
+    } finally {
+      if (descriptor !== undefined) Object.defineProperty(Array.prototype, 'toSorted', descriptor);
+    }
+  });
+
+  it('starts the dashboard without copying array methods and keeps newest members first', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'toSorted');
+    try {
+      Reflect.deleteProperty(Array.prototype, 'toSorted');
+      expect('toSorted' in Array.prototype).toBe(false);
+      setup();
+      await renderDashboard();
+      const rows = await screen.findAllByTestId('dashboard-member-row');
+      expect(rows).toHaveLength(5);
+      expect(rows[0]).toHaveAttribute('href', '/panel/members/m6');
+      expect(entries.map(({ id }) => id)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7']);
+    } finally {
+      if (descriptor !== undefined) Object.defineProperty(Array.prototype, 'toSorted', descriptor);
+    }
+  });
   it('uses four balanced KPIs and separates currencies instead of adding them', async () => {
     setup();
     await renderDashboard();

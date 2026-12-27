@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { HOSTED_CART_PATH, type PublicShippingRate } from '#core/domain/index.js';
+import { HOSTED_CART_PATH, configureFurgonetkaSchema, type PublicShippingRate } from '#core/domain/index.js';
 import { actions } from '../../api.js';
 import { HostSurfacesContext, type HostSurfaces } from '../../host-surfaces.js';
 import { en } from '../../i18n/en.js';
@@ -66,6 +66,28 @@ afterEach(() => {
 });
 
 describe.each(['single product', 'hosted cart'] as const)('Furgonetka map in %s checkout', (checkout) => {
+  it('accepts a pickup-point map configuration and starts checkout without newer URL functions', async () => {
+    const descriptors = ['canParse', 'parse'].map((name) => [name, Object.getOwnPropertyDescriptor(URL, name)] as const);
+    try {
+      for (const [name] of descriptors) Reflect.deleteProperty(URL, name);
+      expect('canParse' in URL || 'parse' in URL).toBe(false);
+      expect(configureFurgonetkaSchema.parse({ slot: 'production', map: { origin: 'https://checkout.example.test', apiKey: 'example-map-key' } }).map)
+        .toEqual({ origin: 'https://checkout.example.test', apiKey: 'example-map-key' });
+      for (const origin of ['invalid', 'http://checkout.example.test', 'https://checkout.example.test/', 'https://user:password@checkout.example.test']) {
+        expect(configureFurgonetkaSchema.safeParse({ slot: 'production', map: { origin, apiKey: 'example-map-key' } }).success).toBe(false);
+      }
+      serve();
+      renderCheckout(checkout);
+      await userEvent.click(await screen.findByRole('radio', { name: /^DPD pickup/u }));
+      expect(await screen.findByRole('button', mapButton)).toBeVisible();
+      expect(pointInput()).toBeVisible();
+      expect(script()).toBeNull();
+    } finally {
+      for (const [name, descriptor] of descriptors) {
+        if (descriptor !== undefined) Object.defineProperty(URL, name, descriptor);
+      }
+    }
+  });
   it('inserts the vendor script only after a live buyer picks a point rate and opens the map', async () => {
     vi.stubGlobal('WebGL2RenderingContext', vi.fn());
     serve();

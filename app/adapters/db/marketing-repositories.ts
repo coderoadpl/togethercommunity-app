@@ -578,7 +578,7 @@ export const createCampaignRepository = (db: Db): CampaignRepository => ({
     .where(runningAndLeasedTo(tenantId, campaignId, input.workerId))
     .returning({ id: campaigns.id })).length > 0, READ_COMMITTED),
   acquireLease: async (tenantId, campaignId, input) => (await db.update(campaigns).set({ lockedBy: input.workerId, lockedUntil: input.lockedUntil }).where(and(
-    eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId),
+    eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId), eq(campaigns.status, 'running'),
     or(isNull(campaigns.lockedUntil), lte(campaigns.lockedUntil, input.now)),
   )).returning({ id: campaigns.id })).length > 0,
   advanceCursor: async (tenantId, campaignId, input) => {

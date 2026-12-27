@@ -404,15 +404,34 @@ describe.each(['database', 'in-memory'] as const)('campaign writes of the %s rep
     return operation(deps);
   };
 
-  it.each(['draft', 'scheduled', 'paused', 'cancelled', 'finished'] as const)('takes or renews an expired lease on a %s campaign before the running-state guard', async (status) => {
-    const repository = await repositoryWith({ status, sent: 17, failed: 3, skipped: 5, errorCount: 2, cursorContactId: 'preserved-cursor' });
-    const stored = await repository.findById(TENANT, CAMPAIGN);
+  describe.each([
+    ['without a lease', { lockedBy: null, lockedUntil: null }],
+    ['with its expired lease', { lockedBy: WORKER, lockedUntil: DELIVERY_NOW }],
+    ['with another worker\'s expired lease', { lockedBy: 'other-worker', lockedUntil: DELIVERY_NOW }],
+  ])('lease acquisition %s', (_description, storedLease) => {
+    it.each(['draft', 'scheduled', 'paused', 'cancelled', 'finished'] as const)('refuses a %s campaign without changing it', async (status) => {
+      const repository = await repositoryWith({ status, ...storedLease, sent: 17, failed: 3, skipped: 5, errorCount: 2, cursorContactId: 'preserved-cursor' });
+      const stored = await repository.findById(TENANT, CAMPAIGN);
+      const lease = { workerId: WORKER, now: DELIVERY_NOW, lockedUntil: LEASED_UNTIL };
+
+      expect(await repository.acquireLease('delivery-b', CAMPAIGN, lease)).toBe(false);
+      expect(await repository.acquireLease(TENANT, CAMPAIGN, lease)).toBe(false);
+      expect(await repository.findById(TENANT, CAMPAIGN)).toEqual(stored);
+      expect(await repository.findRunNumber(TENANT, CAMPAIGN)).toBe(0);
+    });
+  });
+
+  it('takes an available running lease, refuses an active lease, and takes it again at expiry', async () => {
+    const repository = await repositoryWith({ status: 'running' });
     const lease = { workerId: WORKER, now: DELIVERY_NOW, lockedUntil: LEASED_UNTIL };
 
     expect(await repository.acquireLease('delivery-b', CAMPAIGN, lease)).toBe(false);
     expect(await repository.acquireLease(TENANT, CAMPAIGN, lease)).toBe(true);
+    expect(await repository.acquireLease(TENANT, CAMPAIGN, lease)).toBe(false);
+    expect(await repository.acquireLease(TENANT, CAMPAIGN, { ...lease, workerId: 'other-worker' })).toBe(false);
     expect(await repository.acquireLease(TENANT, CAMPAIGN, { ...lease, now: LEASED_UNTIL, lockedUntil: TOMORROW })).toBe(true);
-    expect(await repository.findById(TENANT, CAMPAIGN)).toEqual({ ...stored, lockedBy: WORKER, lockedUntil: TOMORROW });
+    expect(await repository.acquireLease(TENANT, CAMPAIGN, { ...lease, workerId: 'other-worker', now: TOMORROW, lockedUntil: TOMORROW })).toBe(true);
+    expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject({ status: 'running', lockedBy: 'other-worker', lockedUntil: TOMORROW });
   });
 
   it.each<[string, string, StaffChange, StaffChange, Partial<typeof campaigns.$inferInsert>, Partial<Campaign>]>([
@@ -456,12 +475,13 @@ describe.each(['database', 'in-memory'] as const)('campaign writes of the %s rep
   });
 
   it('writes only the named columns of a transition', async () => {
-    const repository = await repositoryWith({ status: 'scheduled', sendAt: DELIVERY_NOW, sent: 3 });
+    const progress = { sent: 17, failed: 3, skipped: 5, errorCount: 2, cursorContactId: 'preserved-cursor' };
+    const repository = await repositoryWith({ status: 'scheduled', sendAt: DELIVERY_NOW, ...progress });
     const read = { ...firstRun, status: 'scheduled' as const, sendAt: DELIVERY_NOW };
 
     expect(await repository.transition('delivery-b', CAMPAIGN, read, { status: 'cancelled' })).toBeNull();
     expect(await repository.transition(TENANT, CAMPAIGN, read, { status: 'cancelled' }))
-      .toMatchObject({ status: 'cancelled', sendAt: DELIVERY_NOW, sent: 3, subject: 'News' });
+      .toMatchObject({ status: 'cancelled', sendAt: DELIVERY_NOW, ...progress, subject: 'News' });
   });
 
   it.each([
@@ -481,6 +501,8 @@ describe.each(['database', 'in-memory'] as const)('campaign writes of the %s rep
 
   it.each([
     ['a paused campaign', { ...leased, status: 'paused' as const }],
+    ['a cancelled campaign', { ...leased, status: 'cancelled' as const }],
+    ['a finished campaign', { ...leased, status: 'finished' as const }],
     ['a campaign leased to another worker', { ...leased, lockedBy: 'other-worker' }],
     ['a campaign without a lease', { ...leased, lockedBy: null, lockedUntil: null }],
   ])('neither releases nor finishes %s', async (_campaign, stored) => {
@@ -492,15 +514,17 @@ describe.each(['database', 'in-memory'] as const)('campaign writes of the %s rep
   });
 
   it('releases and finishes a running campaign for the worker that holds its lease', async () => {
-    const repository = await repositoryWith(leased);
+    const progress = { sent: 17, failed: 3, skipped: 5, errorCount: 2, cursorContactId: 'preserved-cursor' };
+    const repository = await repositoryWith({ ...leased, ...progress });
 
     expect(await repository.finish('delivery-b', CAMPAIGN, finish)).toBe(false);
+    expect(await repository.releaseLease('delivery-b', CAMPAIGN, release)).toBe(false);
     expect(await repository.releaseLease(TENANT, CAMPAIGN, release)).toBe(true);
     expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject({ status: 'running', lockedBy: null, lockedUntil: DELIVERY_NOW });
     expect(await repository.acquireLease(TENANT, CAMPAIGN, { workerId: WORKER, now: DELIVERY_NOW, lockedUntil: LEASED_UNTIL })).toBe(true);
     expect(await repository.finish(TENANT, CAMPAIGN, finish)).toBe(true);
     expect(await repository.findById(TENANT, CAMPAIGN))
-      .toMatchObject({ status: 'finished', finishedAt: DELIVERY_NOW, lockedBy: null, lockedUntil: null });
+      .toMatchObject({ ...progress, status: 'finished', finishedAt: DELIVERY_NOW, lockedBy: null, lockedUntil: null });
   });
 
   it.each([

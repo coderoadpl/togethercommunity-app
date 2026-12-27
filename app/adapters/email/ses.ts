@@ -124,13 +124,14 @@ export const createSesEmailPort = (
         }
         return ok({ messageId: output.MessageId });
       } catch (cause) {
-        if (settings.configurationRecovery !== undefined
+        const failure = sesSendFailure(cause);
+        if (failure.kind === 'blocked' && settings.configurationRecovery !== undefined
           && typeof cause === 'object' && cause !== null && 'name' in cause
           && (cause.name === 'ConfigurationSetDoesNotExistException' || cause.name === 'EventDestinationDoesNotExistException')) {
           await settings.configurationRecovery.repair(settings.configurationRecovery.tenantId);
           return err(emailSendError(integrationUnavailable('SES transactional configuration was missing; retry this message through the outbox'), { kind: 'blocked' }));
         }
-        return err(emailSendError(internal(`Could not send SES email: ${String(cause)}`), sesSendFailure(cause)));
+        return err(emailSendError(internal(`Could not send SES email: ${String(cause)}`), failure));
       }
     },
   };

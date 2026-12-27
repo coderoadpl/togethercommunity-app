@@ -1,3 +1,4 @@
+import { isRedactedAuthEmailKind } from '#core/domain/email-outbox.js';
 import {
   consumeUnsubscribeToken,
   deriveCampaignResults,
@@ -1046,6 +1047,9 @@ export class InMemorySuppressionRepository implements SuppressionRepository {
   }
 }
 
+const dispatchableFakeEmail = (row: EmailOutboxItem): boolean => !(typeof row.payload === 'object' && row.payload !== null
+  && 'kind' in row.payload && typeof row.payload.kind === 'string' && isRedactedAuthEmailKind(row.payload.kind));
+
 export interface InMemoryEmailOutboxItem extends EmailOutboxItem {
   nextAttemptAt: string;
   status: 'queued' | 'sending' | 'sent' | 'failed';
@@ -1091,8 +1095,12 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
   }
 
   async deferTenant(tenantId: string, input: { now: string; nextAttemptAt: string; attemptsCap: number }): Promise<void> {
-    for (const row of this.items) if (row.tenantId === tenantId && row.nextAttemptAt <= input.now && row.attempts < 2_147_483_647
-      && (row.status === 'queued' || (row.status === 'failed' && row.attempts < input.attemptsCap))) row.nextAttemptAt = input.nextAttemptAt;
+    for (const row of this.items) if (row.tenantId === tenantId && dispatchableFakeEmail(row) && row.nextAttemptAt <= input.now && row.attempts < 2_147_483_647
+      && (row.status === 'queued' || (row.status === 'failed' && row.attempts < input.attemptsCap))) {
+      if (row.status === 'failed') row.hadAmbiguousSend = true;
+      row.status = 'queued';
+      row.nextAttemptAt = input.nextAttemptAt;
+    }
   }
 
   async claimBatch(input: Parameters<EmailOutboxRepository['claimBatch']>[0]): Promise<Result<EmailOutboxItem[], AppError>> {
@@ -1102,7 +1110,7 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
       row.status = row.attempts >= input.attemptsCap ? 'failed' : 'queued';
       row.nextAttemptAt = input.now;
     }
-    const claimed = this.items.filter((row) => row.attempts < 2_147_483_646 && row.nextAttemptAt <= input.now
+    const claimed = this.items.filter((row) => dispatchableFakeEmail(row) && row.attempts < 2_147_483_646 && row.nextAttemptAt <= input.now
       && !input.excludedIds?.includes(row.id) && (row.tenantId === null || !input.excludedTenantIds?.includes(row.tenantId))
       && (row.status === 'queued' && (row.hadAmbiguousSend === false || row.attempts < input.attemptsCap)
         || row.status === 'failed' && row.attempts < input.attemptsCap))
@@ -1110,7 +1118,7 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
       .slice(0, input.limit);
     const items = claimed.map((row) => ({ ...structuredClone(row), hadAmbiguousSend: row.status === 'failed' || (row.hadAmbiguousSend ?? row.attempts > 0) }));
     for (const row of claimed) {
-      const retry = row.status === 'failed';
+      const retry = row.attempts > 0;
       row.status = 'sending';
       row.nextAttemptAt = input.now;
       row.hadAmbiguousSend = true;
@@ -1142,9 +1150,10 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
     return ok(items);
   }
 
-  async markSent(input: { id: string; sentAt: string; sesMessageId: string; transport: TransactionalEmailTransport; runId: string }): Promise<Result<void, AppError>> {
+  async markSent(input: Parameters<EmailOutboxRepository['markSent']>[0]): Promise<Result<void, AppError>> {
     const found = this.items.find((row) => row.id === input.id);
     if (found !== undefined) {
+      if (found.status === 'sending' && found.attempts === input.claimedAttempts && input.hadAmbiguousSend !== undefined) found.hadAmbiguousSend = input.hadAmbiguousSend;
       found.status = 'sent';
       found.sesMessageId = input.sesMessageId;
       found.transport = input.transport;
@@ -1166,7 +1175,7 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
 
   async markFailed(input: Parameters<EmailOutboxRepository['markFailed']>[0]): Promise<Result<{ redacted: boolean }, AppError>> {
     const found = this.items.find((row) => row.id === input.id);
-    if (found !== undefined && found.status === 'sending' && found.attempts === input.attempts - 1) {
+    if (found === undefined || found.status !== 'sending' || found.attempts !== input.attempts - 1) return ok({ redacted: true });
       found.status = input.retryable === true ? 'queued' : 'failed';
       found.attempts = input.attempts;
       found.nextAttemptAt = input.nextAttemptAt;
@@ -1190,7 +1199,6 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
           createdAt: input.failedAt,
         }));
       }
-    }
     return ok({ redacted: false });
   }
 
@@ -1218,7 +1226,7 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
   async hasPendingForTenant(tenantId: string): Promise<boolean> {
     return this.items.some(
       (row) =>
-        row.tenantId === tenantId &&
+        row.tenantId === tenantId && dispatchableFakeEmail(row) &&
         (row.status === 'queued' ||
           row.status === 'sending' ||
           (row.status === 'failed' && row.attempts < this.attemptsCap)),

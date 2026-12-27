@@ -21,7 +21,7 @@ beforeAll(async () => {
 afterAll(async () => { await database.close(); });
 
 describe.each(['memory', 'postgres'] as const)('transactional daily quota regression (%s)', (repository) => {
-  it('records the current loss after five attempts during a one-hour provider refusal', async () => {
+  it('delivers exactly once after a one-hour provider quota refusal', async () => {
     const events = repository === 'memory' ? new InMemoryEmailEventRepository() : createEmailEventRepository(database.db);
     const emailOutbox = repository === 'memory' ? new InMemoryEmailOutboxRepository() : createEmailOutboxRepository(database.db);
     const runs = repository === 'memory' ? new InMemorySchedulerRunRepository() : createSchedulerRunRepository(database.db);
@@ -57,8 +57,8 @@ describe.each(['memory', 'postgres'] as const)('transactional daily quota regres
       now = Date.parse(NOW) + minute * 60_000;
       expect((await dispatchEmailBatch(deps)).ok).toBe(true);
     }
-    expect(calls).toBe(5);
-    expect(accepted).toBe(0);
+    expect(calls).toBe(2);
+    expect(accepted).toBe(1);
     expect(await emailOutbox.claimBatch({ now: new Date(now).toISOString(), limit: 10, attemptsCap: 5, runId: 'after-recovery' })).toEqual({ ok: true, value: [] });
   });
 });

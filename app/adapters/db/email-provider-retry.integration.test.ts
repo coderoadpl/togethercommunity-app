@@ -1,0 +1,292 @@
+import { eq, sql } from 'drizzle-orm';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { emailSendError, err, internal, ok, type EmailOutboxPayload, type EmailSendFailure } from '#core/domain/index.js';
+import type { TransactionalEmailSender } from '#core/server/ports.js';
+import { dispatchEmailBatch } from '#core/server/usecases/dispatch-email-batch.js';
+import { InMemoryEmailEventRepository, InMemoryEmailOutboxRepository, InMemorySchedulerRunRepository } from '#core/server/testing/marketing-fakes.js';
+import { transactionalEmailMessagesEn } from '#core/domain/transactional-email.en.js';
+import { transactionalEmailMessagesPl } from '#core/domain/transactional-email.pl.js';
+import { createEmailEventRepository } from './email-events.js';
+import { createEmailOutboxRepository } from './email-outbox.js';
+import { createSchedulerRunRepository } from './scheduler-runs.js';
+import { emailEvents, emailOutbox, tenants } from './schema.js';
+import { createTestDatabase } from './test-database-name.js';
+
+const NOW = '2026-09-09T10:00:00.000Z';
+const payload: EmailOutboxPayload = { kind: 'm2m-transactional', subject: 'Receipt', text: 'Your order was accepted.' };
+const purchase = (language: 'en' | 'pl'): EmailOutboxPayload => ({ kind: 'welcome-sign-in', language, tenantName: 'Example',
+  actionUrl: 'https://example.test/magic?token=expired', tokenIssuedAt: NOW, productType: 'course', purchase: {
+    orderNumber: 'order-1', verificationUrl: 'https://example.test/orders/order-1', qrImageUrl: 'https://example.test/qr/order-1',
+    lines: [{ name: 'Course', grossCents: 100, vatRate: 23 }], currency: 'USD', totalCents: 100, signInPageUrl: 'https://example.test/login',
+  } });
+let database: Awaited<ReturnType<typeof createTestDatabase>>;
+let sequence = 0;
+beforeAll(async () => {
+  database = await createTestDatabase('together_provider_retry_test', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
+  await database.db.insert(tenants).values([{ id: 'retry-a', slug: 'retry-a', name: 'Example A', createdAt: NOW }, { id: 'retry-b', slug: 'retry-b', name: 'Example B', createdAt: NOW }]);
+}, 60_000);
+afterAll(async () => { await database.close(); });
+beforeEach(async () => { await database.db.delete(emailOutbox); await database.db.delete(emailEvents); });
+
+type StoredState = { status: 'queued' | 'sending' | 'sent' | 'failed'; attempts: number; hadAmbiguousSend: boolean | null; nextAttemptAt: string };
+const harness = async (repository: 'memory' | 'postgres', options: { payload?: EmailOutboxPayload; failures?: EmailSendFailure[]; attemptsCap?: number } = {}) => {
+  const id = `retry-${String(++sequence)}`;
+  const memoryEvents = new InMemoryEmailEventRepository();
+  const events = repository === 'memory' ? memoryEvents : createEmailEventRepository(database.db);
+  const memory = new InMemoryEmailOutboxRepository(memoryEvents);
+  const outbox = repository === 'memory' ? memory : createEmailOutboxRepository(database.db);
+  const runs = repository === 'memory' ? new InMemorySchedulerRunRepository() : createSchedulerRunRepository(database.db);
+  let now = Date.parse(NOW);
+  const logger = { error: vi.fn<(message: string) => void>() };
+  let calls = 0;
+  const send = vi.fn<TransactionalEmailSender['send']>(async () => {
+    const failure = options.failures?.[calls++];
+    return failure === undefined ? ok({ messageId: `accepted-${id}`, transport: 'tenant-ses' }) : err({
+      ...emailSendError(internal('Provider refusal'), failure), details: { transport: 'tenant-ses' },
+    });
+  });
+  expect((await outbox.enqueue({ id, tenantId: 'retry-a', owner: { memberId: null, contactId: null }, to: 'recipient@example.test', payload: options.payload ?? payload, now: NOW })).ok).toBe(true);
+  const deps = { emailOutbox: outbox, events, runs, email: { send }, clock: { nowIso: () => new Date(now).toISOString() },
+    ids: { nextId: () => `event-${String(++sequence)}` }, logger, batchSize: 1, attemptsCap: options.attemptsCap ?? 5,
+    backoffBaseMs: 1000, backoffCapMs: 900_000, trigger: 'manual' as const };
+  const state = async () => {
+    if (repository === 'memory') {
+      const row = memory.items.find((item) => item.id === id);
+      if (row === undefined) throw new Error('Missing outbox row');
+      return { ...row, hadAmbiguousSend: row.hadAmbiguousSend ?? null };
+    }
+    const [row] = await database.db.select().from(emailOutbox).where(eq(emailOutbox.id, id));
+    if (row === undefined) throw new Error('Missing outbox row');
+    return { ...row, nextAttemptAt: new Date(row.nextAttemptAt).toISOString() };
+  };
+  const mutate = async (values: Partial<StoredState>) => {
+    if (repository === 'memory') {
+      const row = memory.items.find((item) => item.id === id);
+      if (row === undefined) throw new Error('Missing outbox row');
+      Object.assign(row, values);
+    } else await database.db.update(emailOutbox).set(values).where(eq(emailOutbox.id, id));
+  };
+  return { id, deps, events, outbox, send, state, mutate, logger, setNow: (value: number) => { now = value; },
+    dispatch: () => dispatchEmailBatch(deps), due: async () => { now = Date.parse((await state()).nextAttemptAt); } };
+};
+
+const rate: EmailSendFailure = { kind: 'retry_later', reason: 'rate' };
+
+describe.each(['memory', 'postgres'] as const)('service provider retry policy (%s)', (repository) => {
+  it('keeps clean refusals pending beyond the cap with unique lifecycle events', async () => {
+    const run = await harness(repository, { failures: Array.from({ length: 10 }, () => rate) });
+    for (let attempt = 1; attempt <= 10; attempt += 1) {
+      expect((await run.dispatch()).ok).toBe(true);
+      expect(await run.state()).toMatchObject({ status: 'queued', attempts: attempt, hadAmbiguousSend: false });
+      expect(await run.outbox.hasPendingForTenant?.('retry-a')).toBe(true);
+      await run.due();
+    }
+    expect(await run.dispatch()).toMatchObject({ ok: true, value: { sentCount: 1 } });
+    expect(run.send).toHaveBeenCalledTimes(11);
+    await run.dispatch();
+    expect(run.send).toHaveBeenCalledTimes(11);
+    const events = await run.events.listByRef('retry-a', 'transactional', run.id);
+    expect(new Set(events.map((event) => event.id)).size).toBe(events.length);
+  });
+
+  it.each([rate, { kind: 'blocked' } as const, { kind: 'retry_later', reason: 'daily_quota' } as const].flatMap((clean) =>
+    [0, 1, 2, 3, 4, 5, 6].map((position) => ({ clean, position }))))('permanently bounds attempts after ambiguity at $position mixed with $clean', async ({ position, clean }) => {
+    const failures: EmailSendFailure[] = Array.from({ length: 12 }, (_, index) => index === position ? { kind: 'ambiguous' } : clean);
+    const run = await harness(repository, { failures });
+    const maximum = Math.max(5, position + 1);
+    for (let index = 0; index < maximum; index += 1) { await run.dispatch(); await run.due(); }
+    expect(await run.state()).toMatchObject({ status: 'failed', attempts: maximum, hadAmbiguousSend: true });
+    run.deps.attemptsCap = 20;
+    run.setNow(Date.parse(NOW) + 10 * 3_600_000);
+    await run.dispatch();
+    expect(run.send).toHaveBeenCalledTimes(maximum);
+  });
+
+  it('re-reads repaired credentials after minutes and logs each blocked response', async () => {
+    const run = await harness(repository, { failures: [{ kind: 'blocked' }, { kind: 'blocked' }] });
+    await run.dispatch();
+    expect(Date.parse((await run.state()).nextAttemptAt)).toBe(Date.parse(NOW) + 60_000);
+    await run.due(); await run.dispatch();
+    expect(Date.parse((await run.state()).nextAttemptAt)).toBe(Date.parse(NOW) + 180_000);
+    await run.due(); await run.dispatch();
+    expect(run.send).toHaveBeenCalledTimes(3);
+    expect(run.logger.error).toHaveBeenCalledTimes(2);
+    expect(await run.state()).toMatchObject({ status: 'sent', hadAmbiguousSend: false });
+  });
+
+  it('terminates definite rejection without resetting or inflating its attempt number', async () => {
+    const run = await harness(repository, { failures: [{ kind: 'rejected' }] });
+    await run.dispatch();
+    expect(await run.state()).toMatchObject({ status: 'failed', attempts: 1, hadAmbiguousSend: false });
+    run.setNow(Date.parse(NOW) + 86_400_000); await run.dispatch();
+    expect(run.send).toHaveBeenCalledTimes(1);
+  });
+
+  const consent: EmailOutboxPayload = { kind: 'marketing-consent-confirmation', language: 'en', wording: 'Updates', confirmationUrl: 'https://example.test/confirm' };
+  const auth: EmailOutboxPayload = { kind: 'magic-link', language: 'en', tenantName: 'Example', url: 'https://example.test/magic', tokenIssuedAt: NOW };
+  it.each([{ payload, age: 24 * 3_600_000 }, { payload: consent, age: 23 * 3_600_000 }, { payload: auth, age: 55 * 60_000 },
+    { payload: { kind: 'reset-password', language: 'en', actionUrl: 'https://example.test/reset' } as const, age: 55 * 60_000 },
+    { payload: { kind: 'verify-email', language: 'en', actionUrl: 'https://example.test/verify' } as const, age: 55 * 60_000 },
+    { payload: { kind: 'welcome-sign-in', language: 'en', tenantName: 'Example', actionUrl: 'https://example.test/start', productType: 'course' } as const, age: 55 * 60_000 },
+    { payload: purchase('en'), age: 24 * 3_600_000 }]
+    .flatMap((test) => [-1, 0].map((edge) => ({ ...test, edge }))))('checks first-send age $age at edge $edge', async (test) => {
+    const run = await harness(repository, { payload: test.payload });
+    run.setNow(Date.parse(NOW) + test.age + test.edge);
+    await run.dispatch();
+    expect(run.send).toHaveBeenCalledTimes(test.edge < 0 ? 1 : 0);
+    expect(await run.state()).toMatchObject({ status: test.edge < 0 ? 'sent' : 'failed' });
+  });
+
+  it.each(['en', 'pl'] as const)('sends a late purchase once without its expired bearer or validity promise (%s)', async (language) => {
+    const run = await harness(repository, { payload: purchase(language) });
+    run.setNow(Date.parse(NOW) + 55 * 60_000);
+    await run.dispatch();
+    expect(run.send).toHaveBeenCalledTimes(1);
+    const message = run.send.mock.calls[0]?.[0];
+    expect(message?.text).toContain('https://example.test/login');
+    expect(message?.html).not.toContain('token=expired');
+    expect(message?.text).not.toContain('token=expired');
+    expect(message?.text).not.toContain((language === 'en' ? transactionalEmailMessagesEn : transactionalEmailMessagesPl).purchase.signInValidity);
+    await run.dispatch(); expect(run.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('never restores an erased message while it is waiting', async () => {
+    const run = await harness(repository, { failures: [rate] });
+    await run.dispatch();
+    await run.mutate({ attempts: 2_147_483_647, status: 'failed' });
+    run.setNow(Date.parse(NOW) + 3_600_000); await run.dispatch();
+    expect(run.send).toHaveBeenCalledTimes(1);
+    expect(await run.state()).toMatchObject({ attempts: 2_147_483_647, status: 'failed' });
+  });
+
+  it('fences late failures and treats an expired lease as ambiguous with different process caps', async () => {
+    const run = await harness(repository);
+    const first = await run.outbox.claimBatch({ now: NOW, limit: 1, attemptsCap: 5, runId: 'worker-a' });
+    expect(first).toMatchObject({ ok: true, value: [{ id: run.id, attempts: 0 }] });
+    const later = new Date(Date.parse(NOW) + 960_000).toISOString();
+    const second = await run.outbox.claimBatch({ now: later, limit: 1, attemptsCap: 3, runId: 'worker-b' });
+    expect(second).toMatchObject({ ok: true, value: [{ id: run.id, attempts: 1, hadAmbiguousSend: true }] });
+    const fail = (attempts: number) => run.outbox.markFailed({ id: run.id, attempts, failedAt: later, nextAttemptAt: later,
+      error: 'Lost answer', errorCode: 'internal', transport: 'tenant-ses', runId: 'worker-a' });
+    await fail(1);
+    expect(await run.state()).toMatchObject({ attempts: 1, status: 'sending' });
+    await fail(2);
+    expect(await run.state()).toMatchObject({ attempts: 2, status: 'failed' });
+    expect(await run.outbox.claimBatch({ now: later, limit: 1, attemptsCap: 2, runId: 'lower-cap' })).toEqual(ok([]));
+    expect(await run.outbox.claimBatch({ now: later, limit: 1, attemptsCap: 5, runId: 'higher-cap' })).toMatchObject({ ok: true, value: [{ attempts: 2, hadAmbiguousSend: true }] });
+  });
+
+  it('checks age again after an awaited rendered event, immediately before sending', async () => {
+    const run = await harness(repository, { payload: auth });
+    const append = run.events.append.bind(run.events);
+    vi.spyOn(run.events, 'append').mockImplementation(async (tenantId, event) => {
+      await append(tenantId, event);
+      if (event.type === 'rendered') run.setNow(Date.parse(NOW) + 55 * 60_000);
+    });
+    run.setNow(Date.parse(NOW) + 55 * 60_000 - 1);
+    await run.dispatch();
+    expect(run.send).not.toHaveBeenCalled();
+    expect(await run.state()).toMatchObject({ status: 'failed' });
+  });
+
+  it('uses the token issue time rather than a later enqueue time', async () => {
+    const run = await harness(repository, { payload: { ...auth, tokenIssuedAt: new Date(Date.parse(NOW) - 55 * 60_000).toISOString() } });
+    await run.dispatch();
+    expect(run.send).not.toHaveBeenCalled();
+    expect(await run.state()).toMatchObject({ status: 'failed' });
+  });
+
+  it('honors configured ambiguous backoff without extending its total attempt budget', async () => {
+    const run = await harness(repository, { failures: [{ kind: 'ambiguous' }, { kind: 'ambiguous' }], attemptsCap: 3 });
+    run.deps.backoffBaseMs = 1500;
+    run.deps.backoffCapMs = 2500;
+    await run.dispatch();
+    expect(Date.parse((await run.state()).nextAttemptAt)).toBe(Date.parse(NOW) + 1500);
+    await run.due(); await run.dispatch();
+    expect(Date.parse((await run.state()).nextAttemptAt)).toBe(Date.parse(NOW) + 4000);
+    await run.due(); await run.dispatch();
+    expect(await run.state()).toMatchObject({ status: 'sent', hadAmbiguousSend: true });
+  });
+
+  it('closes a quota wait at the age deadline without one last provider call', async () => {
+    const run = await harness(repository, { failures: [{ kind: 'retry_later', reason: 'daily_quota' }] });
+    run.setNow(Date.parse(NOW) + 24 * 3_600_000 - 60_000);
+    await run.dispatch();
+    expect(Date.parse((await run.state()).nextAttemptAt)).toBe(Date.parse(NOW) + 24 * 3_600_000);
+    await run.due(); await run.dispatch();
+    expect(run.send).toHaveBeenCalledTimes(1);
+    expect(await run.state()).toMatchObject({ status: 'failed', attempts: 2 });
+  });
+
+  it('retains the pre-existing unfenced late-success behavior without clearing later ambiguity', async () => {
+    const run = await harness(repository);
+    await run.outbox.claimBatch({ now: NOW, limit: 1, attemptsCap: 5, runId: 'old-claim' });
+    const later = new Date(Date.parse(NOW) + 960_000).toISOString();
+    await run.outbox.claimBatch({ now: later, limit: 1, attemptsCap: 5, runId: 'new-claim' });
+    await run.outbox.markSent({ id: run.id, sentAt: later, sesMessageId: 'late-acceptance', transport: 'tenant-ses', runId: 'old-claim', claimedAttempts: 0, hadAmbiguousSend: false });
+    expect(await run.state()).toMatchObject({ status: 'sent', attempts: 1, hadAmbiguousSend: true });
+  });
+
+  it('treats a NULL legacy flag with previous attempts as permanently ambiguous', async () => {
+    const run = await harness(repository, { failures: [rate] });
+    await run.mutate({ attempts: 4, hadAmbiguousSend: null });
+    await run.dispatch();
+    expect(await run.state()).toMatchObject({ status: 'failed', attempts: 5, hadAmbiguousSend: true });
+    await run.dispatch(); expect(run.send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([1, 3])('defers a larger-than-batch refusing workspace and serves a healthy one by the next pass (batch %i)', async (batchSize) => {
+    const run = await harness(repository);
+    for (let index = 0; index < 8; index += 1) await run.outbox.enqueue({ id: `${run.id}-waiting-${String(index)}`, tenantId: 'retry-a', owner: { memberId: null, contactId: null }, to: 'waiting@example.test', payload, now: NOW });
+    await run.outbox.enqueue({ id: `${run.id}-healthy`, tenantId: 'retry-b', owner: { memberId: null, contactId: null }, to: 'healthy@example.test', payload, now: new Date(Date.parse(NOW) + 1).toISOString() });
+    run.setNow(Date.parse(NOW) + 2);
+    run.send.mockImplementation(async (message) => message.tenantId === 'retry-a'
+      ? err({ ...emailSendError(internal('Rate limit'), rate), details: { transport: 'tenant-ses' } })
+      : ok({ messageId: 'healthy-accepted', transport: 'tenant-ses' }));
+    run.deps.batchSize = batchSize;
+    await run.dispatch(); await run.dispatch();
+    expect(run.send.mock.calls.filter(([message]) => message.tenantId === 'retry-a')).toHaveLength(1);
+    expect(run.send.mock.calls.filter(([message]) => message.tenantId === 'retry-b')).toHaveLength(1);
+  });
+});
+
+it('old claim SQL skips a new claim and above-cap waiting rows, but can still claim below-cap rows', async () => {
+  const run = await harness('postgres', { failures: [rate] });
+  const oldClaim = async () => database.db.transaction(async (tx) => {
+    const candidates = await tx.execute(sql`select id, payload, attempts, status from email_outbox where id = ${run.id}
+      and status in ('queued', 'failed') and attempts < 5 and next_attempt_at <= ${NOW}::timestamptz
+      order by next_attempt_at, created_at limit 1 for update skip locked`);
+    if (typeof candidates !== 'object' || candidates === null || !('rows' in candidates) || !Array.isArray(candidates.rows)) throw new Error('Missing claim result');
+    const rows: unknown[] = candidates.rows;
+    if (rows.length > 0) await tx.execute(sql`update email_outbox set status = 'sending', next_attempt_at = ${NOW}::timestamptz where id = ${run.id}`);
+    return rows;
+  });
+  await run.outbox.claimBatch({ now: NOW, limit: 1, attemptsCap: 5, runId: 'new-worker' });
+  expect(await oldClaim()).toEqual([]);
+  await run.mutate({ status: 'queued', attempts: 6, hadAmbiguousSend: false, nextAttemptAt: NOW });
+  expect(await oldClaim()).toEqual([]);
+  await run.mutate({ attempts: 1 });
+  expect(await oldClaim()).toEqual([expect.objectContaining({ id: run.id, attempts: 1, payload })]);
+  expect(await run.outbox.claimBatch({ now: NOW, limit: 1, attemptsCap: 5, runId: 'new-after-old' })).toEqual(ok([]));
+});
+
+it('new SQL skips a row locked by an old claim before the old update commits', async () => {
+  const run = await harness('postgres');
+  let release: () => void = () => undefined;
+  let acquired: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const lock = new Promise<void>((resolve) => { acquired = resolve; });
+  const holder = database.db.transaction(async (tx) => {
+    await tx.execute(sql`select id from email_outbox where id = ${run.id} and status in ('queued', 'failed')
+      and attempts < 5 and next_attempt_at <= ${NOW}::timestamptz order by next_attempt_at, created_at limit 1 for update skip locked`);
+    acquired();
+    await gate;
+    await tx.execute(sql`update email_outbox set status = 'sending', next_attempt_at = ${NOW}::timestamptz where id = ${run.id}`);
+  });
+  await lock;
+  try {
+    expect(await run.outbox.claimBatch({ now: NOW, limit: 1, attemptsCap: 5, runId: 'new-during-old' })).toEqual(ok([]));
+  } finally { release(); await holder; }
+  expect(await run.state()).toMatchObject({ status: 'sending', attempts: 0 });
+});

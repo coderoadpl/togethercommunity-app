@@ -105,7 +105,8 @@ const harness = (supportEmail: string | null, defaultLanguage?: Language, routin
         queued.push({ to: message.to, payload: message.payload });
         return ok({ id: message.id });
       },
-      claimBatch: async () => ok([]),
+      deferTenant: async () => undefined,
+    claimBatch: async () => ok([]),
       markSent: async () => ok(undefined),
       markFailed: async () => ok({ redacted: false }),
     },

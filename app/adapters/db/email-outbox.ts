@@ -156,7 +156,9 @@ export const createEmailOutboxRepository = (
   attemptsCap = 5,
 ): EnrollmentEmailOutboxRepository => ({
   deferTenant: async (tenantId, input) => {
-    await db.update(emailOutbox).set({ nextAttemptAt: input.nextAttemptAt }).where(and(
+    await db.update(emailOutbox).set({ nextAttemptAt: input.nextAttemptAt, status: 'queued',
+      hadAmbiguousSend: sql`case when ${emailOutbox.status} = 'failed' then true else ${emailOutbox.hadAmbiguousSend} end`,
+    }).where(and(
       eq(emailOutbox.tenantId, tenantId), lte(emailOutbox.nextAttemptAt, input.now),
       lt(emailOutbox.attempts, 2_147_483_647), dispatchableKinds,
       or(eq(emailOutbox.status, 'queued'), and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, input.attemptsCap))),
@@ -304,7 +306,7 @@ export const createEmailOutboxRepository = (
           const lifecycle = claimed.flatMap((row) => row.tenantId === null
             ? []
             : [
-                ...(row.status === 'failed' ? [emailEventSchema.parse({
+                ...(row.attempts > 0 ? [emailEventSchema.parse({
                   id: `${row.id}:retried:${String(row.attempts)}`,
                   tenantId: row.tenantId,
                   mailKind: 'transactional',
@@ -349,6 +351,9 @@ export const createEmailOutboxRepository = (
         if (scope?.tenantId != null) await lockEmailEventErasure(tx, scope.tenantId);
         const [row] = await tx.update(emailOutbox).set({
           status: 'sent',
+          ...(input.claimedAttempts === undefined || input.hadAmbiguousSend === undefined ? {} : {
+            hadAmbiguousSend: sql`case when ${emailOutbox.status} = 'sending' and ${emailOutbox.attempts} = ${input.claimedAttempts} then ${input.hadAmbiguousSend} else ${emailOutbox.hadAmbiguousSend} end`,
+          }),
           sentAt: input.sentAt,
           sesMessageId: input.sesMessageId,
           transport: input.transport,

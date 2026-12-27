@@ -138,7 +138,7 @@ describe('auth outbox transport isolation', () => {
 
     expect(await dispatchEmailBatch({ ...deps, email: sending.email }))
       .toEqual(ok({ attemptsMade: 1, sentCount: 0, failedCount: 1 }));
-    expect(deps.emailOutbox.items[0]).toMatchObject({ status: 'failed', transport: 'platform' });
+    expect(deps.emailOutbox.items[0]).toMatchObject({ status: 'queued', transport: 'platform' });
     expect(await dispatchEmailBatch({ ...deps, email: sending.email }))
       .toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
     expect(sending.platformSend).toHaveBeenCalledTimes(2);

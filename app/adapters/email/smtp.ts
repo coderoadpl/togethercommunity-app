@@ -81,6 +81,7 @@ export const createSmtpEmailPort = (
           text: message.text,
           ...(message.headers === undefined ? {} : { headers: message.headers }),
         });
+        if (typeof sent.messageId !== 'string' || sent.messageId === '') return err(emailSendError(integrationUnavailable('SMTP accepted the email without returning a message ID'), { kind: 'ambiguous' }));
         return ok({ messageId: sent.messageId });
       } catch (cause) {
         return {

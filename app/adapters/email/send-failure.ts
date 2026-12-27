@@ -1,27 +1,34 @@
 import { classifySesSendError, type EmailSendFailure } from '#core/domain/index.js';
 
 const field = (value: unknown, key: string): unknown => typeof value === 'object' && value !== null ? Reflect.get(value, key) : undefined;
-const codeOf = (value: unknown): unknown => field(value, 'code') ?? field(field(value, 'cause'), 'code');
+const codeOf = (value: unknown): unknown => ['ESOCKET', 'ECONNECTION'].includes(String(field(value, 'code')))
+  ? field(field(value, 'cause'), 'code') ?? field(value, 'code')
+  : field(value, 'code') ?? field(field(value, 'cause'), 'code');
 const failedBeforeSubmission = (value: unknown): boolean => ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'ERR_TLS_CERT_ALTNAME_INVALID'].includes(String(codeOf(value)));
 
 export const sesSendFailure = (value: unknown): EmailSendFailure => {
   const status = field(field(value, '$metadata'), 'httpStatusCode');
   if (typeof status === 'number' && status >= 500) return { kind: 'ambiguous' };
+  if (status === 401 || status === 403) return { kind: 'blocked' };
+  if (status === 429) return { kind: 'retry_later', reason: 'rate' };
   if (['AuthFailure', 'InvalidSignatureException', 'EventDestinationDoesNotExistException'].includes(String(field(value, 'name')))) return { kind: 'blocked' };
   const classified = classifySesSendError(value);
   if (classified.kind === 'throttled') return { kind: 'retry_later', reason: classified.scope === 'daily_quota' ? 'daily_quota' : 'rate' };
   if (classified.kind === 'blocked') return { kind: 'blocked' };
   if (classified.kind === 'rejected') return { kind: 'rejected' };
   if (failedBeforeSubmission(value)) return { kind: 'retry_later', reason: 'connection' };
-  if (status === 403 || field(value, 'name') === 'CredentialsProviderError') return { kind: 'blocked' };
-  if (status === 429) return { kind: 'retry_later', reason: 'rate' };
+  if (field(value, 'name') === 'CredentialsProviderError') return { kind: 'blocked' };
   return { kind: 'ambiguous' };
 };
 
 export const smtpSendFailure = (value: unknown): EmailSendFailure => {
   const status = field(value, 'responseCode');
-  if (status === 535 || status === 534 || status === 538 || field(value, 'code') === 'EAUTH') return { kind: 'blocked' };
-  if (typeof status === 'number' && status >= 400 && status < 500) return { kind: 'retry_later', reason: 'rate' };
+  if (status === 535 || status === 534 || status === 538) return { kind: 'blocked' };
+  if (typeof status === 'number' && status >= 400 && status < 500) {
+    const response = field(value, 'response') ?? field(value, 'message');
+    return { kind: 'retry_later', reason: typeof response === 'string' && response.includes('Daily message quota exceeded') ? 'daily_quota' : 'rate' };
+  }
+  if (field(value, 'code') === 'EAUTH') return { kind: 'blocked' };
   if (typeof status === 'number' && status >= 500 && status < 600) return { kind: 'rejected' };
   if (failedBeforeSubmission(value)) return { kind: 'retry_later', reason: 'connection' };
   return { kind: 'ambiguous' };

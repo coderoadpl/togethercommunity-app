@@ -1,4 +1,4 @@
-import { EMAIL_TERMINAL_NEXT_ATTEMPT, isAuthBearingEmailPayload, type EmailOutboxPayload, type EmailSendFailure } from '#core/domain/index.js';
+import { EMAIL_ERASURE_ATTEMPTS, EMAIL_TERMINAL_NEXT_ATTEMPT, isAuthBearingEmailPayload, type EmailOutboxPayload, type EmailSendFailure } from '#core/domain/index.js';
 import type { EmailOutboxItem } from '../ports.js';
 
 const MINUTE = 60_000;
@@ -25,7 +25,7 @@ export const emailFailurePolicy = (input: {
 }) => {
   const attempts = input.item.attempts + 1;
   const hadAmbiguousSend = (input.item.hadAmbiguousSend ?? input.item.attempts > 0) || input.failure.kind === 'ambiguous';
-  const retryable = input.failure.kind !== 'rejected' && (!hadAmbiguousSend || attempts < input.attemptsCap) && Date.parse(input.now) < input.deadline;
+  const retryable = attempts < EMAIL_ERASURE_ATTEMPTS - 1 && input.failure.kind !== 'rejected' && (!hadAmbiguousSend || attempts < input.attemptsCap) && Date.parse(input.now) < input.deadline;
   const boundedBackoff = Math.min(input.backoffBaseMs * 2 ** Math.min(30, Math.max(0, attempts - 1)), input.backoffCapMs);
   const deferralBackoff = Math.min(15 * MINUTE, Math.max(MINUTE, MINUTE * 2 ** Math.min(attempts - 1, 4)));
   const wait = input.failure.kind === 'retry_later' && input.failure.reason === 'daily_quota' ? 60 * MINUTE

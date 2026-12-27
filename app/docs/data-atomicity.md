@@ -518,7 +518,15 @@ transaction's level.
   becomes `queued` or `failed`. A recovered row of an erased owner that can
   still be cancelled is cancelled in the same transaction instead and is not
   claimed again. Two claims of one row therefore never share an attempt count,
-  even when processes run with different limits.
+  even when processes run with different limits. Waiting provider refusals use
+  `queued`; definite rejection, age expiry and exhausted ambiguous attempts use
+  `failed`. The nullable ambiguity marker settles with the fenced failure write;
+  claims set a conservative in-flight guard and expired leases preserve it.
+  Clean refusals may exceed the cap only while no ambiguity is known. A terminal
+  failure keeps its real attempt number and a far-future due time, preventing
+  older workers from reviving it below their cap. `deferTenant` moves only due,
+  unclaimed waiting rows of that workspace; it does not increment their attempts
+  or restore erased rows. See [Provider-aware dispatch](deliverability.md#transactional-provider-failures).
 - Hosted document drafts: `TenantDocumentRepository.saveDraft` and
   `TenantDocumentRepository.publishDraft` lock the document row before they
   read or change its versions, so a save and a publication of one document

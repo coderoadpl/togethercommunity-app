@@ -836,6 +836,7 @@ const deps = (input: {
     }),
     emailOutbox: {
       enqueue: async (message) => ok({ id: message.id }),
+      deferTenant: async () => undefined,
       claimBatch: async () => ok([]),
       markSent: async () => ok(undefined),
       markFailed: async () => ok({ redacted: false }),
@@ -878,7 +879,8 @@ const deps = (input: {
         emailOutbox: {
           hasPurchaseConfirmation: async () => false,
           enqueue: async (message) => ok({ id: message.id }),
-          claimBatch: async () => ok([]),
+          deferTenant: async () => undefined,
+      claimBatch: async () => ok([]),
           markSent: async () => ok(undefined),
           markFailed: async () => ok({ redacted: false }),
         },

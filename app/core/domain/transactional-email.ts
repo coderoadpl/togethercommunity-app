@@ -330,12 +330,13 @@ const purchaseConfirmation = (
   const orderReference = shortOrderReference(purchase.orderNumber);
   const intro = [labels.paymentReceived(orderReference, input.tenantName), ...nextSteps].join(' ');
   const introHtml = [labels.paymentReceived(escapeHtml(orderReference), escapeHtml(input.tenantName)), ...nextSteps].join(' ');
-  const signInLaterHtml = purchase.signInPageUrl === undefined
+  const signInPageUrl = purchase.signInPageUrl ?? (input.omitExpiredSignIn === true ? new URL('/login', input.actionUrl).toString() : undefined);
+  const signInLaterHtml = signInPageUrl === undefined
     ? ''
-    : ` ${labels.signInLater(link(purchase.signInPageUrl, labels.signInPageLabel))}`;
-  const signInLaterText = purchase.signInPageUrl === undefined
+    : ` ${labels.signInLater(link(signInPageUrl, labels.signInPageLabel))}`;
+  const signInLaterText = signInPageUrl === undefined
     ? ''
-    : `\n${labels.signInLater(`${labels.signInPageLabel} (${purchase.signInPageUrl})`)}`;
+    : `\n${labels.signInLater(`${labels.signInPageLabel} (${signInPageUrl})`)}`;
   const contactUrl = purchase.contactUrl ?? null;
   const invoiceHtml = contactUrl === null
     ? escapeHtml(labels.notInvoice)

@@ -233,6 +233,7 @@ export const createLegacyCheckoutHarness = (options: {
       outboxMessages.set(message.id, message);
       return ok({ id: message.id });
     },
+    deferTenant: async () => undefined,
     claimBatch: async () => ok([]),
     markSent: async () => ok(undefined),
     markFailed: async () => ok({ redacted: false }),

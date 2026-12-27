@@ -22,7 +22,7 @@ can send.
 
 Redaction rules out storing the rendered message, so the outbox worker can never re-render a
 redacted row and never claims one. Delivery runs in the API process instead, with a bounded retry
-of three attempts, rather than the outbox's five attempts with backoff — a row left `queued` by a
+of three attempts, rather than the durable outbox's provider-aware retry policy — a row left `queued` by a
 process restart is not resent, and the member has to request a new link. A failed attempt stores
 the transport error code, never its message, so the log stays diagnosable without leaking message
 content. These sends are also never charged to the tenant's lifetime platform starter pool:
@@ -181,20 +181,68 @@ including consent confirmations. A transactional message may explicitly override
 
 ### Transactional provider failures
 
-The durable transactional outbox currently gives every failed send the same
-`EMAIL_DISPATCH_ATTEMPTS_CAP` (default five), regardless of whether the provider
-rejected the message permanently or asked it to wait. Its exponential waits
-start at `EMAIL_DISPATCH_BACKOFF_BASE_MS` (default one second) and stop growing
-at `EMAIL_DISPATCH_BACKOFF_CAP_MS` (default 15 minutes). At the default settings,
-a worker scheduled once per minute exhausts five attempts within minutes.
-A terminal row is not automatically queued again when the provider recovers.
-The real SES-adapter regression confirms this for a one-hour daily-quota refusal
-in both PostgreSQL and the in-memory repository. This limitation is tracked in
-[#925](https://github.com/coderoadpl/togethercommunity-app/issues/925); the
-[implementation-boundary investigation](service-mail-provider-limits.md) explains
-why a safe retry-policy change needs separate persistent state and mixed-version
-handling. This does not change API-process redacted auth delivery or marketing
-retry rules.
+Transactional adapters return typed send evidence through the ports. A safe
+refusal waits in `queued`, not finally `failed`; Studio can therefore show it
+as waiting without new product text. Each failed attempt still has its history
+event. Daily quota waits one hour. Other safe refusals and blocked configuration
+use exponential waits from one minute to 15 minutes; configuration is resolved
+again on each send, and blocked responses are logged. Missing SES configuration
+still requests the existing repair.
+
+| Transport | Safe refusal (`retry_later`) | Repairable (`blocked`) | Definite rejection | Ambiguous result |
+|---|---|---|---|---|
+| Tenant and platform SES | Throttling, daily quota, proven pre-send connection failure | Credentials, paused account, missing configuration or MAIL FROM identity | `MessageRejected`, invalid message | Every HTTP 5xx, timeout, lost connection, missing message ID |
+| SMTP | Explicit SMTP 4xx, proven pre-send connection failure | Invalid credentials, including 535 | Permanent SMTP message rejection | Timeout or disconnect without an explicit rejection |
+| Resend | HTTP 429, named quota or concurrency refusal, proven pre-send connection failure | Missing, invalid or restricted credentials | Other definite client refusal | Every HTTP 5xx, lost connection, timeout, invalid success response |
+| Sink | None | None | None | A thrown infrastructure failure follows normal lease recovery |
+
+SMTP 5xx replies are protocol rejections, not HTTP server errors. Only worker
+SES sends disable SDK retries; API-process redacted auth mail keeps its current
+behaviour. Marketing keeps its separate classification and retry policy below.
+
+Before every send, including the first, the worker enforces a useful age limit:
+24 hours from creation in general, 23 hours for consent confirmations, and
+55 minutes from token issue for link-only sign-in/reset/verification mail.
+Enrollment records the token-issue timestamp before requesting the token;
+older payloads use the outbox creation time. A purchase confirmation carrying a
+sign-in link remains useful for 24 hours: after 55 minutes it omits the expired
+button and validity promise and reuses the existing localized sign-in-page text.
+It remains one message, with no regenerated token or additional delivery.
+
+`attempts` always increases, preserving lifecycle IDs and late-failure fencing.
+Migration `0218_email_outbox_ambiguous_send` adds nullable
+`had_ambiguous_send`, without a default or backfill. NULL with previous attempts
+is conservatively ambiguous; NULL with zero attempts is clean. A claim stores
+a conservative in-flight guard, which only the same claim
+may clear after acceptance or a proven clean failure. Once an outcome or expired lease is ambiguous,
+`EMAIL_DISPATCH_ATTEMPTS_CAP` (default five) permanently limits **total** attempts,
+including later safe refusals. Ambiguous waits retain the configured
+`EMAIL_DISPATCH_BACKOFF_BASE_MS` and `EMAIL_DISPATCH_BACKOFF_CAP_MS`.
+Without ambiguity, safe refusals and blocked configuration are limited by age
+only. Definite rejection and age expiry fail immediately; terminal rows use a
+far-future due time so an old worker cannot revive an early terminal failure.
+The member-erasure attempt marker is never dispatchable.
+
+The worker claims one row at a time. A workspace-owned provider's safe refusal
+or blocked response defers its other due, unclaimed rows together without
+incrementing their attempts or calling their provider. A workspace with more
+rows than the batch cannot hold back a healthy workspace beyond the next pass,
+including batch size one. This is not a general fair scheduler for continuously
+successful, rejecting or ambiguous providers, or already-expired backlogs; no
+persistent cursor or new index is added. If N such rows precede a healthy row
+and the batch size is B, the healthy row can wait floor(N/B) passes.
+
+Old binaries can still parse all rows and claim a waiting row below their own
+cap under the old rules. Above-cap waiting rows remain untouched by old binaries;
+rollback therefore leaves that backlog waiting for the new worker. Operators
+should inspect `queued` rows with `attempts >=` the rollback worker's cap,
+`had_ambiguous_send`, `created_at`, `next_attempt_at`, and blocked-send logs,
+then restore a compatible worker before the message-age deadline. Do not reset
+attempts or manually requeue terminal or erased rows. `FOR UPDATE SKIP LOCKED`
+prevents simultaneous claims by old and new SQL. Old workers can still exhaust
+messages within minutes during rollout; no activation flag or stronger legacy
+acceptance guarantee is claimed. A late `markSent` remains unfenced, as before;
+this change neither extends the lease nor adds retries after a known ambiguity.
 
 ### Marketing outbox
 

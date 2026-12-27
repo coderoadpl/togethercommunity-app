@@ -118,8 +118,8 @@ Written reviews exist for the unresolved migrations
 [`0210`](oidc-migration-review.md). The
 [release preparation](release-preparation-0212-0216.md) covers `0212`, `0213`,
 `0214` and `0216`, including their locks and pre-checks. The
-[promotion preparation](promotion-preparation-staging-next.md) lists every
-migration that `staging-next` has and `staging` lacks, `0206`–`0217`, with a
+[promotion preparation](promotion-preparation-staging-next.md) lists the
+`staging-next` migrations missing from `staging` through `0217`, `0206`–`0217`, with a
 proposed class and release cut for each. These documents change no declared
 class.
 
@@ -211,6 +211,15 @@ class.
   replaced such a deletion can remove a campaign that was scheduled or started
   in between. The column marks the campaign runs described in
   [Data atomicity](data-atomicity.md).
+
+- `0218_email_outbox_ambiguous_send.sql` is declared `additive-safe`, the detected
+  minimum: it adds one nullable boolean to `email_outbox`, without a default,
+  backfill, index or constraint change. Old projections ignore the column and
+  old writes leave it unchanged. NULL with previous attempts is conservative
+  ambiguity; a new worker's in-flight guard also survives an old lease recovery.
+  Old workers retain their old retry cap and can leave above-cap queued work
+  waiting after rollback. The behaviour and operator checks are documented in
+  [Transactional provider failures](deliverability.md#transactional-provider-failures).
 
 ## Older-release rollback for fixed product prices
 

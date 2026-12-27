@@ -2643,7 +2643,7 @@ export interface EmailOutboxRepository {
   deferTenant(tenantId: string, input: { now: string; nextAttemptAt: string; attemptsCap: number }): Promise<void>;
   enqueue(input: EmailOutboxEnqueueInput): Promise<Result<{ id: string }, AppError>>;
   claimBatch(input: { now: string; limit: number; attemptsCap: number; runId: string; excludedTenantIds?: string[]; excludedIds?: string[] }): Promise<Result<EmailOutboxItem[], AppError>>;
-  markSent(input: { id: string; sentAt: string; sesMessageId: string; transport: TransactionalEmailTransport; runId: string }): Promise<Result<void, AppError>>;
+  markSent(input: { id: string; sentAt: string; sesMessageId: string; transport: TransactionalEmailTransport; runId: string; claimedAttempts?: number; hadAmbiguousSend?: boolean }): Promise<Result<void, AppError>>;
   markFailed(input: { id: string; attempts: number; nextAttemptAt: string; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string; retryable?: boolean; hadAmbiguousSend?: boolean }): Promise<Result<{ redacted: boolean }, AppError>>;
   correlateBySesMessageId?(tenantId: string, sesMessageId: string, hmac?: EmailHmac): Promise<(EmailOutboxItem & { redacted?: boolean }) | null>;
   markDelivery?(input: {

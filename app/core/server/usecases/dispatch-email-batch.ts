@@ -58,7 +58,8 @@ export const dispatchEmailBatch = async (deps: DispatchEmailBatchDeps): Promise<
         tenantMetrics.set(item.tenantId, metrics);
       }
       const parsed = emailOutboxPayloadSchema.safeParse(item.payload);
-      if (parsed.success && item.tenantId !== null) {
+      const initiallyRendered = parsed.success ? renderEmailOutboxPayload(parsed.data) : null;
+      if (initiallyRendered?.success && item.tenantId !== null) {
         const now = deps.clock.nowIso();
         await deps.events.append(item.tenantId, emailEventSchema.parse({ id: `${item.id}:rendered:${String(item.attempts)}`,
           tenantId: item.tenantId, mailKind: 'transactional', refId: item.id, type: 'rendered', occurredAt: now,
@@ -80,7 +81,7 @@ export const dispatchEmailBatch = async (deps: DispatchEmailBatchDeps): Promise<
           : err(emailSendError(internal(`Invalid email outbox payload: ${rendered.error.message}`), { kind: 'rejected' }));
       }
       if (sent.ok) {
-        const marked = await deps.emailOutbox.markSent({ id: item.id, sentAt: deps.clock.nowIso(), sesMessageId: sent.value.messageId, transport: sent.value.transport, runId });
+        const marked = await deps.emailOutbox.markSent({ id: item.id, sentAt: deps.clock.nowIso(), sesMessageId: sent.value.messageId, transport: sent.value.transport, runId, claimedAttempts: item.attempts, hadAmbiguousSend: item.hadAmbiguousSend ?? item.attempts > 0 });
         if (!marked.ok) { result = marked; break; }
         sentCount += 1;
         if (item.tenantId !== null) {

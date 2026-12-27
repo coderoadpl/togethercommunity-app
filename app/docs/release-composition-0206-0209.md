@@ -35,7 +35,8 @@ is the proposal for later releases; this release needs no second decision record
   `5b170ef70566dc8618cceeb9cb337d350518cd16`: `2d11aca0a3304d17ed70b6e1cda062924707f62d`.
 - **NEW:** composed candidate `23cb94914e451e78c4e890b3d09def2340f3c4c7`, including
   the mixed-version repair and Stripe-origin restriction, not its unpatched predecessor, plus the
-  later local-only guard for the inline form flag in `apps/server/src/env.ts`.
+  later local-only guard for the inline form flag in `apps/server/src/env.ts` and the conditional
+  campaign worker writes.
 
 Scope: the four hashed SQL files and rollback to OLD, not another predecessor or later migrations. Nothing here authorizes mail.
 
@@ -283,8 +284,14 @@ Staff never use OLD totals/CSV for bookkeeping; version-2-enforcing clients need
 no reporting freeze, but still need the independent iFirma reconciliation above.
 
 Passkeys, ordinary hosted/free purchases without attempt IDs, payment webhooks,
-mail and jobs other than automatic invoice issuance need no hold. The previous release's ShipX/campaign holds do
-not apply. OLD jobs/webhooks build canonical-domain links rather than overrides;
+transactional mail and jobs other than marketing dispatch and automatic invoice
+issuance need no hold. The previous ShipX hold does not apply.
+Until all OLD servers, requests, Jobs and workers have drained, do not rely on
+campaign pause or cancellation to stop delivery: OLD can overwrite either
+decision. If a stop must be effective during overlap, first suspend and drain
+marketing dispatch, including scheduled and manual ticks and standalone workers;
+apply and verify the stop before resuming dispatch on NEW alone. A message already
+past its dispatch status check can still leave. OLD jobs/webhooks build canonical-domain links rather than overrides;
 saved payloads keep their links. OLD's scheduled verification can miss `main`,
 so domain reconciliation remains mandatory. Sources: [domains](../adapters/db/repositories.ts), [checkout](../core/server/usecases/checkout.ts), [reports](../core/contract/consumer-sales.ts).
 

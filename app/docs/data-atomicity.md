@@ -229,7 +229,14 @@ at all.
   `TenantDocumentRepository.publishDraft`,
   `CampaignSendRepository.claimRecipient`, `CampaignSendRepository.update`,
   `SuppressionRepository.record`, and `UnsubscribeTokenRepository.consume`
-  keep projections and audit events consistent.
+  keep projections and audit events consistent. Campaign workers use conditional,
+  column-scoped writes: start requires the scheduled status, send time and audience
+  version that were read, under the workspace lock; finish, lease release and
+  reputation pause require the running status and the worker's lease. Dispatcher
+  automatic pause requires the running status. Refused writes preserve progress
+  and do not schedule another tick. Staff content, audience and status writes still
+  replace whole records and can race with each other or worker progress. A message
+  whose dispatcher already passed its status check can still leave after a stop.
 - Transactional e-mail: `EmailOutboxRepository.enqueue`,
   `EmailOutboxRepository.claimBatch`, `EmailOutboxRepository.markSent`,
   `EmailOutboxRepository.markFailed`, and

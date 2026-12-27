@@ -433,8 +433,39 @@ export const createCampaignRepository = (db: Db): CampaignRepository => ({
     const [row] = await db.update(campaigns).set(values).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaign.id))).returning();
     return row === undefined ? null : parseCampaign(row);
   },
+  transition: async (tenantId, campaignId, read, changes) => {
+    if (read.status !== 'scheduled' || changes.status !== 'running') return null;
+    const values = campaignSchema.pick({ status: true, startedAt: true }).partial({ startedAt: true }).parse(changes);
+    return db.transaction(async (tx) => {
+      await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
+      const [row] = await tx.update(campaigns).set(values).where(and(
+        eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId),
+        eq(campaigns.status, 'scheduled'), eq(campaigns.audienceVersion, read.audienceVersion),
+        read.sendAt === null ? isNull(campaigns.sendAt) : eq(campaigns.sendAt, read.sendAt),
+      )).returning();
+      return row === undefined ? null : parseCampaign(row);
+    });
+  },
+  pauseRunning: async (tenantId, campaignId, pausedReason, decidedFor) => {
+    await db.update(campaigns).set({
+      status: 'paused', pausedReason, ...(decidedFor === undefined ? {} : { lockedBy: null, lockedUntil: null }),
+    }).where(and(
+      eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId), eq(campaigns.status, 'running'),
+      decidedFor === undefined ? undefined : eq(campaigns.lockedBy, decidedFor.workerId),
+    ));
+  },
+  releaseLease: async (tenantId, campaignId, input) => (await db.update(campaigns)
+    .set({ lockedBy: null, lockedUntil: input.lockedUntil })
+    .where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId),
+      eq(campaigns.status, 'running'), eq(campaigns.lockedBy, input.workerId)))
+    .returning({ id: campaigns.id })).length > 0,
+  finish: async (tenantId, campaignId, input) => (await db.update(campaigns)
+    .set({ status: 'finished', finishedAt: input.finishedAt, lockedBy: null, lockedUntil: null })
+    .where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId),
+      eq(campaigns.status, 'running'), eq(campaigns.lockedBy, input.workerId)))
+    .returning({ id: campaigns.id })).length > 0,
   acquireLease: async (tenantId, campaignId, input) => (await db.update(campaigns).set({ lockedBy: input.workerId, lockedUntil: input.lockedUntil }).where(and(
-    eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId),
+    eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId), eq(campaigns.status, 'running'),
     or(isNull(campaigns.lockedUntil), lte(campaigns.lockedUntil, input.now)),
   )).returning({ id: campaigns.id })).length > 0,
   advanceCursor: async (tenantId, campaignId, input) => {

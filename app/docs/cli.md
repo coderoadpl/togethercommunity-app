@@ -405,8 +405,15 @@ refunded whose observed refunds do not cover the payment (refunded outside the
 platform or disputed) it prints "not known here" instead of the refunded
 amount, and for an order with access or a subscription that a full refund
 cancels it says that a partial refund may still end them once the payment ends
-fully refunded. When a full refund leaves the subscription running, it says to
-end the subscription in the Stripe Dashboard. An
+fully refunded. When a full refund leaves the subscription running, it warns
+that Stripe may still collect subscription payments, including an unpaid invoice,
+and asks staff to check the subscription and unpaid invoices in the Stripe
+Dashboard. This includes `past_due` subscriptions set to cancel at period end:
+they will not renew, but the open invoice may still be collected. When the
+subscription could not be checked from local records (`subscriptionUnverified`),
+it says so and warns that it may keep running. In both cases an order granting
+access gets the sentence "Access may end or continue, depending on the
+subscription's latest payment." An
 order marked refunded cannot be refunded here. `order refund <orderId>`
 refunds the whole remainder; `--amount <decimal>` refunds part of it in the
 order's currency (whole numbers for zero-decimal currencies) and always keeps

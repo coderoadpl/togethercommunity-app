@@ -92,6 +92,18 @@ export const Paid: Story = refundStory({
   },
 });
 
+const subscriptionRefundStory = (subscriptionUnverified: boolean): Story => {
+  const story = refundStory({
+    order: { kind: 'recurring', providerObjectIds: { paymentIntent: 'pi_demo_refund', subscription: 'sub_demo_refund', invoice: 'in_demo_refund' } },
+    staffRefunds: [], refunded: 0,
+    preview: { leavesSubscriptionRunning: !subscriptionUnverified, subscriptionUnverified },
+  });
+  return { ...story, parameters: { ...story.parameters, locale: 'en' } };
+};
+
+export const RunningSubscription: Story = subscriptionRefundStory(false);
+export const UnverifiedSubscription: Story = subscriptionRefundStory(true);
+
 export const PartiallyRefunded: Story = refundStory({
   order: { status: 'partially_refunded' },
   staffRefunds: [

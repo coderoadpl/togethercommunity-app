@@ -835,7 +835,7 @@ it.each(['earlier', 'later'] as const)('keeps the later invoice as the latest su
   expect(laterOrder).toMatchObject({ status: 'paid' });
   expect((await paymentRefunds.findLatestSubscriptionOrder(tenantId, f.providerSubscriptionId))?.id).toBe(laterOrder?.id);
 
-  const cancelsSubscription = async (orderId: string | undefined) => {
+  const subscriptionEffect = async (orderId: string | undefined) => {
     const preview = await previewStaffRefund(staffOwner, orderId ?? expect.fail('order missing'), {
       orderDetails: createOrderRepository(db),
       staffRefunds: {
@@ -849,9 +849,14 @@ it.each(['earlier', 'later'] as const)('keeps the later invoice as the latest su
       subscriptionOrders: paymentRefunds,
       subscriptions,
     });
-    return preview.ok ? preview.value.cancelsSubscription : expect.fail(preview.error.message);
+    if (!preview.ok) return expect.fail(preview.error.message);
+    const { cancelsSubscription, leavesSubscriptionRunning, subscriptionUnverified } = preview.value;
+    return { cancelsSubscription, leavesSubscriptionRunning, subscriptionUnverified };
   };
-  expect({ earlier: await cancelsSubscription(earlierOrder?.id), later: await cancelsSubscription(laterOrder?.id) }).toEqual({ earlier: false, later: true });
+  expect({ earlier: await subscriptionEffect(earlierOrder?.id), later: await subscriptionEffect(laterOrder?.id) }).toEqual({
+    earlier: { cancelsSubscription: false, leavesSubscriptionRunning: true, subscriptionUnverified: false },
+    later: { cancelsSubscription: true, leavesSubscriptionRunning: false, subscriptionUnverified: false },
+  });
 
   const target = refunded === 'earlier' ? { invoiceId: earlier, chargeId: `ch_${earlier}` } : { invoiceId: later, chargeId: `ch_${later}` };
   const cancellations: Parameters<PaymentProvider['cancelSubscription']>[0][] = [];

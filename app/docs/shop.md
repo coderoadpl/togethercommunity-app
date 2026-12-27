@@ -3587,12 +3587,58 @@ to refund the payment in the Stripe Dashboard.
   that order the latest, see [Payments](payments.md)), the
   handler also cancels that subscription at Stripe; the preview says so
   (`cancelsSubscription`) and the dialog and the CLI preview name it for a full
-  refund. When the order is not the latest one, a full refund leaves the
-  subscription running and Stripe can charge it again; the preview says so
-  (`leavesSubscriptionRunning`), and for a full refund the dialog and the CLI
-  preview tell staff to end the subscription in the Stripe Dashboard and that
-  access may continue. The flag is false for a subscription already set to
-  cancel at the end of its period, because it will not renew. The handler also
+  refund. When the recurring order is not the latest one, or has no invoice
+  id, a full refund does not cancel the subscription. The preview warns that
+  Stripe may still collect subscription payments, including an unpaid invoice
+  (`leavesSubscriptionRunning`), and asks staff to check the subscription and
+  unpaid invoices in the Stripe Dashboard. For orders granting access, both
+  the dialog and the CLI say: "Access may end or continue, depending on the
+  subscription's latest payment."
+
+  Access after the full-refund webhook follows these existing rules, not the
+  preview flag. "Latest" means the most recently created order, not the most
+  recently settled invoice. Each row assumes no other purchase keeps access:
+
+  | Latest subscription order after the refund | Access |
+  | --- | --- |
+  | Another order is `paid` or `partially_refunded`, in the same payment mode, and the subscription's paid period has not ended | Existing access stays, including when that latest order has no invoice id |
+  | Latest order is failed, pending, canceled or refunded | Access is revoked, even while the subscription keeps running |
+  | The refunded order is itself the latest and has no invoice id | The handler does not cancel the subscription, but marks that order refunded and revokes access |
+  | No latest order exists, or the paid period has ended | Access is revoked |
+
+  Another access-retaining one-time purchase or a qualifying paid subscription
+  can keep access. A partial refund does not change grants. A subscription
+  stored in the other payment mode, or a latest order in the other mode, can
+  make the webhook ignore the adjustment before it changes the order or access;
+  the preview does not promise a result for that mismatch.
+
+  The warning is suppressed for an `active` subscription set to cancel at
+  period end, which will not renew, but not for `past_due` with the same flag:
+  the open invoice may still be collected before cancellation. Stripe's public
+  [cancellation documentation](https://docs.stripe.com/billing/subscriptions/cancel#handle-invoice-items-when-canceling-subscriptions)
+  says: "When you cancel a subscription, all `open` and `draft` invoices for
+  that subscription have their `auto_advance` property set to `false`."
+  It distinguishes scheduling with `cancel_at_period_end` from cancellation:
+  "Sent when a subscription is canceled. The cancellation can result from a
+  direct call to delete the subscription or when a subscription with
+  `cancel_at_period_end: true` reaches the end of its billing period."
+  It does not say scheduling alone stops retries of an already-open invoice.
+  The warning therefore names possible payment collection, not renewal.
+
+  If the recurring order has a subscription id but the platform cannot check
+  it (missing local readers, an unknown subscription, a subscription stored in
+  the other mode, or a latest order in the other mode), the preview returns
+  `subscriptionUnverified: true` instead of asserting cancellation or a running
+  subscription. The dialog and CLI say: "The subscription could not be checked
+  and may keep running." They use the same qualified access sentence and
+  Dashboard guidance. The new field defaults to false for older responses;
+  this check adds no provider request. A missing latest order alone does not
+  suppress the running-subscription warning when the subscription is known.
+  One-time orders and recurring orders without a subscription id have no
+  subscription warning. All of these flags describe the current local snapshot,
+  not a guarantee of the provider's state at refund time.
+
+  The handler also
   makes the order's waiting staff refunds due at once, so Studio shows the
   outcome within a minute. Access revoked that way is not given back when the
   refund fails later: the `failed_after_submission` alert of a staff refund and

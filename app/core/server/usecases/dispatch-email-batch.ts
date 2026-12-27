@@ -111,7 +111,7 @@ export const dispatchEmailBatch = async (deps: DispatchEmailBatchDeps): Promise<
           : `[email-outbox] ${label} id=${item.id} to=${item.to} attempts=${String(policy.attempts)} error=${error.message}`);
       }
       if (policy.retryable && item.tenantId !== null && (failure.kind === 'retry_later' || failure.kind === 'blocked')
-        && (transport !== 'platform' || error.code === 'integration_not_configured')) {
+        && (transport !== 'platform' || error.code === 'integration_not_configured' || error.code === 'transactional_platform_cap_reached')) {
         deferredTenants.add(item.tenantId);
         await deps.emailOutbox.deferTenant(item.tenantId, { now: failedAt, nextAttemptAt: policy.nextAttemptAt, attemptsCap: deps.attemptsCap });
       }

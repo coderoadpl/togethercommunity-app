@@ -1,4 +1,4 @@
-import { isRedactedAuthEmailKind } from '#core/domain/email-outbox.js';
+import { AUTH_BEARING_EMAIL_KINDS, isRedactedAuthEmailKind } from '#core/domain/email-outbox.js';
 import {
   consumeUnsubscribeToken,
   deriveCampaignResults,
@@ -1049,6 +1049,12 @@ export class InMemorySuppressionRepository implements SuppressionRepository {
 const dispatchableFakeEmail = (row: EmailOutboxItem): boolean => !(typeof row.payload === 'object' && row.payload !== null
   && 'kind' in row.payload && typeof row.payload.kind === 'string' && isRedactedAuthEmailKind(row.payload.kind));
 
+const authBearingFakeEmail = (row: EmailOutboxItem): boolean => {
+  const payload = row.payload;
+  return typeof payload === 'object' && payload !== null && 'kind' in payload
+    && AUTH_BEARING_EMAIL_KINDS.some((kind) => kind === payload.kind);
+};
+
 export interface InMemoryEmailOutboxItem extends EmailOutboxItem {
   nextAttemptAt: string;
   status: 'queued' | 'sending' | 'sent' | 'failed';
@@ -1094,7 +1100,7 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
   }
 
   async deferTenant(tenantId: string, input: { now: string; nextAttemptAt: string; attemptsCap: number }): Promise<void> {
-    for (const row of this.items) if (row.tenantId === tenantId && dispatchableFakeEmail(row) && row.nextAttemptAt <= input.now && row.attempts < 2_147_483_647
+    for (const row of this.items) if (row.tenantId === tenantId && dispatchableFakeEmail(row) && !authBearingFakeEmail(row) && row.nextAttemptAt <= input.now && row.attempts < 2_147_483_647
       && (row.status === 'queued' || (row.status === 'failed' && row.attempts < input.attemptsCap))) {
       if (row.status === 'failed') row.hadAmbiguousSend = true;
       row.status = 'queued';
@@ -1110,7 +1116,7 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
       row.nextAttemptAt = input.now;
     }
     const claimed = this.items.filter((row) => dispatchableFakeEmail(row) && row.attempts < 2_147_483_646 && row.nextAttemptAt <= input.now
-      && !input.excludedIds?.includes(row.id) && (row.tenantId === null || !input.excludedTenantIds?.includes(row.tenantId))
+      && !input.excludedIds?.includes(row.id) && (authBearingFakeEmail(row) || row.tenantId === null || !input.excludedTenantIds?.includes(row.tenantId))
       && (row.status === 'queued' && (row.hadAmbiguousSend === false || row.attempts < input.attemptsCap)
         || row.status === 'failed' && row.attempts < input.attemptsCap))
       .sort((left, right) => left.nextAttemptAt.localeCompare(right.nextAttemptAt) || (left.createdAt ?? '').localeCompare(right.createdAt ?? '') || left.id.localeCompare(right.id))

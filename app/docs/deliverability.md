@@ -187,7 +187,10 @@ as waiting without new product text. Each failed attempt still has its history
 event. Daily quota waits one hour. Other safe refusals and blocked configuration
 use exponential waits from one minute to 15 minutes; configuration is resolved
 again on each send, and blocked responses are logged. Missing SES configuration
-still requests the existing repair.
+still requests the existing repair. Refusal by the lifetime platform starter
+pool is also a clean `blocked` admission result: no provider was called. It
+waits by message age while an operator configures a workspace-owned transport;
+the pool allowance and its accounting do not reset or change.
 
 | Transport | Safe refusal (`retry_later`) | Repairable (`blocked`) | Definite rejection | Ambiguous result |
 |---|---|---|---|---|
@@ -224,13 +227,20 @@ far-future due time so an old worker cannot revive an early terminal failure.
 The member-erasure attempt marker is never dispatchable.
 
 The worker claims one row at a time. A workspace-owned provider's safe refusal
-or blocked response defers its other due, unclaimed rows together without
-incrementing their attempts or calling their provider. A workspace with more
-rows than the batch cannot hold back a healthy workspace beyond the next pass,
-including batch size one. This is not a general fair scheduler for continuously
-successful, rejecting or ambiguous providers, or already-expired backlogs; no
-persistent cursor or new index is added. If N such rows precede a healthy row
-and the batch size is B, the healthy row can wait floor(N/B) passes.
+or blocked response defers its other due, unclaimed ordinary rows together
+without incrementing their attempts or calling their provider. An exhausted
+platform starter pool similarly defers only that workspace's ordinary work.
+Both bulk deferral and same-pass claim exclusion exempt auth-bearing kinds:
+link-only sign-in/reset/verification mail and purchase confirmations always use
+the platform transport and bypass pool admission. They remain eligible in the
+same pass or, with batch size one, in consecutive immediate passes. Routing and
+both repositories derive this exemption from one shared kind classification.
+A workspace's waiting ordinary backlog cannot hold back a healthy workspace
+beyond the next pass, including batch size one. This is not a general fair
+scheduler for continuously successful, rejecting or ambiguous providers, or
+already-expired backlogs; no persistent cursor or new index is added. If N such
+rows precede a healthy row and the batch size is B, the healthy row can wait
+floor(N/B) passes.
 
 Old binaries can still parse all rows and claim a waiting row below their own
 cap under the old rules. Above-cap waiting rows remain untouched by old binaries;

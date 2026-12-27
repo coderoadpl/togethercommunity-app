@@ -525,8 +525,14 @@ transaction's level.
   Clean refusals may exceed the cap only while no ambiguity is known. A terminal
   failure keeps its real attempt number and a far-future due time, preventing
   older workers from reviving it below their cap. `deferTenant` moves only due,
-  unclaimed waiting rows of that workspace; it does not increment their attempts
-  or restore erased rows. See [Provider-aware dispatch](deliverability.md#transactional-provider-failures).
+  unclaimed ordinary waiting rows of that workspace after its provider refuses
+  safely or its lifetime platform starter pool refuses admission. It does not
+  increment their attempts or restore erased rows. Both this update and the
+  same-pass claim exclusion exempt auth-bearing kinds from the shared routing
+  classification: those messages always use the platform transport and bypass
+  pool admission. Pool refusal is a clean `blocked` result without provider
+  submission; pool limits and accounting stay unchanged.
+  See [Provider-aware dispatch](deliverability.md#transactional-provider-failures).
 - Hosted document drafts: `TenantDocumentRepository.saveDraft` and
   `TenantDocumentRepository.publishDraft` lock the document row before they
   read or change its versions, so a save and a publication of one document

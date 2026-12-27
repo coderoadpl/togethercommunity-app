@@ -41,7 +41,7 @@ export const createLayeredTransactionalEmailSender = (deps: LayeredTransactional
     const reserved = await deps.pool.reserve(message.tenantId, deps.platformLimit);
     if (!reserved) return {
       ok: false,
-      error: appError('transactional_platform_cap_reached', 'Transactional platform sending pool exhausted; configure tenant SES, SMTP or Resend'),
+      error: emailSendError(appError('transactional_platform_cap_reached', 'Transactional platform sending pool exhausted; configure tenant SES, SMTP or Resend'), { kind: 'blocked' }),
     };
     const sent = await sendWith('platform', deps.platform, message);
     await deps.pool.settle(message.tenantId, sent.ok);

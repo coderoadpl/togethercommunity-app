@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNotNull, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
 
 import { scrubErasedEmailEvent } from '#core/domain/email-event-erasure.js';
-import { appError, emailEventSchema, err, emailOutboxPayloadSchema, internal, isTransactionalSuppressionReason, ok, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
+import { appError, emailEventSchema, err, emailOutboxPayloadSchema, internal, isTransactionalSuppressionReason, ok, AUTH_BEARING_EMAIL_KINDS, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
 import type { EmailOutboxItem, EnrollmentEmailOutboxRepository, EnrollmentTransactionPort, PlatformAuthSendLog, PlatformTransactionalPool } from '#core/server/index.js';
 import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.js';
 
@@ -161,6 +161,7 @@ export const createEmailOutboxRepository = (
     }).where(and(
       eq(emailOutbox.tenantId, tenantId), lte(emailOutbox.nextAttemptAt, input.now),
       lt(emailOutbox.attempts, 2_147_483_647), dispatchableKinds,
+      notInArray(emailOutbox.kind, AUTH_BEARING_EMAIL_KINDS),
       or(eq(emailOutbox.status, 'queued'), and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, input.attemptsCap))),
     ));
   },
@@ -288,7 +289,7 @@ export const createEmailOutboxRepository = (
               lt(emailOutbox.attempts, 2_147_483_646),
               lte(emailOutbox.nextAttemptAt, input.now),
               dispatchableKinds,
-              input.excludedTenantIds?.length ? or(isNull(emailOutbox.tenantId), notInArray(emailOutbox.tenantId, input.excludedTenantIds)) : undefined,
+              input.excludedTenantIds?.length ? or(inArray(emailOutbox.kind, AUTH_BEARING_EMAIL_KINDS), isNull(emailOutbox.tenantId), notInArray(emailOutbox.tenantId, input.excludedTenantIds)) : undefined,
               input.excludedIds?.length ? notInArray(emailOutbox.id, input.excludedIds) : undefined,
             ),
           )

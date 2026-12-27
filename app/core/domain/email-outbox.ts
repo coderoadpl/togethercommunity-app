@@ -89,7 +89,7 @@ export const emailOutboxPayloadSchema = z.discriminatedUnion('kind', [
 
 export type EmailOutboxPayload = z.output<typeof emailOutboxPayloadSchema>;
 
-const AUTH_BEARING_EMAIL_KINDS = {
+const AUTH_BEARING_EMAIL_KIND_FLAGS = {
   'auth-magic-link': true,
   'auth-password-reset': true,
   'auth-email-verification': true,
@@ -116,9 +116,13 @@ const AUTH_BEARING_EMAIL_KINDS = {
   'm2m-transactional': false,
 } satisfies Record<EmailOutboxPayload['kind'], boolean>;
 
+export const AUTH_BEARING_EMAIL_KINDS = emailOutboxPayloadSchema.options
+  .map((option) => option.shape.kind.value)
+  .filter((kind) => AUTH_BEARING_EMAIL_KIND_FLAGS[kind]);
+
 /** Global auth bearers must never reach tenant-controlled transports. */
 export const isAuthBearingEmailPayload = (payload: Pick<EmailOutboxPayload, 'kind'>): boolean =>
-  AUTH_BEARING_EMAIL_KINDS[payload.kind];
+  AUTH_BEARING_EMAIL_KINDS.includes(payload.kind);
 
 const WHITESPACE = /\s/;
 

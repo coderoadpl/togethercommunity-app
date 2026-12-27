@@ -59,8 +59,14 @@ export const refundPreviewLines = (preview: StaffRefundPreview): string => {
     ...(preview.waitingRefundId === null ? [] : [`refund still waiting to reach the payment provider: ${preview.waitingRefundId}`]),
     ...(preview.hasShipment ? ['a refund does not cancel the shipping label'] : []),
     ...(preview.cancelsSubscription ? ['a full refund also cancels the subscription, so its future payments stop'] : []),
-    ...(preview.leavesSubscriptionRunning
-      ? [`a full refund does not cancel the subscription: it keeps running and can charge again, so end it in the Stripe Dashboard${preview.grantsAccess ? '; access may continue' : ''}`]
+    ...(preview.leavesSubscriptionRunning || preview.subscriptionUnverified
+      ? [
+          preview.subscriptionUnverified
+            ? 'The subscription could not be checked and may keep running.'
+            : 'Stripe may still collect subscription payments, including an unpaid invoice.',
+          'Check the subscription and any unpaid invoices in the Stripe Dashboard.',
+          ...(preview.grantsAccess ? ["Access may end or continue, depending on the subscription's latest payment."] : []),
+        ]
       : []),
     ...(qualifier === null ? [] : [qualifier]),
     ...(preview.hasInvoice ? ['the order has an invoice; issue a correcting invoice yourself'] : []),

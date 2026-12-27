@@ -230,14 +230,15 @@ export const StaffRefundDialog = ({ open, order, preview, requestKey, onClose }:
   const laterCents = check.ok ? remainderCents - check.amountCents : null;
 
   const units = returnableUnits.join(', ');
-  const fullRefundAccess = preview.leavesSubscriptionRunning ? messages.consequenceAccessMayContinue : messages.consequenceAccessEnds;
+  const subscriptionPaymentsMayContinue = preview.leavesSubscriptionRunning || preview.subscriptionUnverified;
+  const fullRefundAccess = subscriptionPaymentsMayContinue ? messages.consequenceAccessMayContinue : messages.consequenceAccessEnds;
   const fullRefundSubscription = (
     <>
       {preview.cancelsSubscription ? <Consequence icon={<StatusIcon />}>{messages.consequenceSubscriptionCancelled}</Consequence> : null}
-      {preview.leavesSubscriptionRunning ? <Consequence icon={<StatusIcon />} hint={messages.consequenceSubscriptionRunningHint}>{messages.consequenceSubscriptionRunning}</Consequence> : null}
+      {subscriptionPaymentsMayContinue ? <Consequence icon={<StatusIcon />} hint={messages.consequenceSubscriptionRunningHint}>{preview.subscriptionUnverified ? messages.consequenceSubscriptionUnverified : messages.consequenceSubscriptionRunning}</Consequence> : null}
     </>
   );
-  const wholeRemainderInfo = preview.leavesSubscriptionRunning
+  const wholeRemainderInfo = subscriptionPaymentsMayContinue
     ? { title: messages.partialFullRunningInfoTitle, body: messages.partialFullRunningInfoBody }
     : { title: messages.partialFullInfoTitle, body: messages.partialFullInfoBody };
   const partialInfo = wholeRemainderWithAccess

@@ -2138,6 +2138,7 @@ export interface Messages {
       consequenceAccessMayContinue: string;
       consequenceSubscriptionCancelled: string;
       consequenceSubscriptionRunning: string;
+      consequenceSubscriptionUnverified: string;
       consequenceSubscriptionRunningHint: string;
       consequenceRestock: (params: { units: string }) => string;
       consequenceRestockAndRemove: (params: { units: string }) => string;

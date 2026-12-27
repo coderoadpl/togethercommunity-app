@@ -249,7 +249,7 @@ they do not change the runner or authorize execution. Operator proposals cover
 [release 2, migrations 0206–0209](docs/release-composition-0206-0209.md), and
 [release 3, migration 0210](docs/release-composition-0210.md).
 
-The Vitest projects discover <!--count:test-files-->1117<!--/count-->
+The Vitest projects discover <!--count:test-files-->1118<!--/count-->
 test files across the Node suite and the web suite, which runs in jsdom. The
 separate `poc` end-to-end leg checks workspace isolation for staff sessions,
 member sessions, and shop keys, shop key scopes and revocation, staff refunds,

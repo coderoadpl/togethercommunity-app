@@ -1244,10 +1244,9 @@ const campaignTickExecution = async (
   metrics.campaignsTouched = 1;
   const now = deps.clock.nowIso();
   if (campaign.status === 'scheduled' && campaign.sendAt !== null && campaign.sendAt <= now) {
-    campaign = await deps.campaigns.update(tenantId.value, { ...campaign, status: 'running', startedAt: now });
-    if (campaign === null) return err(notFound('Campaign was not found'));
+    campaign = await deps.campaigns.transition(tenantId.value, campaign.id, campaign, { status: 'running', startedAt: now });
   }
-  if (campaign.status !== 'running') return ok({ leased: false, yieldedToTransactional: false, sent: 0, failed: 0, skipped: 0 });
+  if (campaign?.status !== 'running') return ok({ leased: false, yieldedToTransactional: false, sent: 0, failed: 0, skipped: 0 });
   const leased = await deps.campaigns.acquireLease(tenantId.value, campaign.id, {
     workerId: input.workerId, now, lockedUntil: new Date(Date.parse(now) + input.tickSeconds * 1000).toISOString(),
   });
@@ -1270,13 +1269,12 @@ const campaignTickExecution = async (
       reputationWindow(now),
     ));
     if (reputation.overallStatus === 'critical') {
-      await deps.campaigns.update(tenantId.value, {
-        ...campaign,
-        status: 'paused',
-        pausedReason: 'Broadcasts paused automatically: critical email reputation threshold exceeded',
-        lockedUntil: null,
-        lockedBy: null,
-      });
+      await deps.campaigns.pauseRunning(
+        tenantId.value,
+        campaign.id,
+        'Broadcasts paused automatically: critical email reputation threshold exceeded',
+        { workerId: input.workerId },
+      );
       return ok({ leased: true, yieldedToTransactional: false, sent: 0, failed: 0, skipped: 0 });
     }
   }
@@ -1288,7 +1286,7 @@ const campaignTickExecution = async (
   if (contactMode && (deps.contactAudience === undefined || campaign.audienceSnapshotId === null)) return err(validation('Contact audience snapshot is missing'));
   const maxMemberId = contactMode ? campaign.snapshotMaxContactId : campaign.snapshotMaxMemberId;
   if (maxMemberId === null && campaign.toSend === 0) {
-    await deps.campaigns.update(tenantId.value, { ...campaign, status: 'finished', finishedAt: now });
+    await deps.campaigns.finish(tenantId.value, campaign.id, { workerId: input.workerId, finishedAt: now });
     return ok({ leased: true, yieldedToTransactional: false, sent: 0, failed: 0, skipped: 0 });
   }
   if (budget === 0 || maxMemberId === null) {
@@ -1344,9 +1342,8 @@ const campaignTickExecution = async (
   const reachedEnd = (members.length < budget && lastCursor === members.at(-1)?.cursor) || members.length === 0 || lastCursor === maxMemberId;
   if (current?.status === 'running') {
     if (reachedEnd && !await deps.sends.hasPendingByCampaign(tenantId.value, campaign.id, { uncertainBefore: uncertainCutoff(deps.clock.nowIso(), policy) })) {
-      await deps.campaigns.update(tenantId.value, { ...current, status: 'finished', finishedAt: deps.clock.nowIso(), lockedBy: null, lockedUntil: null });
-    } else {
-      await deps.campaigns.update(tenantId.value, { ...current, lockedBy: null, lockedUntil: deps.clock.nowIso() });
+      await deps.campaigns.finish(tenantId.value, campaign.id, { workerId: input.workerId, finishedAt: deps.clock.nowIso() });
+    } else if (await deps.campaigns.releaseLease(tenantId.value, campaign.id, { workerId: input.workerId, lockedUntil: deps.clock.nowIso() })) {
       const scheduled = await scheduleNextTick();
       if (!scheduled.ok) return scheduled;
     }

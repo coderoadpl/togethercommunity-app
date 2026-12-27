@@ -101,7 +101,7 @@ const finish = (tenantId: string, row: MarketingOutbox, send: CampaignSend, deps
   const pausedReason = outcome.pausedReason ?? (campaign.errorCount >= (outcome.errorThreshold ?? 3)
     ? status === 'uncertain' ? 'ses_acceptance_uncertain' : outcome.error ?? 'Consecutive SES failures'
     : undefined);
-  if (pausedReason !== undefined) await repos.campaigns.update(tenantId, { ...campaign, status: 'paused', pausedReason });
+  if (pausedReason !== undefined) await repos.campaigns.pauseRunning(tenantId, campaign.id, pausedReason);
   return ok(undefined);
 });
 

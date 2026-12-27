@@ -2853,6 +2853,9 @@ export interface ConsentDefinitionRepository {
   listVersions(tenantId: string, definitionId: string): Promise<ConsentDefinitionVersion[]>;
 }
 
+export type CampaignReadState = Pick<Campaign, 'status' | 'sendAt' | 'audienceVersion'>;
+export type CampaignTransitionChanges = Pick<Campaign, 'status'> & Partial<Pick<Campaign, 'startedAt'>>;
+
 export interface CampaignRepository {
   addDeliveryCounts(tenantId: string, campaignId: string, counts: { sent: number; failed: number; skipped?: number; errors?: number }): Promise<void>;
   create(tenantId: string, campaign: Campaign): Promise<void>;
@@ -2860,6 +2863,10 @@ export interface CampaignRepository {
   list(tenantId: string): Promise<Campaign[]>;
   delete(tenantId: string, campaignId: string): Promise<boolean>;
   update(tenantId: string, campaign: Campaign): Promise<Campaign | null>;
+  transition(tenantId: string, campaignId: string, read: CampaignReadState, changes: CampaignTransitionChanges): Promise<Campaign | null>;
+  pauseRunning(tenantId: string, campaignId: string, pausedReason: string, decidedFor?: { workerId: string }): Promise<void>;
+  releaseLease(tenantId: string, campaignId: string, input: { workerId: string; lockedUntil: string }): Promise<boolean>;
+  finish(tenantId: string, campaignId: string, input: { workerId: string; finishedAt: string }): Promise<boolean>;
   acquireLease(
     tenantId: string,
     campaignId: string,

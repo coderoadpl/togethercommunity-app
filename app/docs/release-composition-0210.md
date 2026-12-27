@@ -5,7 +5,7 @@ merge, migrate, deploy, enable the provider or issue credentials.
 
 ## Versions and requested decision
 
-**OLD:** release 2, `b0105661d7cc247d39031ffc82a9f92288a207d1`, through 0209.
+**OLD:** release 2, `dc26ae2221b9d6cd49c20142ae0dee89695de94f`, through 0209.
 **NEW:** `release/3-composition`, merging integration cut
 `400f53c671eca21ea80b9ddcf67d61d2af06e09a` onto OLD, with its scoped repairs.
 Only `0210_oidc_provider` is pending; no migration numbered 0211 or later belongs here.

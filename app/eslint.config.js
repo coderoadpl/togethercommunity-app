@@ -1,5 +1,4 @@
 import js from '@eslint/js';
-import { buildSync } from 'esbuild';
 import tanstackQuery from '@tanstack/eslint-plugin-query';
 import react from 'eslint-plugin-react';
 import reactCompiler from 'eslint-plugin-react-compiler';
@@ -19,27 +18,25 @@ const sxLayoutBaseline = JSON.parse(
   ),
 );
 
-const browserBundle = buildSync({
-  absWorkingDir: import.meta.dirname,
-  entryPoints: ['apps/web/src/main.tsx', 'apps/server/src/storefront-cart-client.ts', 'apps/server/src/storefront-live-stock-client.ts'],
-  bundle: true,
-  packages: 'external',
-  platform: 'browser',
-  format: 'esm',
-  write: false,
-  outdir: 'out',
-  metafile: true,
-  external: ['*.css'],
-  define: { 'import.meta.env.DEV': 'false', 'import.meta.env.PROD': 'true' },
-});
-const browserRuntimeFiles = Object.keys(browserBundle.metafile.inputs);
-const browserCode = browserBundle.outputFiles.map((file) => file.text).join('\n');
+const BROWSER_SHARED_FILES = [
+  'core/{domain,contract,client}/**/*.ts',
+  'adapters/auth/client-adapter.ts',
+  'adapters/auth/two-factor-challenge.ts',
+  'apps/server/src/direct-sales-link-money.ts',
+  'apps/server/src/storefront-cart-client.ts',
+  'apps/server/src/storefront-live-copy.ts',
+  'apps/server/src/storefront-live-stock-client.ts',
+  'apps/server/src/storefront-markup.ts',
+  'apps/server/src/storefront-offer-read.ts',
+];
+const BROWSER_FILES = ['apps/web/src/**/*.{ts,tsx}', ...BROWSER_SHARED_FILES];
+const BROWSER_IGNORES = ['**/*.test.*', '**/*.stories.*', '**/*.fixture.*', 'apps/web/src/test/**', 'apps/web/src/stories/**'];
 const BROWSER_TARGET_MESSAGE = 'This API is unavailable in Chrome 107, Edge 107, Firefox 104 or Safari 16. Use an established API without mutating shared data.';
-const BROWSER_API_BANS = [
+const BROWSER_STATIC_APIS = [
   { object: 'URL', property: 'canParse' },
   { object: 'URL', property: 'parse' },
-  ...['toSorted', 'toReversed', 'toSpliced', 'with', 'fromAsync', 'withResolvers', 'intersection', 'difference', 'symmetricDifference', 'isSubsetOf', 'isSupersetOf', 'isDisjointFrom', 'toBase64', 'fromBase64', 'setFromBase64', 'toHex', 'fromHex', 'setFromHex'].map((property) => ({ property })),
-  { property: 'union', allowObjects: ['z'] },
+  { object: 'Array', property: 'fromAsync' },
+  { object: 'Promise', property: 'withResolvers' },
   { object: 'Object', property: 'groupBy' },
   { object: 'Map', property: 'groupBy' },
   { object: 'Promise', property: 'try' },
@@ -48,13 +45,33 @@ const BROWSER_API_BANS = [
   { object: 'Intl', property: 'Segmenter' },
   { object: 'Intl', property: 'DurationFormat' },
   { object: 'AbortSignal', property: 'any' },
-  { property: 'getSetCookie' },
+  { object: 'Uint8Array', property: 'fromBase64' },
+  { object: 'Uint8Array', property: 'fromHex' },
+];
+const BROWSER_API_BANS = [
+  ...BROWSER_STATIC_APIS,
+  ...['toSorted', 'toReversed', 'toSpliced', 'toWellFormed', 'isWellFormed', 'toBase64', 'setFromBase64', 'toHex', 'setFromHex', 'getSetCookie'].map((property) => ({ property })),
 ].map((restriction) => ({ ...restriction, message: BROWSER_TARGET_MESSAGE }));
-const serverOnlyBrowserModuleExports = [
+const SERVER_ONLY_BROWSER_EXPORTS = [
   { file: 'core/domain/network.ts', name: 'secureApiBaseUrl', property: 'canParse' },
   { file: 'core/domain/surface-domain.ts', name: 'canonicalTenantDomain', property: 'toSorted' },
   { file: 'adapters/auth/client-adapter.ts', name: 'readTwoFactorChallengeCookie', property: 'getSetCookie' },
-].filter(({ name }) => !new RegExp(`\\b${name}\\d*\\b`, 'u').test(browserCode));
+];
+const browserStaticSyntaxBans = (exception) => BROWSER_STATIC_APIS.map(({ object, property }) => {
+  const globals = '/^(window|globalThis|self)$/';
+  const objectKey = `:matches([key.name="${object}"], [key.value="${object}"])`;
+  const propertyKey = `:matches([key.name="${property}"], [key.value="${property}"])`;
+  const qualified = (value) => `[${value}.object.name=${globals}]:matches([${value}.property.name="${object}"], [${value}.property.value="${object}"])`;
+  const selectors = [
+    `MemberExpression[object.name="${object}"]:matches([property.name="${property}"], [property.value="${property}"])`,
+    `MemberExpression${qualified('object')}:matches([property.name="${property}"], [property.value="${property}"])`,
+    `VariableDeclarator${qualified('init')} > ObjectPattern > Property${propertyKey}`,
+    `AssignmentExpression${qualified('right')} > ObjectPattern > Property${propertyKey}`,
+    `:matches(VariableDeclarator[init.name=${globals}], AssignmentExpression[right.name=${globals}]) > ObjectPattern > Property${objectKey} > ObjectPattern > Property${propertyKey}`,
+  ];
+  const outsideException = exception?.property === property ? `:not(VariableDeclarator[id.name="${exception.name}"] *)` : '';
+  return { selector: `:matches(${selectors.join(', ')})${outsideException}`, message: BROWSER_TARGET_MESSAGE };
+});
 
 const AS_BAN = {
   selector: 'TSAsExpression:not([typeAnnotation.typeName.name="const"])',
@@ -1391,20 +1408,53 @@ export default tseslint.config(
     },
   },
   {
-    files: ['apps/web/src/**/*.{ts,tsx}', ...browserRuntimeFiles],
-    ignores: ['**/*.test.*', '**/*.stories.*', 'apps/web/src/test/**', 'apps/web/src/stories/**'],
+    files: BROWSER_FILES,
+    ignores: BROWSER_IGNORES,
     rules: {
       'no-restricted-properties': ['error', ...BROWSER_API_BANS],
     },
   },
-  ...serverOnlyBrowserModuleExports.map(({ file, name, property }) => ({
-    files: [file],
+  {
+    files: BROWSER_SHARED_FILES,
+    ignores: BROWSER_IGNORES,
     rules: {
-      'no-restricted-properties': ['error', ...BROWSER_API_BANS.filter((ban) => ban.property !== property)],
+      'no-restricted-syntax': ['error', AS_BAN, AUTH_API_LITERAL_BAN, ...browserStaticSyntaxBans()],
+    },
+  },
+  {
+    files: ['apps/web/src/**/*.{ts,tsx}'],
+    ignores: BROWSER_IGNORES,
+    rules: {
       'no-restricted-syntax': [
-        'error', AS_BAN, ...(file.startsWith('adapters/auth/') ? [] : [AUTH_API_LITERAL_BAN]),
+        'error', AS_BAN, AUTH_API_LITERAL_BAN, ...REACT_API_BANS, ...QUERY_HOOK_BANS,
+        NEW_QUERY_CLIENT_BAN, QUERY_KEY_BAN, ...browserStaticSyntaxBans(),
+      ],
+    },
+  },
+  {
+    files: ['apps/web/src/query-client.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error', AS_BAN, AUTH_API_LITERAL_BAN, ...REACT_API_BANS, ...QUERY_HOOK_BANS,
+        QUERY_KEY_BAN, ...browserStaticSyntaxBans(),
+      ],
+    },
+  },
+  {
+    files: ['adapters/auth/{client-adapter,two-factor-challenge}.ts'],
+    rules: {
+      'no-restricted-syntax': ['error', AS_BAN, ...browserStaticSyntaxBans()],
+    },
+  },
+  ...SERVER_ONLY_BROWSER_EXPORTS.map((exception) => ({
+    files: [exception.file],
+    rules: {
+      'no-restricted-properties': ['error', ...BROWSER_API_BANS.filter((ban) => ban.property !== exception.property)],
+      'no-restricted-syntax': [
+        'error', AS_BAN, ...(exception.file.startsWith('adapters/auth/') ? [] : [AUTH_API_LITERAL_BAN]),
+        ...browserStaticSyntaxBans(exception),
         {
-          selector: `:matches(MemberExpression:matches([property.name="${property}"], [property.value="${property}"]), ObjectPattern > Property:matches([key.name="${property}"], [key.value="${property}"])):not(VariableDeclarator[id.name="${name}"] *)`,
+          selector: `:matches(MemberExpression:matches([property.name="${exception.property}"], [property.value="${exception.property}"]), ObjectPattern > Property:matches([key.name="${exception.property}"], [key.value="${exception.property}"])):not(VariableDeclarator[id.name="${exception.name}"] *)`,
           message: BROWSER_TARGET_MESSAGE,
         },
       ],

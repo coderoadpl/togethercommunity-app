@@ -189,7 +189,8 @@ rotation.
 ## Staging sanitation and copied sign-in state
 
 The routine `POST /api/internal/sanitize-staging-secrets` call, which the
-staging smoke makes before every run, removes unreadable tenant secrets only.
+staging smoke attempts before its checks when the operator secret is configured,
+removes unreadable tenant secrets only.
 It keeps the environment's own OAuth state: pending authorization requests,
 codes, access tokens and host challenges. A smoke run therefore never breaks a
 sign-in or an activation in progress on staging.

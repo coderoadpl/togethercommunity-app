@@ -152,9 +152,9 @@ const LessonCompletion = ({ status }: { status: CompletionStatus }) => {
   return null;
 };
 
-const ProgressMark = ({ lessons, guest }: { lessons: CourseStructureLesson[]; guest: boolean }) => {
+const ProgressMark = ({ lessons, guest, lessonCount }: { lessons: CourseStructureLesson[]; guest: boolean; lessonCount: number | undefined }) => {
   const t = useTranslations();
-  if (guest) return <TreeProgressCount variant="caption" component="span">{t.courseOverview.lessonCount({ count: lessons.length })}</TreeProgressCount>;
+  if (guest) return lessonCount === undefined ? null : <TreeProgressCount variant="caption" component="span">{t.courseOverview.lessonCount({ count: lessonCount })}</TreeProgressCount>;
   const done = lessons.filter((lesson) => lesson.completionStatus === 'fully-completed').length;
   const total = lessons.length;
   if (done === total && total > 0) {
@@ -167,9 +167,9 @@ const ProgressMark = ({ lessons, guest }: { lessons: CourseStructureLesson[]; gu
   );
 };
 
-const PreviewLessonsMark = ({ preview, total, testId }: { preview: number; total: number; testId: string }) => {
+const PreviewLessonsMark = ({ preview, total, testId }: { preview: number | undefined; total: number | undefined; testId: string }) => {
   const t = useTranslations();
-  if (preview === 0) return null;
+  if (preview === undefined || total === undefined || preview === 0) return null;
   return (
     <>
       <Chip
@@ -424,7 +424,7 @@ const ChapterNode = ({ chapter, ...props }: BranchProps & { chapter: VisibleChap
             {props.guest ? (
               <PreviewLessonsMark preview={chapter.previewLessonCount} total={chapter.lessonCount} testId={`chapter-preview-${chapter.id}`} />
             ) : null}
-            <ProgressMark lessons={chapter.allLessons} guest={props.guest} />
+            <ProgressMark lessons={chapter.allLessons} guest={props.guest} lessonCount={chapter.lessonCount} />
             {' '}
             <AccessMark status={chapter.accessStatus} />
           </>
@@ -465,7 +465,7 @@ const ModuleNode = ({ module, ...props }: BranchProps & { module: VisibleModule 
             {props.guest ? (
               <PreviewLessonsMark preview={module.previewLessonCount} total={module.lessonCount} testId={`module-preview-${module.id}`} />
             ) : null}
-            <ProgressMark lessons={module.allLessons} guest={props.guest} />
+            <ProgressMark lessons={module.allLessons} guest={props.guest} lessonCount={module.lessonCount} />
             {' '}
             <AccessMark status={module.accessStatus} />
           </>

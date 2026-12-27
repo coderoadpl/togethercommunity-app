@@ -39,6 +39,7 @@ is a proposal awaiting the owner; D9 stays in force until it is accepted.
   `license-lint` + `migration-lint` + `tenant-scope-check` + `tenant-neutral-lint` +
   `depcruise` + `knip` + `doc-lint` + `language-lint` + `test` —
   the **static** gate.
+  Its PostgreSQL suites refuse to start without an exported `DATABASE_URL`; Vitest does not load `.env`.
 - `pnpm run smoke` = the **runtime** gate: it verifies the installed dependency
   tree matches `pnpm-lock.yaml`, drops+recreates an isolated
   `together_smoke` database (never touches your dev-seeded data), migrates
@@ -276,29 +277,28 @@ script. The owner accepts this platform-wide exposure on the strength of
 InPost being the only foreign code on those documents, the load conditions
 and the full-navigation exit.
 
-Inline Stripe payment form (owner decision 2026-12-22): this amends the
-statements above about foreign code on checkout form documents. The owner
-authorised one more security remediation round covering all outstanding review
-findings of the inline Stripe checkout, and extending the content security
-policy by the minimum required Stripe origins, only on checkout form documents,
-with full-document navigation on exit. The checkout form documents (the same
-three kinds as in the parcel-locker amendment) may additionally allow
+Inline Stripe payment form: available only in local development and automated
+tests. Server environment validation refuses `STRIPE_ELEMENTS_ENABLED=true`
+everywhere else: `NODE_ENV` must not be `production` and `APP_ENV` must be unset
+or `development`. No owner approval of the origins below for any deployment is
+recorded. Enabling the form on any deployment requires a separate change that
+links the owner's recorded approval and accepts the residual session-cookie
+risk: Stripe.js runs on buyer checkout documents under the same base-domain
+session cookie exposure as the parcel-locker map above. Nothing here authorises a
+merge to `main`, a production deployment or live payments.
+Only the server middleware conditionally lists these origins, only on the three
+checkout form document kinds in the parcel-locker amendment:
 `https://js.stripe.com` and `https://*.js.stripe.com` in `script-src`,
 `https://api.stripe.com` in `connect-src`, and `https://js.stripe.com`,
-`https://*.js.stripe.com` and `https://hooks.stripe.com` in `frame-src`; no
-other directive and no other document changes, and the server middleware, the
-static hosting headers and the generated edge routes list them for those
-documents only, with regression tests asserting that other documents do not.
-Load conditions: the inline form is off unless the deployment sets
-`STRIPE_ELEMENTS_ENABLED=true`, which server environment validation refuses in
-production, and the workspace has saved a verified publishable key; hosted
-Stripe Checkout stays the default and the fallback. Exit rule: once Stripe.js
-has been requested, leaving the document uses a full document navigation (no
-in-app router transition). This decision does not authorise a merge to `main`,
-a production deployment or live payments. Residual risk for the owner's review
-before any production enablement: Stripe.js runs on buyer checkout documents
-under the same base-domain session cookie exposure as the parcel-locker map
-above.
+`https://*.js.stripe.com` and `https://hooks.stripe.com` in `frame-src`.
+No other directive or document changes. Static hosting headers and the default
+policies in the generated edge routes list no Stripe origin; the edge keeps a
+policy that the server sent. With the inline form off, every document
+keeps its existing policy, including the parcel-locker map allowance.
+Load conditions: the flag defaults to false and the workspace must have saved a
+verified publishable key; hosted Stripe Checkout stays the default and the
+fallback. Exit rule: once Stripe.js has been requested, leaving the document
+uses a full document navigation (no in-app router transition).
 
 Furgonetka checkout uses typed pickup-point codes. The provider switch does
 not enable the buyer map or change the checkout document policy above. See

@@ -2,11 +2,11 @@ import pg from 'pg';
 
 import { runMigrations } from './migration-runner.js';
 import { uniqueTestDatabaseName } from './test-database-name.js';
+import { requireTestDatabaseUrl } from './test-database-url.js';
 
 export default async function setup(): Promise<(() => Promise<void>) | undefined> {
   delete process.env['TOGETHER_TEST_DATABASE_TEMPLATE'];
-  const baseUrl = process.env['DATABASE_URL'];
-  if (!baseUrl) return;
+  const baseUrl = requireTestDatabaseUrl();
 
   const databaseName = uniqueTestDatabaseName('together_test_template');
   const identifier = pg.escapeIdentifier(databaseName);

@@ -290,7 +290,7 @@ export const summarizeUninvoicedConsumerSales = async (
   });
 };
 
-export const consumerSalesToCsv = (summary: ConsumerSalesSummary): string => {
+export const consumerSalesToCsv = (summary: ConsumerSalesSummary, includeCrossBorderOrders = true): string => {
   const quote = (value: string | number) => {
     const text = String(value);
     const safe = typeof value === 'string' && /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
@@ -309,9 +309,11 @@ export const consumerSalesToCsv = (summary: ConsumerSalesSummary): string => {
     '',
     row(['foreign_currency_or_billing_outside_poland', 'order_number', 'paid_date', 'paid_date_source', 'gross_cents', 'currency', 'reasons']),
     ...summary.foreignOrders.map((order) => row(['foreign_currency_or_billing_outside_poland', order.orderId, order.paidDate, order.paidDateSource, order.grossCents, order.currency, order.reasons.join('|')])),
-    '',
-    row(['cross_border_vat_decision', 'order_number', 'paid_date', 'paid_date_source', 'status', 'gross_cents', 'currency']),
-    ...summary.crossBorderOrders.map((order) => row(['cross_border_vat_decision', order.orderId, order.paidDate, order.paidDateSource, order.status, order.grossCents, order.currency])),
+    ...(includeCrossBorderOrders ? [
+      '',
+      row(['cross_border_vat_decision', 'order_number', 'paid_date', 'paid_date_source', 'status', 'gross_cents', 'currency']),
+      ...summary.crossBorderOrders.map((order) => row(['cross_border_vat_decision', order.orderId, order.paidDate, order.paidDateSource, order.status, order.grossCents, order.currency])),
+    ] : []),
     '',
     row(['refunds_to_reconcile_with_payment_provider', 'order_number', 'paid_date', 'paid_date_source', 'status', 'paid_gross_cents', 'recorded_refund_cents', 'unrecorded_refund_cents', 'currency', 'reason']),
     ...summary.refundsToReconcile.map((refund) => row(['refunds_to_reconcile_with_payment_provider', refund.orderId, refund.paidDate, refund.paidDateSource, refund.status, refund.paidGrossCents, refund.recordedRefundCents, refund.unrecordedRefundCents ?? 'unknown', refund.currency, refund.reason])),

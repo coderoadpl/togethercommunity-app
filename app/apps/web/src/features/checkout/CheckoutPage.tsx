@@ -170,7 +170,11 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const paymentPaid = hasSessionId && paymentStatus.data?.status === 'paid';
   const soldOutRefund = hasSessionId && paymentStatus.data?.status === 'cancelled';
   const paymentSettled = paymentPaid || soldOutRefund;
-  const statusRequestFailed = !hasSessionId || (paymentStatus.isError && !paymentSettled);
+  const legacyFreeReturn = sessionId !== null && /^free_[A-Za-z0-9-]{1,100}$/.test(sessionId) &&
+    paymentStatus.error instanceof ApiError && paymentStatus.error.appError.code === 'validation' &&
+    paymentStatus.error.appError.message === 'Invalid checkout session id';
+  const unverifiedOrderReturn = !paymentSettled && (!hasSessionId || legacyFreeReturn);
+  const statusRequestFailed = paymentStatus.isError && !paymentSettled && !unverifiedOrderReturn;
   const workspaceOffer = useQuery({ ...actions.publicOffer, enabled: checkoutStatus === 'success' });
   const supportUrl = workspaceOffer.data?.tenant.support.url ?? null;
   const returnTitle = useRef<HTMLHeadingElement | null>(null);
@@ -320,13 +324,18 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const deliveryRate = delivery.status === 'ready' ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId) : undefined;
   const shipping = delivery.status === 'ready' ? { shipping: delivery.shipping } : {};
 
+  const simulationStarted = useRef(false);
   const simulatePurchase = useMutation({
     ...actions.simulatePurchase,
     onSuccess: (data) => {
       setPurchaseComplete(true);
       setMagicLinkUrl(data.magicLink?.url ?? null);
     },
-    onError: resetCouponOnRefusal,
+    onError: (error) => {
+      simulationStarted.current = false;
+      resetCouponOnRefusal(error);
+    },
+    onSettled: () => { inline.lock.release(); },
   });
 
   const [termsOnPageFallback, setTermsOnPageFallback] = useState(() =>
@@ -337,9 +346,6 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     ...actions.createCheckoutSession,
     onSuccess: (data) => {
       if (data.clientSecret !== undefined) inline.markSessionHeld();
-      if (inlineSessionRequestKey.current === null) return;
-      if (data.url !== undefined) paymentRedirect.leaveFor(data.url);
-      else setInlineError(null);
     },
     onError: (error) => {
       resetCouponOnRefusal(error);
@@ -444,9 +450,21 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     const refusal = error instanceof ApiError ? lockerRefusal(code, error.appError.details) : null;
     if (refusal !== null) dispatchCheckout({ type: 'lockerCheckChanged', check: refusal });
   };
-  const simulate = () => simulatePurchase.mutate({ email: buyerEmail ?? email, ...purchaseRequest() }, { onError: refuseLocker(checkoutState.pickupPointCode) });
+  const simulate = () => {
+    if (simulationStarted.current || checkoutSession.isPending || lockerHold.isHolding() ||
+      (inlineSessionRequestKey.current !== null && !inlineSessionMatches) || !inline.lock.acquire()) return;
+    simulationStarted.current = true;
+    lockerHold.clearFailure();
+    inlineSessionRequestKey.current = null;
+    inlineConfirm.current = null;
+    inline.retire(checkoutSession.data?.inlineGeneration);
+    checkoutSession.reset();
+    setInlineError(null);
+    simulatePurchase.mutate({ email: buyerEmail ?? email, ...purchaseRequest() }, { onError: refuseLocker(checkoutState.pickupPointCode) });
+  };
 
   const proceed = () => {
+    if (simulationStarted.current || inlineSessionRequestKey.current !== null) return;
     if (stripeConfigured || payableCents === 0) {
       const codeAtSubmit = appliedCoupon === undefined ? null : couponCode;
       const keyAtSubmit = autoValidationKey;
@@ -461,6 +479,11 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
         ...(buyerEmail === undefined ? {} : { email: buyerEmail }),
         ...purchaseRequest(),
       }, {
+        onSuccess: (data) => {
+          if (inlineSessionRequestKey.current !== purchaseRequestKey) return;
+          if (data.url !== undefined) paymentRedirect.leaveFor(data.url);
+          else setInlineError(null);
+        },
         onError: (error) => {
           if (inlineSessionRequestKey.current === purchaseRequestKey) inlineSessionRequestKey.current = null;
           refuseLocker(checkoutState.pickupPointCode)(error);
@@ -484,7 +507,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   });
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (payDisabled) return;
+    if (payDisabled || simulationStarted.current) return;
     if (inlineSessionMatches) {
       if (inlineConfirm.current === null) setInlineError(t.checkout.inlineLoading);
       else void inlineConfirm.current();
@@ -524,12 +547,12 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   if (checkoutStatus === 'success') {
     const paidStatus = paymentStatus.data?.status === 'paid' ? paymentStatus.data : undefined;
     const subscriptionSuccess = paidStatus?.purchaseKind === 'subscription';
-    const confirmedTest = paidStatus?.mode === 'test';
+    const confirmedTest = paidStatus?.mode === 'test' || (paidStatus !== undefined && paidStatus.mode === undefined && sessionId?.startsWith('cs_test_') === true);
     const testNotice = paymentPaid ? confirmedTest : testPurchase;
     const waiting = !paymentSettled;
     const failed = waiting && statusRequestFailed;
-    const timedOut = waiting && !failed && statusTimedOut;
-    const title = soldOutRefund
+    const timedOut = waiting && !failed && !unverifiedOrderReturn && statusTimedOut;
+    const title = unverifiedOrderReturn ? t.checkout.orderSentTitle : soldOutRefund
       ? t.checkout.soldOutRefundTitle
       : paymentPaid
         ? t.checkout.successTitle
@@ -537,12 +560,12 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     const shopLink = paidStatus?.returnUrl === undefined || paidStatus.checkoutRef === undefined ? null : checkoutReturnLink(paidStatus.returnUrl, {
       checkoutRef: paidStatus.checkoutRef, status: 'paid', clientReference: paidStatus.clientReference,
     });
-    const eyebrow = soldOutRefund
+    const eyebrow = unverifiedOrderReturn ? t.checkout.orderEyebrow : soldOutRefund
       ? t.checkout.soldOutRefundEyebrow
       : paymentPaid
         ? subscriptionSuccess ? t.checkout.subscriptionSuccessEyebrow : sessionId?.startsWith('free_') === true ? t.checkout.successConfirmedEyebrow : t.checkout.successPaidEyebrow
         : t.checkout.successPendingEyebrow;
-    const body = testNotice && !failed && !timedOut
+    const body = unverifiedOrderReturn ? [t.checkout.orderSentBody, t.checkout.successSpam, t.checkout.successPendingContact] : testNotice && !failed && !timedOut
       ? [t.checkout.testPurchaseBody]
       : soldOutRefund
         ? paymentStatus.data?.charged === false
@@ -559,9 +582,9 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       ? [t.checkout.successBody, `${t.checkout.successWhere} ${t.checkout.successShipping}`, t.checkout.successSpam]
       : null;
     const failedContact = failed && statusTimedOut && supportUrl !== null;
-    const offersRecheck = hasSessionId && (failed || timedOut);
+    const offersRecheck = hasSessionId && (failed || timedOut || unverifiedOrderReturn);
     const externalContact = supportUrl !== null && !supportUrl.toLowerCase().startsWith('mailto:');
-    const contactLink = supportUrl !== null && (soldOutRefund || timedOut || failedContact)
+    const contactLink = supportUrl !== null && (soldOutRefund || timedOut || failedContact || unverifiedOrderReturn)
       ? externalContact
         ? <Button href={supportUrl} target="_blank" rel="noopener noreferrer" variant="outlined" fullWidth>{t.checkout.contactSeller}</Button>
         : <Button href={supportUrl} variant="outlined" fullWidth>{t.checkout.contactSeller}</Button>
@@ -1119,6 +1142,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
         messages={(
           <>
             {paymentUnavailable ? <Alert severity="error">{t.checkout.paymentUnavailable}</Alert> : null}
+            {lockerHold.failed ? <Alert severity="error">{t.errors.messageUnknown}</Alert> : null}
             {inline.unavailable && inlineOffered ? <Alert severity="info">{t.checkout.inlineUnavailable}</Alert> : null}
             {inlineError === null ? null : <Alert severity="error">{inlineError}</Alert>}
             {checkoutSession.isError && !stripeTermsRefused(checkoutSession.error) && !lockerRefusalError(checkoutSession.error)

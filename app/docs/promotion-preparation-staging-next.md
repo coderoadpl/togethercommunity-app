@@ -288,7 +288,7 @@ of them have a default or are optional, so no missing value stops the start by i
 
 | Variable | From cut | Value at rollout |
 | --- | --- | --- |
-| `STRIPE_ELEMENTS_ENABLED` | 2 | `false` (default). A production server refuses `true`. |
+| `STRIPE_ELEMENTS_ENABLED` | 2 | `false` (default). In the commits above only a production server refuses `true`; the later guard in `apps/server/src/env.ts` (#914) limits it to local development and tests. |
 | `OIDC_PROVIDER` | 4 | `disabled` (default). Enabling needs a [dated decision per environment](oidc-provider.md#enable-an-environment). |
 | `OIDC_SIGNING_KEYS` (secret) | 4 | Unset. Needed only with the provider enabled. |
 | `OIDC_HOST_ATTESTATION` | 4 | `disabled` (default). A production server refuses `enabled`. |
@@ -528,7 +528,7 @@ None of these is recorded as made in the repository, except where the text says 
 | The [storefront analytics proposal](decisions/2026-12-24-storefront-analytics-proposal.md) | Repository owner |
 | `BUILTIN_STOREFRONT=enabled`, and moving a workspace's shop | Installation owner, after the rollout |
 | Whether a shared cache may keep storefront pages for 30 seconds, although each answer carries its own nonce. The code uses only the browser's cache; the [open question](https://github.com/coderoadpl/togethercommunity-app/pull/777) arrives with cut 12 | Repository owner |
-| Inline Stripe payments: the decision of 2026-12-22 excludes a merge to `main`, a production deployment and live payments, and the code is part of cut 2 | Repository owner, before the promotion to `main` that contains it |
+| Inline Stripe payments: the code is part of cut 2 and, with the later guard of #914, only local development and tests can enable the form; no recorded decision authorises a merge to `main`, a production deployment or live payments | Repository owner, before the promotion to `main` that contains it |
 
 ## What a promotion pull request meets today
 

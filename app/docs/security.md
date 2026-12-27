@@ -867,20 +867,28 @@ For the InPost map no other directive changes: `connect-src` and
 unchanged. Enabling the Furgonetka provider does not add any CSP source or
 serve a buyer map key. Checkout still verifies typed Furgonetka pickup-point
 codes through the server. See [the separate map proposal](shop.md#furgonetka-points-map).
-The same three checkout form document kinds also allow Stripe.js for the
-inline payment form (owner decision 2026-12-22): `https://js.stripe.com` and
-`https://*.js.stripe.com` in `script-src`, `https://api.stripe.com` in
-`connect-src`, and `https://js.stripe.com`, `https://*.js.stripe.com` and
-`https://hooks.stripe.com` in `frame-src`. The server middleware, the static
-hosting headers and the generated edge routes list these origins only for those
-documents; success, sign-in, member and Studio documents never list them, which
-the configuration regression tests assert. The origins are listed in every
-environment, independent of the flag, so production checkout form documents
-carry them even though the form stays off there. The page requests Stripe.js only
-when the deployment enables the inline form (`STRIPE_ELEMENTS_ENABLED`, refused
-in production), the workspace has a verified publishable key and the buyer has
-submitted a payable order; once requested, leaving the document becomes a full
-document navigation. See [the inline payment form](payments.md#inline-payment-form).
+The inline payment form is available only in local development and automated
+tests. On the same three checkout form document kinds, the server middleware
+conditionally lists `https://js.stripe.com` and `https://*.js.stripe.com` in
+`script-src`, `https://api.stripe.com` in `connect-src`, and `https://js.stripe.com`,
+`https://*.js.stripe.com` and `https://hooks.stripe.com` in `frame-src`, only when
+`STRIPE_ELEMENTS_ENABLED=true`. No other directive or document changes. The flag
+defaults to false; environment validation refuses true everywhere else:
+`NODE_ENV` must not be `production` and `APP_ENV` must be unset or `development`.
+With it off, every document keeps its existing policy, including the parcel-locker
+map allowance. Static hosting headers and the default policies in the generated
+edge routes list no Stripe origin. The edge keeps a policy that the server sent.
+Regression tests cover the flag and document scope as well as both static policy
+files. No owner approval of these origins for any deployment is recorded.
+Enabling the form on any deployment requires a separate change that links the
+owner's recorded approval and accepts the residual base-domain session-cookie
+exposure described in `app/CLAUDE.md`.
+The page requests Stripe.js only when the local/test server enables the inline form,
+the workspace has a verified publishable key and the buyer has submitted a
+payable order; once requested, leaving the document becomes a full document
+navigation. When a policy blocks Stripe.js, the page offers hosted checkout in
+its place. For the limits of that fallback, see
+[the inline payment form](payments.md#inline-payment-form).
 Static headers cannot resolve tenant settings, test mode or cookie consent.
 Their script allowance does not load either library: the client still requires a
 configured ID, a live success return and the consent rule before loading.

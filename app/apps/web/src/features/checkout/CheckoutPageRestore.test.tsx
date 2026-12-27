@@ -10,6 +10,7 @@ import { actions } from '../../api.js';
 import { en } from '../../i18n/en.js';
 import { renderWithProviders } from '../../test/render.js';
 import { anonymousMe, server } from '../../test/server.js';
+import { sampleBundleLines, sampleSalesLink } from '../../test/sales-link-fixtures.js';
 import { CartCheckoutPage } from './CartCheckoutPage.js';
 import { CheckoutPage } from './CheckoutPage.js';
 import { SUBMIT_LOCKER_CHECK_WAIT_MS } from './use-locker-check.js';
@@ -34,6 +35,7 @@ const hostedUrl = 'https://checkout.example.test/hosted';
 const pages = {
   single: { path: `/checkout/${ebook}`, component: () => <CheckoutPage productRef={ebook} /> },
   cart: { path: `${HOSTED_CART_PATH}?lines=${ebook}.1`, component: CartCheckoutPage },
+  salesLink: { path: '/offer/complete-bundle?checkout=together', component: () => <CheckoutPage productRef="" salesLinkSlug="complete-bundle" /> },
 };
 
 const serveOffer = (amountCents = 2500) => server.use(
@@ -128,8 +130,9 @@ const captureSessions = () => {
   };
 };
 
-const openLockerCheckout = async (kind: keyof typeof pages) => {
+const openLockerCheckout = async (kind: keyof typeof pages, simulatedPaymentsEnabled = false) => {
   const lookup = deferred<undefined>();
+  server.use(anonymousMe());
   serveOffer();
   server.use(
     http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: {
@@ -139,7 +142,7 @@ const openLockerCheckout = async (kind: keyof typeof pages) => {
         prices: [{ id: 'price-poster', kind: 'one_time', interval: null, amountCents: 2500, currency: 'PLN' }] }],
     } })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-      stripeConfigured: true, simulatedPaymentsEnabled: false,
+      stripeConfigured: true, simulatedPaymentsEnabled,
       shippingRates: [{ id: 'locker', label: 'Parcel locker', amountCents: 500, carrier: 'inpost', pickupPoint: 'inpost_locker' }],
     } })),
     http.get('/api/public/parcel-lockers/:code', async ({ params }) => {
@@ -155,9 +158,9 @@ const openLockerCheckout = async (kind: keyof typeof pages) => {
   fireEvent.change(screen.getByLabelText(en.shipping.lockerCodeLabel), { target: { value: 'ABC01M' } });
   return {
     ...page, sessions,
-    releaseLookup: async () => {
+    releaseLookup: async (expectFound = true) => {
       await act(async () => { lookup.resolve(undefined); });
-      await waitFor(() => expect(screen.getByTestId('checkout-pickup-point-check')).toHaveTextContent(en.shipping.lockerCheckFound));
+      if (expectFound) await waitFor(() => expect(screen.getByTestId('checkout-pickup-point-check')).toHaveTextContent(en.shipping.lockerCheckFound));
     },
   };
 };
@@ -189,8 +192,87 @@ const returnFromPayment = () => act(() => {
   showPage(true);
 });
 
+const openInlineSimulation = async () => {
+  serveOffer();
+  server.use(anonymousMe(), http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
+    stripeConfigured: true, simulatedPaymentsEnabled: true, stripePublishableKey: 'pk_live_example',
+  } })));
+  vi.spyOn(actions.createCheckoutSession, 'mutationFn').mockResolvedValue({ clientSecret: 'cs_live_example_secret', inlineGeneration: 1 });
+  const simulate = vi.spyOn(actions.simulatePurchase, 'mutationFn').mockResolvedValue({
+    memberId: 'member-example', productId: ebook, alreadyOwned: false, subscriptionId: null, orderId: 'order-example', magicLink: null,
+  });
+  const page = await showCheckout('single', []);
+  fireEvent.click(page.pay);
+  await screen.findByTestId('card-fields');
+  fireEvent.click(page.pay);
+  await screen.findByText('Card declined');
+  return { ...page, simulate, simulation: screen.getByRole('button', { name: /^Simulate payment/u }) };
+};
+
 describe('simulated checkout submission', () => {
+  beforeEach(() => { confirm.mockClear(); });
   afterEach(() => { vi.restoreAllMocks(); });
+
+  it.each(['payment first', 'simulation first'] as const)('keeps only the winning submission after a simulation refusal during a locker lookup: %s', async (order) => {
+    const pending = deferred<never>();
+    const simulate = vi.spyOn(actions.simulatePurchase, 'mutationFn').mockImplementation(() => pending.promise);
+    const { pay, sessions, assign, releaseLookup, view } = await openLockerCheckout('single', true);
+    const simulation = screen.getByRole('button', { name: /^Simulate payment/u });
+    await act(async () => {
+      if (order === 'payment first') { fireEvent.click(pay); fireEvent.click(simulation); }
+      else { fireEvent.click(simulation); fireEvent.click(pay); }
+    });
+    if (simulate.mock.calls.length > 0) await act(async () => { pending.reject(new Error('Try again')); });
+    await releaseLookup(false);
+    await act(async () => { await view.queryClient.fetchQuery(actions.publicParcelLocker('ABC01M')); });
+    if (sessions.requests.length > 0) await sessions.succeed(0);
+    await waitFor(() => expect(pay).toBeEnabled());
+    expect(simulate.mock.calls.length + sessions.requests.length).toBe(1);
+    expect(simulate).toHaveBeenCalledTimes(order === 'simulation first' ? 1 : 0);
+    expect(assign).toHaveBeenCalledTimes(order === 'payment first' ? 1 : 0);
+  });
+
+  it('disables simulation for an open declined card session until cancellation retires it', async () => {
+    const retirement = deferred<{ retired: boolean }>();
+    const retire = vi.spyOn(actions.retireInlineCheckout, 'mutationFn').mockImplementation(() => retirement.promise);
+    const { pay, simulate, simulation } = await openInlineSimulation();
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(simulation).toBeDisabled();
+    fireEvent.click(simulation);
+    expect(simulate).not.toHaveBeenCalled();
+    const cancel = screen.getByRole('button', { name: en.common.cancel });
+    fireEvent.click(cancel);
+    await waitFor(() => expect(retire).toHaveBeenCalledOnce());
+    expect(retire).toHaveBeenCalledWith(expect.objectContaining({ generation: 1 }), expect.anything());
+    expect(simulation).toBeDisabled();
+    expect(cancel).toBeDisabled();
+    expect(pay).toBeDisabled();
+    const form = pay.closest('form');
+    if (form === null) throw new Error('Checkout form is missing');
+    fireEvent.submit(form);
+    expect(confirm).toHaveBeenCalledOnce();
+    await act(async () => { retirement.resolve({ retired: true }); });
+    await waitFor(() => expect(screen.queryByTestId('card-fields')).not.toBeInTheDocument());
+    await waitFor(() => expect(simulation).toBeEnabled());
+    fireEvent.click(simulation);
+    await screen.findByText(en.checkout.accessGrantedTitle);
+    expect(simulate).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId('card-fields')).not.toBeInTheDocument();
+    expect(confirm).toHaveBeenCalledOnce();
+  });
+
+  it.each(['rejected', 'not retired'] as const)('keeps simulation disabled if card-session cancellation is %s', async (outcome) => {
+    const retire = vi.spyOn(actions.retireInlineCheckout, 'mutationFn');
+    if (outcome === 'rejected') retire.mockRejectedValue(new Error('Retirement failed'));
+    else retire.mockResolvedValue({ retired: false });
+    const { simulate, simulation } = await openInlineSimulation();
+    expect(simulation).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: en.common.cancel }));
+    expect(await screen.findByText(en.errors.messageUnknown)).toBeVisible();
+    expect(screen.getByTestId('card-fields')).toBeVisible();
+    expect(simulation).toBeDisabled();
+    expect(simulate).not.toHaveBeenCalled();
+  });
 
   it.each(['payment first', 'simulation first'] as const)('starts one order when Pay and simulation are pressed in the same tick: %s', async (order) => {
     serveOffer();
@@ -234,12 +316,83 @@ describe('simulated checkout submission', () => {
   });
 });
 
+describe('sales-link same-tick submission', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('starts one sales-link session for a double submit and preserves the offer on retry', async () => {
+    serveOffer();
+    server.use(anonymousMe(),
+      http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
+        stripeConfigured: true, simulatedPaymentsEnabled: true,
+      } })),
+      http.get('/api/public/sales-links/:slug', () => HttpResponse.json({ ok: true, data: {
+        salesLink: sampleSalesLink, descriptionHtml: '',
+        lines: sampleBundleLines.map((line) => ({ ...line, type: 'course', deliveryMethod: 'pickup' })),
+        currency: 'PLN', totalCents: 18660, marketingConsents: [],
+        tenant: { slug: 'acme', name: 'Acme School', defaultLanguage: 'en', signInNotice: { enabled: false, text: '' },
+          branding: {}, socialLinks: [], legal: { termsUrl: 'https://example.test/terms', privacyUrl: 'https://example.test/privacy' },
+          support: { url: null }, timezone: 'Europe/Warsaw' },
+      } })),
+    );
+    const sessions = captureSessions();
+    const { pay } = await showCheckout('salesLink', sessions.requests);
+    fireEvent.click(screen.getByRole('checkbox'));
+    await act(async () => { submitTwice(pay); });
+    expect(sessions.requests).toHaveLength(1);
+    expect(sessions.requests[0]).toMatchObject({ salesLinkSlug: 'complete-bundle', termsAccepted: true });
+    await sessions.fail(0);
+    await waitFor(() => expect(pay).toBeEnabled());
+    await act(async () => { submitTwice(pay); });
+    expect(sessions.requests).toHaveLength(2);
+    expect(sessions.requests[1]).toMatchObject({ salesLinkSlug: 'complete-bundle' });
+    await sessions.succeed(1);
+  });
+});
+
 describe.each(['single', 'cart'] as const)('%s checkout page shown again by the browser', (kind) => {
   beforeEach(() => {
     confirm.mockClear();
     server.use(anonymousMe());
   });
   afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+  it('starts one discounted session for a double submit and preserves the coupon on retry', async () => {
+    const sessions = captureSessions();
+    const { pay } = await openCheckout(kind, { url: hostedUrl });
+    server.use(http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: {
+      breakdown: { couponId: 'coupon-example', code: 'SAVE', originalCents: 2500, discountCents: 250,
+        finalCents: 2250, lowestPriceLast30DaysCents: 2500, currency: 'PLN' },
+      recurringDuration: 'first_invoice', unlockedShippingRates: [],
+    } })));
+    fireEvent.click(screen.getByTestId('checkout-coupon-reveal'));
+    fireEvent.change(screen.getByTestId('checkout-coupon-input'), { target: { value: 'SAVE' } });
+    fireEvent.click(screen.getByTestId('checkout-coupon-apply'));
+    await screen.findByTestId('checkout-coupon-breakdown');
+    await waitFor(() => expect(pay).toBeEnabled());
+    await act(async () => { submitTwice(pay); });
+    expect(sessions.requests).toHaveLength(1);
+    expect(sessions.requests[0]).toMatchObject({ couponCode: 'SAVE' });
+    await sessions.fail(0);
+    await waitFor(() => expect(pay).toBeEnabled());
+    await act(async () => { submitTwice(pay); });
+    expect(sessions.requests).toHaveLength(2);
+    expect(sessions.requests[1]).toMatchObject({ couponCode: 'SAVE' });
+    await sessions.succeed(1);
+  });
+
+  it('shows an existing error message after a thrown locker lookup and permits a retry', async () => {
+    const { pay, sessions, releaseLookup } = await openLockerCheckout(kind);
+    vi.spyOn(actions, 'publicParcelLocker').mockImplementationOnce(() => { throw new Error('Lookup failed'); });
+    fireEvent.click(pay);
+    expect(await screen.findByText(en.errors.messageUnknown)).toBeVisible();
+    expect(sessions.requests).toHaveLength(0);
+    await waitFor(() => expect(pay).toBeEnabled());
+    fireEvent.click(pay);
+    await releaseLookup();
+    expect(sessions.requests).toHaveLength(1);
+    expect(screen.queryByText(en.errors.messageUnknown)).not.toBeInTheDocument();
+    await sessions.succeed(0);
+  });
 
   it.each([
     { mode: 'hosted', session: { url: hostedUrl } },

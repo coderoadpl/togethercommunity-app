@@ -2850,7 +2850,7 @@ export interface ConsentDefinitionRepository {
 }
 
 export type CampaignReadState = Pick<Campaign, 'status' | 'sendAt' | 'audienceVersion'>;
-export type CampaignTransitionChanges = Pick<Campaign, 'status'> & Partial<Pick<Campaign, 'startedAt'>>;
+export type CampaignTransitionChanges = Pick<Campaign, 'status'> & Partial<Omit<Campaign, 'id' | 'tenantId' | 'createdAt' | 'status'>>;
 
 export interface CampaignRepository {
   addDeliveryCounts(tenantId: string, campaignId: string, counts: { sent: number; failed: number; skipped?: number; errors?: number }): Promise<void>;

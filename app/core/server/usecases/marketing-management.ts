@@ -286,20 +286,20 @@ export const updateMarketingCampaign = async (
     const prepared = await prepareMarketingContactAudience(tenantId.value, input.audience, deps.contactAudienceDeps);
     if (!prepared.ok) return prepared;
   }
-  const updated = await deps.campaigns.update(tenantId.value, {
-    ...campaign,
+  const updated = await deps.campaigns.transition(tenantId.value, campaign.id, campaign, {
+    status: campaign.status,
     ...(input.audience === undefined ? {} : { audience: input.audience, audienceVersion: 2 as const }),
     name: input.name,
     subject: input.subject,
     bodyHtml: input.bodyHtml,
     bodySource: input.bodySource ?? input.bodyHtml,
-    bodyText: input.bodyText === undefined ? campaign.bodyText : input.bodyText,
-    replyTo: input.replyTo === undefined ? campaign.replyTo : input.replyTo,
+    ...(input.bodyText === undefined ? {} : { bodyText: input.bodyText }),
+    ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }),
     consentDefinitionId: input.consentDefinitionId,
     audienceFilter: input.productIds.length === 0 ? null : { productIds: input.productIds },
     layoutId: input.layoutId,
   });
-  return updated === null ? err(notFound('Campaign was not found')) : ok({ campaign: updated });
+  return updated === null ? err(appError('conflict', 'Campaign changed; reload and retry the operation')) : ok({ campaign: updated });
 };
 
 const broadcastsEnabled = (settings: TenantSesSettings, hasCredentials: boolean): boolean =>

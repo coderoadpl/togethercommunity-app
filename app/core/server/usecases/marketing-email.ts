@@ -784,18 +784,17 @@ export const deleteCampaign = async (
 
 const transitionCampaign = async (
   ctx: Ctx,
-  campaignId: string,
+  campaign: Campaign | null,
   status: Campaign['status'],
   deps: CampaignDeps,
   changes: Partial<Campaign> = {},
 ): Promise<Result<Campaign, AppError>> => {
   const tenantId = staffTenantIdFrom(ctx, 'marketing:campaign:write');
   if (!tenantId.ok) return tenantId;
-  const campaign = await deps.campaigns.findById(tenantId.value, campaignId);
   if (campaign === null) return err(notFound('Campaign was not found'));
   if (!campaignCanTransition(campaign.status, status)) return err(validation(`Campaign cannot transition from ${campaign.status} to ${status}`));
-  const updated = await deps.campaigns.update(tenantId.value, { ...campaign, ...changes, status });
-  return updated === null ? err(notFound('Campaign was not found')) : ok(updated);
+  const updated = await deps.campaigns.transition(tenantId.value, campaign.id, campaign, { ...changes, status });
+  return updated === null ? err(appError('conflict', 'Campaign changed; reload and retry the operation')) : ok(updated);
 };
 
 export const scheduleCampaign = async (
@@ -828,7 +827,7 @@ export const scheduleCampaign = async (
   if (version === undefined) return err(validation('Consent definition has no wording version'));
   const productIds = campaign.audienceFilter?.productIds ?? [];
   const snapshot = await deps.audience.snapshot(tenantId.value, { definitionId: definition.id, productIds });
-  const scheduled = await transitionCampaign(ctx, input.campaignId, 'scheduled', deps, {
+  const scheduled = await transitionCampaign(ctx, campaign, 'scheduled', deps, {
     sendAt: input.sendAt,
     snapshotMaxMemberId: snapshot.maxMemberId,
     cursorMemberId: null,
@@ -852,7 +851,8 @@ export const pauseCampaign = async (
 ): Promise<Result<Campaign, AppError>> => {
   const tenantId = staffTenantIdFrom(ctx, 'marketing:campaign:write');
   if (!tenantId.ok) return tenantId;
-  return transitionCampaign(ctx, input.campaignId, input.resume === true ? 'running' : 'paused', deps, {
+  const campaign = await deps.campaigns.findById(tenantId.value, input.campaignId);
+  return transitionCampaign(ctx, campaign, input.resume === true ? 'running' : 'paused', deps, {
     pausedReason: input.resume === true ? null : 'Paused by staff', lockedUntil: null, lockedBy: null,
   });
 };
@@ -864,7 +864,8 @@ export const cancelCampaign = async (
 ): Promise<Result<Campaign, AppError>> => {
   const tenantId = staffTenantIdFrom(ctx, 'marketing:campaign:write');
   if (!tenantId.ok) return tenantId;
-  return transitionCampaign(ctx, input.campaignId, 'cancelled', deps);
+  const campaign = await deps.campaigns.findById(tenantId.value, input.campaignId);
+  return transitionCampaign(ctx, campaign, 'cancelled', deps);
 };
 
 export interface SendDeps extends EligibilityDeps {

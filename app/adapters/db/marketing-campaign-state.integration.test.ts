@@ -49,6 +49,22 @@ const heldRead = (reached: ReturnType<typeof campaignBarrier>, resume: ReturnTyp
 };
 
 describe('campaign worker state writes on PostgreSQL', () => {
+  it('does not enqueue or deliver a second message when a cursor is rewound', async () => {
+    const scheduled = await setup();
+    const tickDeps = withWorkspaceEmailTransport({ ...fixture.deps, marketingOutbox: { ...fixture.deps.marketingOutbox, claim: async () => null } });
+    directoryValue(await campaignTick(deliveryWorkerCtx(), { campaignId: scheduled.id, workerId: 'worker', tickSeconds: 50 }, tickDeps));
+    directoryValue(await dispatch());
+    expect(fixture.sent).toHaveLength(1);
+    const progressed = await fixture.deps.campaigns.findById('delivery-a', scheduled.id);
+    if (progressed === null) throw new Error('Campaign disappeared');
+    await fixture.deps.campaigns.update('delivery-a', { ...progressed, status: 'running', cursorContactId: null, sent: 0, lockedBy: null, lockedUntil: null });
+    directoryValue(await campaignTick(deliveryWorkerCtx(), { campaignId: scheduled.id, workerId: 'retry', tickSeconds: 50 }, tickDeps));
+    directoryValue(await dispatch());
+    expect(await fixture.db.select().from(campaignSends)).toHaveLength(1);
+    expect(await fixture.db.select().from(marketingOutbox)).toHaveLength(1);
+    expect(fixture.sent).toHaveLength(1);
+  });
+
   it.each(['draft', 'scheduled', 'paused', 'cancelled', 'finished'] as const)('does not take a lease on a %s campaign in PostgreSQL or memory', async (status) => {
     const read = await setup();
     const stored = { ...read, status };
@@ -201,5 +217,58 @@ describe('campaign worker state writes on PostgreSQL', () => {
     directoryValue(await dispatch());
     expect(fixture.sent).toHaveLength(0);
     expect((await fixture.db.select().from(marketingOutbox))[0]?.status).toBe('failed');
+  });
+});
+
+
+describe.each(['PostgreSQL', 'memory'] as const)('staff campaign races on %s', (backend) => {
+  const staffRace = async (initialStatus: 'running' | 'paused', resumeAction = false) => {
+    const scheduled = await setup();
+    const initial = { ...scheduled, status: initialStatus, lockedBy: initialStatus === 'running' ? 'worker' : null, lockedUntil: initialStatus === 'running' ? '2026-09-09T10:01:00.000Z' : null };
+    await fixture.deps.campaigns.update('delivery-a', initial);
+    const repository = backend === 'PostgreSQL' ? fixture.deps.campaigns : new InMemoryCampaignRepository([initial]);
+    const reached = campaignBarrier();
+    const resume = campaignBarrier();
+    const action = pauseCampaign(deliveryCtx(), { campaignId: initial.id, resume: resumeAction }, { ...fixture.deps,
+      campaigns: { ...fixture.deps.campaigns,
+        update: repository.update.bind(repository), transition: repository.transition.bind(repository),
+        findById: async (tenantId, campaignId) => {
+          const read = await repository.findById(tenantId, campaignId);
+          reached.resolve();
+          await resume.promise;
+          return read;
+        },
+      },
+    });
+    await reached.promise;
+    return { repository, initial, action, resume };
+  };
+
+  it('preserves cursor and counters when staff pause crosses worker progress', async () => {
+    const { repository, initial, action, resume } = await staffRace('running');
+    await repository.advanceCursor('delivery-a', initial.id, { cursorContactId: 'advanced-contact', skippedDelta: 5, sentDelta: 3, failedDelta: 2, lease: { workerId: 'worker', now: DELIVERY_NOW } });
+    resume.resolve();
+    expect(await action).toMatchObject({ ok: true, value: { status: 'paused', cursorContactId: 'advanced-contact', skipped: 5, sent: 3, failed: 2 } });
+    expect(await repository.findById('delivery-a', initial.id)).toMatchObject({ status: 'paused', cursorContactId: 'advanced-contact', skipped: 5, sent: 3, failed: 2 });
+  });
+
+  it('conflicts without changing a campaign finished after the staff pause read', async () => {
+    const { repository, initial, action, resume } = await staffRace('running');
+    expect(await repository.finish('delivery-a', initial.id, { workerId: 'worker', finishedAt: DELIVERY_NOW })).toBe(true);
+    const finished = await repository.findById('delivery-a', initial.id);
+    resume.resolve();
+    expect(await action).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await repository.findById('delivery-a', initial.id)).toEqual(finished);
+  });
+
+  it('conflicts without restarting a campaign cancelled after the staff resume read', async () => {
+    const { repository, initial, action, resume } = await staffRace('paused', true);
+    directoryValue(await cancelCampaign(deliveryCtx(), { campaignId: initial.id }, { ...fixture.deps,
+      campaigns: { ...fixture.deps.campaigns, findById: repository.findById.bind(repository), update: repository.update.bind(repository), transition: repository.transition.bind(repository) },
+    }));
+    const cancelled = await repository.findById('delivery-a', initial.id);
+    resume.resolve();
+    expect(await action).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await repository.findById('delivery-a', initial.id)).toEqual(cancelled);
   });
 });

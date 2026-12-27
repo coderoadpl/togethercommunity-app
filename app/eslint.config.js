@@ -57,14 +57,20 @@ const SERVER_ONLY_BROWSER_EXPORTS = [
   { file: 'core/domain/surface-domain.ts', name: 'canonicalTenantDomain', property: 'toSorted' },
   { file: 'adapters/auth/client-adapter.ts', name: 'readTwoFactorChallengeCookie', property: 'getSetCookie' },
 ];
+const staticPropertySelector = (name, field = 'property', owner = '') => {
+  const prefix = owner === '' ? '' : `${owner}.`;
+  const key = `${prefix}${field}`;
+  return `:matches([${prefix}computed=false][${key}.type="Identifier"][${key}.name="${name}"], [${key}.type="Literal"][${key}.value="${name}"], [${key}.type="TemplateLiteral"][${key}.expressions.length=0][${key}.quasis.0.value.cooked="${name}"])`;
+};
 const browserStaticSyntaxBans = (exception) => BROWSER_STATIC_APIS.map(({ object, property }) => {
   const globals = '/^(window|globalThis|self)$/';
-  const objectKey = `:matches([key.name="${object}"], [key.value="${object}"])`;
-  const propertyKey = `:matches([key.name="${property}"], [key.value="${property}"])`;
-  const qualified = (value) => `[${value}.object.name=${globals}]:matches([${value}.property.name="${object}"], [${value}.property.value="${object}"])`;
+  const objectKey = staticPropertySelector(object, 'key');
+  const propertyKey = staticPropertySelector(property, 'key');
+  const propertyAccess = staticPropertySelector(property);
+  const qualified = (value) => `[${value}.object.name=${globals}]${staticPropertySelector(object, 'property', value)}`;
   const selectors = [
-    `MemberExpression[object.name="${object}"]:matches([property.name="${property}"], [property.value="${property}"])`,
-    `MemberExpression${qualified('object')}:matches([property.name="${property}"], [property.value="${property}"])`,
+    `MemberExpression[object.name="${object}"]${propertyAccess}`,
+    `MemberExpression${qualified('object')}${propertyAccess}`,
     `VariableDeclarator${qualified('init')} > ObjectPattern > Property${propertyKey}`,
     `AssignmentExpression${qualified('right')} > ObjectPattern > Property${propertyKey}`,
     `:matches(VariableDeclarator[init.name=${globals}], AssignmentExpression[right.name=${globals}]) > ObjectPattern > Property${objectKey} > ObjectPattern > Property${propertyKey}`,
@@ -1454,7 +1460,7 @@ export default tseslint.config(
         'error', AS_BAN, ...(exception.file.startsWith('adapters/auth/') ? [] : [AUTH_API_LITERAL_BAN]),
         ...browserStaticSyntaxBans(exception),
         {
-          selector: `:matches(MemberExpression:matches([property.name="${exception.property}"], [property.value="${exception.property}"]), ObjectPattern > Property:matches([key.name="${exception.property}"], [key.value="${exception.property}"])):not(VariableDeclarator[id.name="${exception.name}"] *)`,
+          selector: `:matches(MemberExpression${staticPropertySelector(exception.property)}, ObjectPattern > Property${staticPropertySelector(exception.property, 'key')}):not(VariableDeclarator[id.name="${exception.name}"] *)`,
           message: BROWSER_TARGET_MESSAGE,
         },
       ],

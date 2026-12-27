@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, extname, join, relative, resolve } from 'node:path';
+import { parse, type DefaultTreeAdapterTypes } from 'parse5';
 import { ESLint, Linter } from 'eslint';
 import { buildSync } from 'esbuild';
 import { resolveConfig } from 'vite';
@@ -9,6 +10,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { DIRECT_SALES_LINK_SCRIPT } from '../apps/server/src/direct-sales-link-page.js';
 import { focusAlertScript, submitPendingScript } from '../apps/server/src/public-marketing-pages.js';
 import { STOREFRONT_PRODUCT_SCRIPT } from '../apps/server/src/storefront-product-script.js';
+import { STOREFRONT_CART_ENTRY_POINTS } from '../scripts/generate-storefront-cart-script.js';
+import { STOREFRONT_LIVE_STOCK_ENTRY_POINTS } from '../scripts/generate-storefront-live-stock-script.js';
 
 const appRoot = join(import.meta.dirname, '..');
 const eslint = new ESLint({ cwd: appRoot });
@@ -75,20 +78,75 @@ const serverOnlyExports = [
   { file: 'adapters/auth/client-adapter.ts', name: 'readTwoFactorChallengeCookie' },
 ];
 
-const inspectBrowserBundle = async (engine: ESLint, root: string) => {
-  const bundle = buildSync({
-    absWorkingDir: root,
-    entryPoints: ['apps/web/src/main.tsx', 'apps/server/src/storefront-cart-client.ts', 'apps/server/src/storefront-live-stock-client.ts'],
-    bundle: true, packages: 'external', platform: 'browser', format: 'esm', metafile: true,
-    write: false, outdir: 'out', external: ['*.css'],
-    define: { 'import.meta.env.DEV': 'false', 'import.meta.env.PROD': 'true' },
+interface BrowserEntry {
+  path: string;
+  anchor: string;
+  inline?: { contents: string; resolveDir: string };
+}
+
+const htmlModuleEntries = (root: string, webRoot: string, html: string): BrowserEntry[] => {
+  const entries: BrowserEntry[] = [];
+  const visit = (node: DefaultTreeAdapterTypes.Node): void => {
+    if ('tagName' in node && node.tagName === 'script' && node.attrs.some(({ name, value }) => name === 'type' && value === 'module')) {
+      const source = node.attrs.find(({ name }) => name === 'src')?.value;
+      if (source === undefined) {
+        entries.push({
+          path: `${relative(root, html)}.module-${entries.length}.js`, anchor: 'core/client/http.ts',
+          inline: { contents: node.childNodes.flatMap((child) => 'value' in child ? [child.value] : []).join(''), resolveDir: dirname(html) },
+        });
+      } else if (!/^(?:[a-z][a-z0-9+.-]*:|\/\/)/iu.test(source)) {
+        const path = source.startsWith('/') ? resolve(webRoot, `.${source}`) : resolve(dirname(html), source);
+        entries.push({ path: relative(root, path), anchor: 'core/client/http.ts' });
+      }
+    }
+    if ('childNodes' in node) node.childNodes.forEach(visit);
+  };
+  visit(parse(readFileSync(html, 'utf8')));
+  return entries;
+};
+
+const browserEntries = async (root: string): Promise<BrowserEntry[]> => {
+  const config = await resolveConfig({ configFile: join(root, 'apps/web/vite.config.ts') }, 'build');
+  const input = config.build.rollupOptions.input ?? join(config.root, 'index.html');
+  const inputs = typeof input === 'string' ? [input] : Array.isArray(input) ? input : Object.values(input);
+  const webEntries = inputs.flatMap((input) => {
+    const path = resolve(root, input);
+    return extname(path).toLowerCase() === '.html'
+      ? htmlModuleEntries(root, config.root, path)
+      : [{ path: relative(root, path), anchor: 'core/client/http.ts' }];
   });
+  if (webEntries.length === 0) throw new Error('No browser module entry points');
+  if (STOREFRONT_CART_ENTRY_POINTS.length === 0 || STOREFRONT_LIVE_STOCK_ENTRY_POINTS.length === 0) throw new Error('No storefront entry points');
+  return [...webEntries, ...[...STOREFRONT_CART_ENTRY_POINTS, ...STOREFRONT_LIVE_STOCK_ENTRY_POINTS]
+    .map((path) => ({ path, anchor: 'core/domain/storefront-live-offer.ts' }))];
+};
+
+const inspectBrowserBundle = async (engine: ESLint, root: string) => {
+  const inputs = new Set<string>();
+  const outputs: string[] = [];
+  for (const entry of await browserEntries(root)) {
+    const bundle = buildSync({
+      absWorkingDir: root,
+      ...(entry.inline === undefined ? { entryPoints: [entry.path] } : { stdin: { ...entry.inline, sourcefile: entry.path, loader: 'js' } }),
+      bundle: true, packages: 'external', platform: 'browser', format: 'esm', metafile: true,
+      write: false, outdir: 'out', external: ['*.css'],
+      define: { 'import.meta.env.DEV': 'false', 'import.meta.env.PROD': 'true' },
+    });
+    const emitted = Object.values(bundle.metafile.outputs).flatMap(({ inputs }) => Object.entries(inputs)
+      .filter(([, { bytesInOutput }]) => bytesInOutput > 0).map(([path]) => path));
+    if (emitted.length === 0) throw new Error(`Empty browser entry graph: ${entry.path}`);
+    if (!emitted.includes(entry.anchor)) throw new Error(`Missing browser entry anchor ${entry.anchor}: ${entry.path}`);
+    for (const path of Object.keys(bundle.metafile.inputs)) {
+      if (entry.inline === undefined || path !== entry.path) inputs.add(path);
+    }
+    outputs.push(...bundle.outputFiles.map((file) => file.text));
+  }
   const uncovered: string[] = [];
-  for (const path of Object.keys(bundle.metafile.inputs)) {
+  for (const path of inputs) {
     const config: Linter.Config | undefined = await engine.calculateConfigForFile(join(root, path));
     if (!hasBrowserRule(config?.rules?.['no-restricted-properties']) || !hasBrowserRule(config?.rules?.['no-restricted-syntax'])) uncovered.push(path);
   }
-  const code = bundle.outputFiles.map((file) => file.text).join('\n');
+  const code = outputs.join('\n');
   const serverExports = serverOnlyExports.filter(({ name }) => new RegExp(`\\b${name}\\d*\\b`, 'u').test(code));
   return { uncovered, serverExports, code };
 };
@@ -123,6 +181,23 @@ describe('browser build target', () => {
     for (const code of qualifiedAccesses) expect((await browserMessages(eslint, path, code)).length, `${path}: ${code}`).toBeGreaterThan(0);
   });
 
+  it('rejects expression-free template literals in qualified static access', async () => {
+    for (const code of [
+      'globalThis.URL[`parse`](value);',
+      'globalThis[`URL`][`parse`](value);',
+      'const { [`parse`]: method } = self[`URL`]; method(value);',
+      'const { [`URL`]: { [`parse`]: method } } = window; method(value);',
+    ]) expect((await browserMessages(eslint, browserPaths[0] ?? '', code)).length, code).toBeGreaterThan(0);
+  });
+
+  it('does not interpret computed identifiers as literal property names', async () => {
+    for (const code of [
+      "const parse = 'createObjectURL'; window.URL[parse](blob);",
+      "const parse = 'createObjectURL'; const { [parse]: create } = window.URL; create(blob);",
+      "const URL = 'location'; const { [URL]: { parse: value } } = window;",
+    ]) expect(await browserMessages(eslint, browserPaths[0] ?? '', code), code).toEqual([]);
+  });
+
   it.each([
     'apps/web/src/features/home/DashboardPanel.test.tsx', 'apps/web/src/test/course-proposal-fixtures.ts',
     'apps/server/src/app.ts', 'core/server/usecases/marketing-signup-forms.ts',
@@ -155,6 +230,8 @@ describe('browser build target', () => {
 describe('browser graph coverage independent of ESLint configuration loading', () => {
   let fixtureRoot = '';
   let fixtureEslint: ESLint;
+  const writeWebEntry = (source = '') => writeFileSync(join(fixtureRoot, 'apps/web/src/main.tsx'), `import { browserAnchor } from '#core/client/http.js'; document.title = String(browserAnchor);\n${source}`);
+  const defaultHtml = '<script type="module" src="/src/main.tsx"></script>';
   beforeAll(() => {
     mkdirSync(join(appRoot, 'out'), { recursive: true });
     fixtureRoot = mkdtempSync(join(appRoot, 'out/browser-target-'));
@@ -162,16 +239,22 @@ describe('browser graph coverage independent of ESLint configuration loading', (
       cpSync(join(appRoot, file), join(fixtureRoot, file), { recursive: true });
     }
     symlinkSync(join(appRoot, 'node_modules'), join(fixtureRoot, 'node_modules'), 'dir');
-    for (const directory of ['apps/web/src', 'apps/server/src', 'core/domain']) mkdirSync(join(fixtureRoot, directory), { recursive: true });
+    for (const directory of ['apps/web/src', 'apps/server/src', 'core/domain', 'core/client']) mkdirSync(join(fixtureRoot, directory), { recursive: true });
     writeFileSync(join(fixtureRoot, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, module: 'ESNext', moduleResolution: 'bundler' }, include: ['apps', 'core'] }));
-    for (const file of ['apps/server/src/storefront-cart-client.ts', 'apps/server/src/storefront-live-stock-client.ts', 'apps/web/src/main.tsx']) {
-      writeFileSync(join(fixtureRoot, file), 'export {};');
-    }
+    writeFileSync(join(fixtureRoot, 'core/client/http.ts'), 'export const browserAnchor = 1;');
+    writeFileSync(join(fixtureRoot, 'core/domain/storefront-live-offer.ts'), 'export const storefrontAnchor = 1;');
     cpSync(join(appRoot, 'core/domain/network.ts'), join(fixtureRoot, 'core/domain/network.ts'));
     writeFileSync(join(fixtureRoot, 'apps/server/src/lint-probe.ts'), 'export const value = 1;');
     fixtureEslint = new ESLint({ cwd: fixtureRoot, overrideConfigFile: join(fixtureRoot, 'eslint.config.js') });
   });
-  beforeEach(() => { writeFileSync(join(fixtureRoot, 'apps/web/src/main.tsx'), 'export {};'); });
+  beforeEach(() => {
+    writeFileSync(join(fixtureRoot, 'apps/web/vite.config.ts'), `export default { root: ${JSON.stringify(join(fixtureRoot, 'apps/web'))} };`);
+    writeWebEntry();
+    writeFileSync(join(fixtureRoot, 'apps/web/index.html'), defaultHtml);
+    for (const file of ['apps/server/src/storefront-cart-client.ts', 'apps/server/src/storefront-live-stock-client.ts']) {
+      writeFileSync(join(fixtureRoot, file), "import { storefrontAnchor } from '#core/domain/storefront-live-offer.js'; document.title = String(storefrontAnchor);");
+    }
+  });
   afterAll(() => { if (fixtureRoot !== '') rmSync(fixtureRoot, { recursive: true, force: true }); });
 
   it.each([
@@ -186,21 +269,52 @@ describe('browser graph coverage independent of ESLint configuration loading', (
   it('keeps new shared files covered in an existing ESLint process and discovers their imports separately', async () => {
     await fixtureEslint.calculateConfigForFile('core/domain/network.ts');
     writeFileSync(join(fixtureRoot, 'core/domain/browser-probe.ts'), 'export const browserProbe = (value: string) => window.URL.canParse(value);');
-    writeFileSync(join(fixtureRoot, 'apps/web/src/main.tsx'), "import { browserProbe } from '#core/domain/browser-probe.js'; browserProbe('https://example.test');");
+    writeWebEntry("import { browserProbe } from '#core/domain/browser-probe.js'; browserProbe('https://example.test');");
     expect((await browserMessages(fixtureEslint, 'core/domain/browser-probe.ts', 'window.URL.canParse(value);')).length).toBeGreaterThan(0);
     const bundle = await inspectBrowserBundle(fixtureEslint, fixtureRoot);
     expect(bundle.uncovered).toEqual([]);
     expect((await browserMessages(fixtureEslint, 'core/domain/browser-probe.ts', bundle.code)).length).toBeGreaterThan(0);
   });
 
+  it('checks a second module script from the Vite HTML input even outside the static lint scope', async () => {
+    writeFileSync(join(fixtureRoot, 'apps/server/src/browser-helper.ts'), "import { browserAnchor } from '#core/client/http.js'; document.title = String(browserAnchor);");
+    writeFileSync(join(fixtureRoot, 'apps/web/index.html'), `${defaultHtml}<script type="module" src="../server/src/browser-helper.ts"></script>`);
+    expect((await inspectBrowserBundle(fixtureEslint, fixtureRoot)).uncovered).toContain('apps/server/src/browser-helper.ts');
+  });
+
+  it('uses the resolved Vite build input and inspects its inline module scripts', async () => {
+    writeFileSync(join(fixtureRoot, 'apps/server/src/browser-helper.ts'), "import { browserAnchor } from '#core/client/http.js'; document.title = String(browserAnchor);");
+    writeFileSync(join(fixtureRoot, 'apps/web/alternate.html'), `${defaultHtml}<script type="module">import '../server/src/browser-helper.ts';</script>`);
+    writeFileSync(join(fixtureRoot, 'apps/web/vite.config.ts'), `export default { root: ${JSON.stringify(join(fixtureRoot, 'apps/web'))}, build: { rollupOptions: { input: { page: 'apps/web/alternate.html' } } } };`);
+    expect((await inspectBrowserBundle(fixtureEslint, fixtureRoot)).uncovered).toContain('apps/server/src/browser-helper.ts');
+  });
+
+  it.each([
+    'apps/web/src/main.tsx',
+    'apps/server/src/storefront-cart-client.ts',
+    'apps/server/src/storefront-live-stock-client.ts',
+  ])('rejects an empty browser entry graph: %s', async (entry) => {
+    writeFileSync(join(fixtureRoot, entry), 'export {};');
+    await expect(inspectBrowserBundle(fixtureEslint, fixtureRoot)).rejects.toThrow('Empty browser entry graph');
+  });
+
+  it.each([
+    'apps/web/src/main.tsx',
+    'apps/server/src/storefront-cart-client.ts',
+    'apps/server/src/storefront-live-stock-client.ts',
+  ])('rejects a browser entry without the known emitted module: %s', async (entry) => {
+    writeFileSync(join(fixtureRoot, entry), "document.title = 'Example';");
+    await expect(inspectBrowserBundle(fixtureEslint, fixtureRoot)).rejects.toThrow('Missing browser entry anchor');
+  });
+
   it('finds an uncovered local import instead of adding it silently to the lint scope', async () => {
     writeFileSync(join(fixtureRoot, 'apps/server/src/browser-helper.ts'), 'export const value = 1;');
-    writeFileSync(join(fixtureRoot, 'apps/web/src/main.tsx'), "import { value } from '../../server/src/browser-helper.js'; globalThis.value = value;");
+    writeWebEntry("import { value } from '../../server/src/browser-helper.js'; globalThis.value = value;");
     expect((await inspectBrowserBundle(fixtureEslint, fixtureRoot)).uncovered).toEqual(['apps/server/src/browser-helper.ts']);
   });
 
   it('fails the separate graph invariant if an excepted server export enters the browser bundle', async () => {
-    writeFileSync(join(fixtureRoot, 'apps/web/src/main.tsx'), "import { secureApiBaseUrl } from '#core/domain/network.js'; secureApiBaseUrl('https://example.test');");
+    writeWebEntry("import { secureApiBaseUrl } from '#core/domain/network.js'; secureApiBaseUrl('https://example.test');");
     expect((await inspectBrowserBundle(fixtureEslint, fixtureRoot)).serverExports).toEqual([{ file: 'core/domain/network.ts', name: 'secureApiBaseUrl' }]);
   });
 });

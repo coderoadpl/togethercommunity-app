@@ -876,7 +876,7 @@ conditionally lists `https://js.stripe.com` and `https://*.js.stripe.com` in
 `https://*.js.stripe.com` and `https://hooks.stripe.com` in `frame-src`, only when
 `STRIPE_ELEMENTS_ENABLED=true`. No other directive or document changes. The flag
 defaults to false; environment validation refuses true everywhere else:
-`NODE_ENV` must not be `production` and `APP_ENV` must be unset or `development`.
+`NODE_ENV` must not be `production` and `APP_ENV` must be unset, empty or `development`.
 With it off, every document keeps its existing policy, including the parcel-locker
 map allowance. Static hosting headers and the default policies in the generated
 edge routes list no Stripe origin. The edge keeps a policy that the server sent.

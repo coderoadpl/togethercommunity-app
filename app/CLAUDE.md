@@ -279,8 +279,8 @@ and the full-navigation exit.
 
 Inline Stripe payment form: available only in local development and automated
 tests. Server environment validation refuses `STRIPE_ELEMENTS_ENABLED=true`
-everywhere else: `NODE_ENV` must not be `production` and `APP_ENV` must be unset
-or `development`. No owner approval of the origins below for any deployment is
+everywhere else: `NODE_ENV` must not be `production` and `APP_ENV` must be unset,
+empty or `development`. No owner approval of the origins below for any deployment is
 recorded. Enabling the form on any deployment requires a separate change that
 links the owner's recorded approval and accepts the residual session-cookie
 risk: Stripe.js runs on buyer checkout documents under the same base-domain

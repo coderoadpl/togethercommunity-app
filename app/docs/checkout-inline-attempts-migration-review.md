@@ -96,7 +96,7 @@ access is granted and the attempt row stays unchanged. See
 [payments across a rollback](promotion-preparation-staging-next.md#payments-and-vat-ids-across-a-rollback)
 for the evidence and the operator steps. Server environment validation refuses
 `STRIPE_ELEMENTS_ENABLED=true` unless `NODE_ENV` is not `production` and `APP_ENV`
-is unset or `development`. Staging, preview and production therefore all refuse
+is unset, empty or `development`. Staging, preview and production therefore all refuse
 the flag; only local development and automated tests can enable it.
 
 This table has no scheduled purge in the reviewed code. A row goes away with its

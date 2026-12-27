@@ -251,7 +251,12 @@ it('passes the app colours to the payment form and matches wallet buttons to the
 
 afterEach(() => { vi.useRealTimers(); });
 
-it.each(['resolve', 'reject'] as const)('expires a pending loader once and ignores its late %s after a retry', async (outcome) => {
+it.each([
+  { outcome: 'resolve', order: 'before retry' },
+  { outcome: 'reject', order: 'before retry' },
+  { outcome: 'resolve', order: 'after retry' },
+  { outcome: 'reject', order: 'after retry' },
+] as const)('expires a pending loader once and ignores its late $outcome $order', async ({ outcome, order }) => {
   vi.useFakeTimers();
   let resolve: (value: object) => void = () => undefined;
   let reject: (error: Error) => void = () => undefined;
@@ -270,11 +275,18 @@ it.each(['resolve', 'reject'] as const)('expires a pending loader once and ignor
   await act(async () => { await vi.advanceTimersByTimeAsync(1); });
   expect(unavailable).toHaveBeenCalledOnce();
   expect(screen.queryByTestId('stripe-payment-element')).toBeNull();
+  if (order === 'after retry') {
+    view.rerender(payment('cs_test_retry'));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getAllByTestId('stripe-payment-element')).toHaveLength(1);
+  }
   await act(async () => { if (outcome === 'resolve') resolve({}); else reject(new Error('late load failure')); });
-  expect(screen.queryByTestId('stripe-payment-element')).toBeNull();
-  expect(register).not.toHaveBeenCalled();
-  view.rerender(payment('cs_test_retry'));
-  await act(async () => { await Promise.resolve(); });
+  if (order === 'before retry') {
+    expect(screen.queryByTestId('stripe-payment-element')).toBeNull();
+    expect(register).not.toHaveBeenCalled();
+    view.rerender(payment('cs_test_retry'));
+    await act(async () => { await Promise.resolve(); });
+  }
   expect(screen.getAllByTestId('stripe-payment-element')).toHaveLength(1);
   expect(stripeBoundary.providerOptions).toEqual([expect.objectContaining({ clientSecret: 'cs_test_retry' })]);
   await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
@@ -303,4 +315,33 @@ it('ignores a pending loader from an unmounted attempt while the retry is loadin
   expect(screen.getAllByTestId('stripe-payment-element')).toHaveLength(1);
   await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
   expect(unavailable).not.toHaveBeenCalled();
+});
+
+
+it('uses a loader result after 20 seconds of wall time when the delayed timer has not run', async () => {
+  vi.useFakeTimers();
+  const startedAt = Date.now();
+  const schedule = vi.spyOn(globalThis, 'setTimeout');
+  let resolve: (value: object) => void = () => undefined;
+  stripeLoader.loadStripe.mockImplementationOnce(() => new Promise((accept) => { resolve = accept; }));
+  const unavailable = vi.fn();
+  const verifyConfig = vi.fn(async () => true);
+  try {
+    renderWithProviders(<InlineStripePayment clientSecret="cs_test_delayed_timer" publishableKey="pk_test_example" testEnabled
+      currency="PLN" payableCents={4900} walletTarget={document.body} lock={pageLock()} onUnavailable={unavailable} verifyConfig={verifyConfig}
+      onConfirmReady={vi.fn()} onError={vi.fn()} />);
+    const deadline = schedule.mock.calls.find(([, delay]) => delay === 20_000)?.[0];
+    if (typeof deadline !== 'function') throw new Error('Stripe loader deadline is missing');
+    vi.setSystemTime(startedAt + 20_100);
+    await act(async () => { resolve({}); });
+    expect(Date.now() - startedAt).toBe(20_100);
+    expect(screen.getAllByTestId('stripe-payment-element')).toHaveLength(1);
+    await act(async () => { deadline(); });
+    expect(screen.getAllByTestId('stripe-payment-element')).toHaveLength(1);
+    expect(unavailable).not.toHaveBeenCalled();
+    expect(verifyConfig).not.toHaveBeenCalled();
+    expect(stripeBoundary.checkout.checkout.confirm).not.toHaveBeenCalled();
+  } finally {
+    schedule.mockRestore();
+  }
 });

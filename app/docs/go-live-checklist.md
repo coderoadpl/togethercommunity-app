@@ -11,7 +11,7 @@ the named staging environment.
 Magic-link exposure fails closed at boot. `AUTH_DEV_EXPOSE_MAGIC_LINKS` defaults
 to `false` (`envSchema` in `apps/server/src/env.ts`), and every environment
 except local development rejects `true`. Local development means `NODE_ENV`
-other than `production` with `APP_ENV` unset or `development`
+other than `production` with `APP_ENV` unset, empty or `development`
 (`isLocalDevelopmentEnvironment` in `apps/server/src/env.ts`), so staging and
 preview refuse to boot with the flag on. In local development the auth adapter
 writes issued links to `dev_magic_links` (`adapters/auth/create-auth.ts`), the
@@ -92,7 +92,17 @@ applied through the operator's deployment configuration.
 Open **Integrations → Payments** and save an `rk_live_…` restricted key with write
 access to Checkout Sessions, Coupons, Promotion Codes, Subscriptions, Webhook
 Endpoints, and Charges and Refunds (`charge_write`), plus read access to Invoices
-(`invoice_read`). Do not request or save a publishable key for go-live:
+(`invoice_read`). When cross-border VAT decisions or invoice previews are needed,
+also grant PaymentIntents (read) and ensure Charges (read) is available under the
+Charges and Refunds write grant. The card-country reader retrieves the payment
+intent with `latest_charge` expanded; it makes no separate Charges request. With
+cross-border VAT off, no stored decision and no continuing destination-taxation
+choice covering the order, invoice handling does not call that reader. Existing
+pending decisions and a continuing choice can still need it after the switch is
+off. A completed stored decision is reused without a new card-country read.
+These conditional read permissions are not tested by **Check key permissions**;
+see [card-country evidence](cross-border-vat.md#how-together-applies-the-rules).
+Do not request or save a publishable key for go-live:
 inline checkout is limited to local development and automated tests, and server
 environment validation refuses its flag on every deployment. SetupIntents write
 access is needed only for that local inline key-pair check, not for hosted

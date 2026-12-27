@@ -19,6 +19,7 @@ import { renderWithProviders } from '../../test/render.js';
 import { anonymousMe, server } from '../../test/server.js';
 import { CartCheckoutPage } from './CartCheckoutPage.js';
 import { CheckoutPage } from './CheckoutPage.js';
+import { expectedInlineUnavailablePl } from './inline-fallback.expected.pl.js';
 
 const analytics = vi.hoisted(() => ({ loadGoogleTag: vi.fn(), loadMetaPixel: vi.fn(), trackCheckoutPurchase: vi.fn() }));
 vi.mock('./analytics.js', () => analytics);
@@ -356,10 +357,16 @@ it.each([
     await userEvent.click(terms);
     await userEvent.click(screen.getByTestId('checkout-pay-cta'));
     await screen.findByText(messages.checkout.inlineLoading);
-    const deadline = schedule.mock.calls.find(([, delay]) => delay === 20_000)?.[0];
-    if (typeof deadline !== 'function') throw new Error('Stripe loader deadline is missing');
+    const deadline = await waitFor(() => {
+      const registered = schedule.mock.calls.find(([, delay]) => delay === 20_000)?.[0];
+      if (typeof registered !== 'function') throw new Error('Stripe loader deadline is missing');
+      return registered;
+    });
     await act(async () => { deadline(); });
-    expect(await screen.findByText(messages.checkout.inlineUnavailable)).toBeVisible();
+    const expectedSentence = language === 'pl'
+      ? expectedInlineUnavailablePl
+      : 'The payment form could not load. Continue on the secure payment page.';
+    expect(await screen.findByText(expectedSentence)).toBeVisible();
     await waitFor(() => expect(retired).toEqual([{ attemptId: bodies[0]?.inlineAttemptId, generation: 1 }]));
     expect(screen.queryByTestId('card-fields')).toBeNull();
     await userEvent.click(screen.getByTestId('checkout-pay-cta'));

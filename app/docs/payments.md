@@ -873,7 +873,7 @@ Hosted Stripe Checkout is the default. The inline payment form (Stripe's Payment
 Element and Express Checkout Element) is available only in local development and
 automated tests with `STRIPE_ELEMENTS_ENABLED=true`. Environment validation
 refuses it everywhere else: `NODE_ENV` must not be `production` and `APP_ENV`
-must be unset or `development`. A workspace opts in by saving a publishable key
+must be unset, empty or `development`. A workspace opts in by saving a publishable key
 next to the restricted key in **Integrations → Payments**; saving it creates and
 cancels one SetupIntent to prove that both keys belong to the same account and
 mode, so the restricted key also needs write access to SetupIntents. Without a
@@ -1037,16 +1037,20 @@ When a policy blocks Stripe.js, its loader rejects, the page retires the held
 inline session and offers hosted checkout. The next pay action creates a hosted
 session after the earlier one is closed; if that session cannot be closed or
 checked, the action ends in an error. A Stripe.js request that neither loads nor
-fails reaches the same fallback after 20 seconds. This is a product loading
-budget, not a Stripe deadline or a payment timeout: it leaves time for a slow
-script request without keeping the buyer on a loading form indefinitely. No
-payment is confirmed by the loader. The existing unavailable-form sentence and
-pay action are used in both languages; the action starts hosted checkout, not
-another payment confirmation. Settling the loader once or unmounting it clears
-the timer and ignores later results. A script that arrives after the deadline
-cannot mount Elements, undo the fallback or change a newer attempt's state.
-The script request itself is not cancelled; a newer attempt can reuse the
-library if it has since loaded.
+fails takes the same fallback when its 20-second timer runs. This is a product
+loading budget, not a Stripe deadline or a payment timeout. A throttled background
+tab or a sleeping computer can delay the timer. A loader result that settles
+before the timer runs is still used, even after 20 seconds of wall-clock time;
+once the timer has run, later results are ignored. Keeping a form that has
+successfully loaded avoids an unnecessary fallback. No payment is confirmed by
+the loader. The existing unavailable-form sentence and pay action are used in
+both languages; the action starts hosted checkout, not another payment
+confirmation. Settling the loader once or unmounting it clears the timer. A
+result delivered after the timer's fallback cannot mount Elements, undo that
+fallback or change a newer attempt's state. The script request itself is not
+cancelled. The page keeps its unavailable state and uses hosted checkout for
+later submissions; inline loading can try again only after a reload or a fresh
+page mount, which can reuse the library if it has since loaded.
 
 ### Buyer-facing inline errors
 

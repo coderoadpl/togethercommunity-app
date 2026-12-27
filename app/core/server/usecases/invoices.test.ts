@@ -1785,6 +1785,7 @@ describe('cross-border KSeF invoices', () => {
         },
       };
     };
+    const cardCountryReads: string[] = [];
     const fake = createOrderVatDecisionsFake({
       findOrder: async () => current,
       totals: { previousYearNetPlnCents: options.previousYearNetPlnCents ?? 0 },
@@ -1802,7 +1803,10 @@ describe('cross-border KSeF invoices', () => {
           status: 'valid', countryCode: prefix, vatNumber: number, name: options.viesName ?? 'Example GmbH', requestIdentifier: 'WAPI1', requestDate: now, checkedAt: now,
         }),
       },
-      paymentCountry: { cardCountry: async () => options.cardCountry === undefined ? 'DE' : options.cardCountry },
+      paymentCountry: { cardCountry: async (_tenantId, _mode, paymentIntentId) => {
+        cardCountryReads.push(paymentIntentId);
+        return options.cardCountry === undefined ? 'DE' : options.cardCountry;
+      } },
     };
     const withSettings = (extra: { autoIssueInvoices?: boolean; autoIssueInvoiceScope?: 'all' | 'b2b_only' }) => {
       const base = h.deps.tenants.findSettings;
@@ -1814,6 +1818,7 @@ describe('cross-border KSeF invoices', () => {
     return {
       ...h,
       fake,
+      cardCountryReads,
       withSettings,
       setOrder: (next: OrderListItem) => { current = next; },
       restoreRate: () => { rateDown = false; },
@@ -2179,6 +2184,12 @@ describe('cross-border KSeF invoices', () => {
 
     expect(await requestInvoice(ctx, 'order-1', h.deps)).toEqual(err(validation('Cross-border and foreign-currency invoices are issued only through Direct KSeF')));
     expect(h.calls()).toBe(0);
+  });
+
+  it.each([false, true])('reads card-country evidence for a new hosted order with cross-border VAT enabled=%s', async (enabled) => {
+    const h = crossBorderHarness({ enabled });
+    await requestInvoice(ctx, 'order-1', h.deps);
+    expect(h.cardCountryReads).toEqual(enabled ? ['pi_1'] : []);
   });
 
   it('keeps refusing foreign-currency orders while the workspace has cross-border VAT off and no decision is stored', async () => {

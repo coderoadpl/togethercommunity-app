@@ -13,8 +13,8 @@ Only `0210_oidc_provider` is pending; no migration numbered 0211 or later belong
 For the later `staging` to `main` promotion, request the owner's personal approval
 of the exact promotion head and **production execution of 0210 alone in a planned
 quiet window, provider unset, with the controls below**. Approval is not granted.
-The [recorded dormant-scope/staging decision](oidc-migration-review.md#scheduling-conditions)
-is not production clearance. Preserve `unknown-needs-review`, without `historical`;
+The [recorded dormant-scope decision](oidc-migration-review.md#scheduling-conditions),
+with its conditional staging clause, is not production clearance. Preserve `unknown-needs-review`, without `historical`;
 the [review](oidc-migration-review.md) resolves scheduling conditionally, not by
 lowering the declared class. Follow [promotion](promotion.md#runbook), including
 the restore point and the hosting-account boundary before merge.
@@ -55,8 +55,11 @@ limits do not bound the whole transaction. Failure rolls back without automatic 
 
 ## Read-only checks before and after
 
-Use a monitoring role with `pg_read_all_stats` for journal/lock inventories and
-the runtime role for privileges; retain identifiers privately. Query errors fail.
+Use a monitoring role with `pg_read_all_stats`, `USAGE` on `public` and `SELECT` on
+`public.__drizzle_migrations`, `public.sign_in_clients`, `public.sign_in_client_events`
+and `public.tenant_domains`. Run the default-privilege preflight and the
+post-migration privilege checks as the actual runtime role. Retain identifiers
+privately. Query errors fail.
 Compare the journal with NEW: before, only 0210 is absent; after, its hash is exact.
 
 ```sql
@@ -80,7 +83,8 @@ FROM pg_stat_activity WHERE datname = current_database()
 AND pid <> pg_backend_pid() AND xact_start IS NOT NULL ORDER BY xact_start;
 SELECT l.pid, c.relname, l.mode, l.granted FROM pg_locks AS l
 JOIN pg_class AS c ON c.oid = l.relation
-WHERE c.relname IN ('user','session','tenants','sign_in_clients',
+WHERE l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+AND c.relnamespace = 'public'::regnamespace AND c.relname IN ('user','session','tenants','sign_in_clients',
  'sign_in_client_events','tenant_domains','sign_in_client_host_reservations')
 ORDER BY l.pid, c.relname, l.mode;
 ```
@@ -113,15 +117,22 @@ SELECT (SELECT count(*) FROM oauth_subjects) AS subjects,
    restorable copy. Keep `OIDC_PROVIDER` **unset on every process**, including workers.
 2. Rolling is allowed only with zero active clients, no workspace above three custom
    domains and enforceable holds: nobody creates a sign-in client, requests/approves
-   activation or adds a fourth, fifth or sixth custom domain until the last OLD
-   server, request, worker and job is gone. Pause corresponding automation too.
+   activation or adds a custom domain until the last OLD server, request, worker
+   and job is gone: OLD and NEW enforce different domain limits. Pause corresponding
+   automation too.
+   Until 0210 commits, also enforce the migration-only write holds from
+   [release 2](release-composition-0206-0209.md#rolling), including published product
+   and price changes and their automation. A separate content-version update can
+   time out after the underlying change commits.
    If those holds or the bounded write pause cannot be maintained, stop/drain the
    application and jobs for migration and rollout; use the [stopped procedure](release-composition-0206-0209.md#application-stopped).
 3. Migrate **before NEW serves**: even disabled-provider registry reads need the new
    columns. OLD can remain serving under the holds but writes may wait until commit.
    A failed migration means no NEW startup: inspect rollback/journal and reschedule.
-4. After commit check hashes and runtime privileges, then roll NEW and confirm its
-   health identity on every replica. Exercise sign-in/out, a course, a free order,
+4. Automatic rollout has no manual pause after commit. Complete all preflight checks
+   before starting it; verify journal hashes and runtime privileges immediately after
+   commit while NEW rolls out. If acceptance must precede any NEW traffic, use the
+   stopped procedure. Confirm NEW's health identity on every replica. Exercise sign-in/out, a course, a free order,
    domain lists and 404 on every OIDC route with the provider unset. Drain OLD fully
    before lifting domain/client-creation holds; activation stays prohibited below.
 
@@ -136,8 +147,10 @@ Do not delete domains or retire clients with ad hoc SQL to make a check pass;
 that loses intent or OAuth cleanup.
 Pending/retired clients and pre-existing domain lists remain compatible. OLD serves
 alone, provider unset; repeat sign-in/out, course, free-order, domain and 404 probes.
-Keep 0210's schema and journal intact; do not invoke OLD's migrator with NEW pending
-expectations. Image rollback revokes no session, token, credential or external effect.
+Keep the committed 0210 schema and journal intact. Do not run OLD's migrator with any
+migration preflight option enabled: even a timeout alone rejects the unknown 0210
+journal row. OLD remains ready but reports `schemaFingerprintMatch=false`; expect the
+production health alert and independently verify the exact schema. Image rollback revokes no session, token, credential or external effect.
 A database restore loses later writes and requires reconciliation and the
 [order-feed epoch procedure](deployment-environments.md#order-change-feed-after-a-move-or-restore).
 

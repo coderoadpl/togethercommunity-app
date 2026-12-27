@@ -31,8 +31,10 @@ limits do not bound the whole transaction. On failure verify rollback and journa
 state, remove contention and reschedule; the runner does not retry automatically.
 
 The owner's [2026-12-17 decision](https://github.com/coderoadpl/togethercommunity-app/pull/633#issuecomment-7812455628)
-approves the dormant scope and staging execution of the reviewed SQL. It does
-not authorize provider enablement, live credential issuance, client activation
+approves the dormant scope and conditionally authorizes staging execution when
+PR #633 merges. That PR was superseded by #736. The SQL hash is unchanged; this
+record does not infer renewed execution authorization for the replacement PR or
+this release. The decision does not authorize provider enablement, live credential issuance, client activation
 or production execution. The change must still pass the repository's review
 and merge gates. Production promotion needs its own approval and the conditions
 above in its pre-promotion check.

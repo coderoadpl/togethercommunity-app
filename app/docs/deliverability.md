@@ -192,9 +192,11 @@ the row ID and error code, never `to=` or raw provider text, even before a row
 is redacted. Scheduler error lists and failed-run telemetry also retain codes
 only; returned errors and infrastructure rejections still reach their existing
 caller seam. Before rethrowing, the dispatcher logs the failed operation and an
-allow-listed infrastructure diagnostic extracted from `safeErrorMessage`; unknown
-messages become a generic diagnostic, never raw personal/provider text. This
-also leaves evidence when an opportunistic coalesced run swallows the rejection.
+allow-listed infrastructure diagnostic found through the `serializeErrorChain`
+cause-chain helper; unknown messages become a generic diagnostic, never raw
+personal/provider text. Scheduler start/finalize failures use `run-start` and
+`run-finalize`; initial render failures use `render`, not `claim`. This also
+leaves evidence when an opportunistic coalesced run swallows the rejection.
 Missing SES configuration
 still requests the existing repair. Refusal by the lifetime platform starter
 pool is also a clean `blocked` admission result: no provider was called. It
@@ -294,14 +296,20 @@ An applied account refusal defers its route even when the refusing message
 has reached its own attempt or age limit. The route wait is computed separately
 from that message's retry eligibility. Each sibling's wait is clamped to its
 own useful-age deadline from stored kind and creation time, using the same
-exhaustive age registry as `emailDeadline`. Already-expired rows stay due for a
-claim to end them. An invalid payload with a known ordinary stored kind may wait
-until that clamped due time; the next claim rejects it without provider submission.
-`deferTenant` uses one set-based `UPDATE` whose ID subquery selects eligible rows
-with `FOR UPDATE SKIP LOCKED`, without loading payloads.
-A group deferral costs one database statement regardless of row count (tested at
-10,000 rows), with database scan/update work proportional to the matching rows,
-not a network round trip per row. A skipped row keeps its original due time and attempt
+exhaustive domain age registry as `emailDeadline`. Already-expired rows stay due
+for a claim to end them. An invalid payload with a known ordinary stored kind may
+be deferred several times before it is claimed, but never beyond its useful-age
+deadline. At that deadline it is no longer deferrable; the next claim rejects it
+without provider submission, as it would on any earlier claim.
+`deferTenant` uses one set-based `UPDATE` with `id = ANY(ARRAY(<subquery>))`.
+The ID subquery selects eligible rows with `FOR UPDATE SKIP LOCKED`, without
+loading payloads, and is materialized once rather than rerun for each waiting row.
+A group deferral costs one database statement, but database scan/update cost still
+depends on scanned rows, indexes and the chosen plan; the ID array also uses
+memory proportional to selected rows. It is not constant-time or limited to
+matching-row scan cost. An EXPLAIN ANALYZE regression with 300,000 older foreign
+rows and 10,000 newly due rows asserts exactly one locking-subquery execution
+even with stale statistics. There is no network round trip per row. A skipped row keeps its original due time and attempt
 count. After release it is eligible for a later claim; if the provider still
 refuses, that claim persists the row's own wait. It is not discarded or excluded
 from future passes. Both queued and expired-lease lock cases are tested while

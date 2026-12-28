@@ -1,7 +1,7 @@
-import { EMAIL_USEFUL_AGE_MS_BY_KIND } from '../usecases/email-outbox-policy.js';
 import { emailHasAmbiguousSend, EMAIL_TERMINAL_NEXT_ATTEMPT } from '#core/domain/email-send-failure.js';
 import { AUTH_BEARING_EMAIL_KINDS, emailOutboxPayloadSchema, isRedactedAuthEmailKind } from '#core/domain/email-outbox.js';
 import {
+  EMAIL_USEFUL_AGE_MS_BY_KIND,
   consumeUnsubscribeToken,
   deriveCampaignResults,
   emailEventSchema,

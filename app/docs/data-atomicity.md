@@ -538,12 +538,17 @@ transaction's level.
   applied account-scoped refusal, even on the refusing message's final attempt.
   Route waiting is separate from that message's retry eligibility. Each sibling
   keeps its own deadline from stored kind and creation time, sharing an exhaustive
-  age registry with `emailDeadline`; expired rows stay due for termination.
-  Invalid payloads with known ordinary stored kinds may be deferred, but their next
-  claim rejects them without sending. Deferral is one set-based `UPDATE` with a
-  `FOR UPDATE SKIP LOCKED` ID subquery, without loading payloads, rather than
-  waiting on another workspace's locked sibling. Its statement count is constant
-  (one for 10,000 rows); database work still scales with scanned/updated rows. Skipped
+  domain age registry with `emailDeadline`; expired rows stay due for termination.
+  Invalid payloads with known ordinary stored kinds may be deferred several times,
+  but never beyond their useful-age deadline. They become non-deferrable by that
+  deadline at the latest; their next claim rejects them without sending.
+  Deferral is one set-based `UPDATE` using `id = ANY(ARRAY(<subquery>))` and a
+  `FOR UPDATE SKIP LOCKED` ID subquery, without loading payloads or waiting on
+  another workspace's locked sibling. The locking subquery is materialized once,
+  including with stale statistics (tested with 300,000 older foreign rows and
+  10,000 new due rows), not rerun per waiting row. Statement count is one;
+  database cost depends on scanned/updated rows, indexes and plan choice, with
+  array memory proportional to selected IDs, not constant work. Skipped
   rows keep their due time and remain eligible after release; a later refused
   claim persists their own wait, so they cannot lose eligibility permanently.
   Missing required integration matches only required
@@ -574,8 +579,10 @@ transaction's level.
   Failure logs contain only row IDs and codes for all rows, not just redacted
   ones; scheduler errors retain codes rather than personal provider text. Before
   rethrowing infrastructure failures, the dispatcher logs the operation and only
-  an allow-listed diagnostic from `safeErrorMessage` (generic for unknown text),
-  so opportunistic coalesced runs leave evidence without personal data. The
+  an allow-listed diagnostic found through `serializeErrorChain`, including nested
+  database causes (generic for unknown text), so opportunistic coalesced runs leave
+  evidence without personal data. Scheduler start/finalize failures have their own
+  `run-start`/`run-finalize` operation names; initial rendering is labeled `render`. The
   layered sender rechecks the worker deadline after transport selection or
   pool reservation, directly before provider submission; expiry makes no send
   and releases any acquired reservation through unsuccessful settlement.

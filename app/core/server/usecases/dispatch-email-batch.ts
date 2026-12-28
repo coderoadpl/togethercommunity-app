@@ -1,8 +1,8 @@
-import { emailEventSchema, emailOutboxPayloadSchema, emailSendError, isAuthBearingEmailPayload, err, internal, ok, renderEmailOutboxPayload, type AppError, type EmailSendError, type Result } from '#core/domain/index.js';
+import { EMAIL_AUTH_USEFUL_AGE_MS, emailEventSchema, emailOutboxPayloadSchema, emailSendError, isAuthBearingEmailPayload, err, internal, ok, renderEmailOutboxPayload, type AppError, type EmailSendError, type Result } from '#core/domain/index.js';
 
 import type { Clock, EmailOutboxDeferral, EmailEventRepository, EmailOutboxRepository, IdGenerator, SchedulerRunRepository, TransactionalEmailSender } from '../ports.js';
-import { safeErrorMessage } from '../log-safety.js';
-import { EMAIL_AUTH_USEFUL_AGE_MS, emailDeadline, emailFailurePolicy, emailTokenIssuedAt } from './email-outbox-policy.js';
+import { serializeErrorChain } from '../log-safety.js';
+import { emailDeadline, emailFailurePolicy, emailTokenIssuedAt } from './email-outbox-policy.js';
 
 export interface DispatchEmailBatchResult {
   attemptsMade: number;
@@ -31,12 +31,24 @@ const transportFromError = (details: unknown) => {
   return transport === 'tenant-ses' || transport === 'smtp' || transport === 'resend' || transport === 'platform' ? transport : null;
 };
 
+const logInfrastructureFailure = (deps: Pick<DispatchEmailBatchDeps, 'logger'>, operation: string, cause: unknown): void => {
+  const message = serializeErrorChain(cause);
+  const diagnostic = ['Connection terminated unexpectedly', 'Connection terminated', 'Connection timeout', 'deadlock detected', 'canceling statement due to statement timeout', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT']
+    .find((text) => message.includes(text)) ?? 'Unexpected infrastructure error';
+  deps.logger.error(`[email-outbox] infrastructure failure operation=${operation} code=internal diagnostic=${diagnostic}`);
+};
+
 export const dispatchEmailBatch = async (deps: DispatchEmailBatchDeps): Promise<Result<DispatchEmailBatchResult, AppError>> => {
   const startedAt = deps.clock.nowIso();
   const runId = deps.ids.nextId();
   const emptyTotals = { campaignsTouched: 0, sendsAttempted: 0, sent: 0, failed: 0, skipped: 0, reEnqueued: false };
-  await deps.runs.start({ id: runId, kind: 'outbox_dispatch', trigger: deps.trigger, startedAt, finishedAt: null, durationMs: null,
-    status: 'running', idle: false, error: null, totals: emptyTotals, createdAt: startedAt });
+  try {
+    await deps.runs.start({ id: runId, kind: 'outbox_dispatch', trigger: deps.trigger, startedAt, finishedAt: null, durationMs: null,
+      status: 'running', idle: false, error: null, totals: emptyTotals, createdAt: startedAt });
+  } catch (cause) {
+    logInfrastructureFailure(deps, 'run-start', cause);
+    throw cause;
+  }
   const tenantMetrics = new Map<string, { batchSize: number; sent: number; failed: number; errors: string[] }>();
   const deferredRoutes: EmailOutboxDeferral[] = [];
   const claimedIds: string[] = [];
@@ -65,6 +77,7 @@ export const dispatchEmailBatch = async (deps: DispatchEmailBatchDeps): Promise<
       const item = claimed.value[0];
       if (item === undefined) { if (failedCount > failedBeforeClaim) continue; break; }
       claimedIds.push(item.id);
+      operation = 'render';
       const parsed = emailOutboxPayloadSchema.safeParse(item.payload);
       const initiallyRendered = parsed.success ? renderEmailOutboxPayload(parsed.data) : null;
       if (initiallyRendered?.success && item.tenantId !== null) {
@@ -84,9 +97,11 @@ export const dispatchEmailBatch = async (deps: DispatchEmailBatchDeps): Promise<
       } else if (Date.parse(now) >= deadline) {
         sent = err(emailSendError(internal('Email outbox message exceeded its useful delivery age'), { kind: 'rejected' }));
       } else {
+        operation = 'render';
         const rendered = renderEmailOutboxPayload(parsed.data, {
           omitExpiredSignIn: Date.parse(now) >= emailTokenIssuedAt(parsed.data, item.createdAt ?? now) + EMAIL_AUTH_USEFUL_AGE_MS,
         });
+        operation = 'send';
         sent = rendered.success ? await deps.email.send({ tenantId: item.tenantId, forcePlatformTransport: isAuthBearingEmailPayload(rendered.payload),
           disableProviderRetries: true, canSubmit: () => Date.parse(deps.clock.nowIso()) < deadline, to: item.to, tenantTransportRequired: item.tenantTransportRequired, ...rendered.data })
           : err(emailSendError(internal(`Invalid email outbox payload: ${rendered.error.message}`), { kind: 'rejected' }));
@@ -135,21 +150,23 @@ export const dispatchEmailBatch = async (deps: DispatchEmailBatchDeps): Promise<
     result ??= ok({ attemptsMade, sentCount, failedCount });
   } catch (cause) {
     thrown = cause;
-    const message = safeErrorMessage(thrown);
-    const diagnostic = ['Connection terminated unexpectedly', 'Connection terminated', 'Connection timeout', 'deadlock detected', 'canceling statement due to statement timeout', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT']
-      .find((text) => message.includes(text)) ?? 'Unexpected infrastructure error';
-    deps.logger.error(`[email-outbox] infrastructure failure operation=${operation} code=internal diagnostic=${diagnostic}`);
+    logInfrastructureFailure(deps, operation, thrown);
   } finally {
     const finishedAt = deps.clock.nowIso();
     const resultError = result !== undefined && !result.ok ? result.error.code : null;
     const thrownError = thrown === undefined ? null : 'internal';
     const error = thrownError ?? resultError;
-    await deps.runs.finalize(runId, { finishedAt, durationMs: Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt)),
-      status: error === null ? 'completed' : 'failed', idle: attemptsMade === 0 && sentCount === 0 && failedCount === 0 && error === null,
-      error, totals: { ...emptyTotals, sendsAttempted: attemptsMade, sent: sentCount, failed: failedCount },
-      tenants: [...tenantMetrics.entries()].map(([tenantId, metrics]) => ({ id: deps.ids.nextId(), runId, tenantId, campaignsTouched: 0,
-        batchSize: metrics.batchSize, sent: metrics.sent, failed: metrics.failed, skipped: 0,
-        budgetComputed: metrics.batchSize, budgetUsed: metrics.batchSize, errors: metrics.errors, createdAt: finishedAt })) });
+    try {
+      await deps.runs.finalize(runId, { finishedAt, durationMs: Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt)),
+        status: error === null ? 'completed' : 'failed', idle: attemptsMade === 0 && sentCount === 0 && failedCount === 0 && error === null,
+        error, totals: { ...emptyTotals, sendsAttempted: attemptsMade, sent: sentCount, failed: failedCount },
+        tenants: [...tenantMetrics.entries()].map(([tenantId, metrics]) => ({ id: deps.ids.nextId(), runId, tenantId, campaignsTouched: 0,
+          batchSize: metrics.batchSize, sent: metrics.sent, failed: metrics.failed, skipped: 0,
+          budgetComputed: metrics.batchSize, budgetUsed: metrics.batchSize, errors: metrics.errors, createdAt: finishedAt })) });
+    } catch (cause) {
+      logInfrastructureFailure(deps, 'run-finalize', cause);
+      throw cause;
+    }
   }
   if (thrown !== undefined) throw thrown;
   if (result === undefined) throw new Error('Outbox dispatch did not produce a result');

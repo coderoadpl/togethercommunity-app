@@ -159,6 +159,45 @@ describe('set-based provider route deferral', () => {
     }
   }, 240_000);
 
+  it('preserves every row exactly as the previous IN-subquery update', async () => {
+    const base = { tenantId: 'retry-a', kind: 'm2m-transactional', to: 'recipient@example.test', payload,
+      nextAttemptAt: NOW, createdAt: new Date(Date.parse(NOW) - 22.5 * 3_600_000).toISOString() };
+    await database.db.insert(emailOutbox).values([
+      { ...base, id: 'same-queued', attempts: 8, cleanThroughAttempt: 8 },
+      { ...base, id: 'same-legacy', status: 'failed', attempts: 2, cleanThroughAttempt: 2 },
+      { ...base, id: 'same-consent', kind: 'marketing-consent-confirmation', payload: { kind: 'marketing-consent-confirmation' } },
+      { ...base, id: 'same-required', tenantTransportRequired: true },
+      { ...base, id: 'same-auth', kind: 'magic-link' },
+      { ...base, id: 'same-expired', createdAt: '2026-09-07T10:00:00.000Z' },
+      { ...base, id: 'same-sending', status: 'sending' },
+      { ...base, id: 'same-foreign', tenantId: 'retry-b' },
+      { ...base, id: 'same-unknown', kind: 'unlisted-kind' },
+    ]);
+    const client = new pg.Client({ connectionString: database.url });
+    await client.connect();
+    try {
+      let statement: { text: string; values: unknown[] } | undefined;
+      captureUpdate = (text, values) => { statement = { text, values }; throw new Error('Statement captured'); };
+      await expect(createEmailOutboxRepository(database.db).deferTenant('retry-a', { now: NOW, nextAttemptAt: '2026-09-09T11:00:00.000Z', attemptsCap: 5, tenantTransportRequired: false })).rejects.toThrow();
+      captureUpdate = undefined;
+      if (statement === undefined) throw new Error('Missing deferral statement');
+      const previous = statement.text.replace(' = any(array(', ' in (').replace('for update skip locked))', 'for update skip locked)');
+      expect(previous).not.toBe(statement.text);
+      await client.query('begin');
+      await client.query(statement.text, statement.values);
+      const actual = await client.query('select * from email_outbox order by id');
+      await client.query('rollback');
+      await client.query('begin');
+      await client.query(previous, statement.values);
+      const reference = await client.query('select * from email_outbox order by id');
+      expect(actual.rows).toEqual(reference.rows);
+    } finally {
+      captureUpdate = undefined;
+      await client.query('rollback');
+      await client.end();
+    }
+  });
+
   it('uses a constant number of statements for 10,000 rows without selecting payloads', async () => {
     await database.db.execute(sql`insert into email_outbox (id, tenant_id, kind, "to", payload, next_attempt_at, created_at)
       select 'bulk-' || n, 'retry-a', 'm2m-transactional', 'recipient@example.test', ${JSON.stringify(payload)}::jsonb, ${NOW}::timestamptz, ${NOW}::timestamptz
@@ -248,7 +287,7 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
     expect(JSON.stringify(run.logger.error.mock.calls)).not.toContain('token=private');
   });
 
-  it('defers invalid ordinary payloads by stored kind and terminates them on their next claim', async () => {
+  it('allows repeated invalid-payload deferrals only until useful age and terminates the next claim', async () => {
     const run = await harness(repository);
     if (repository === 'memory') {
       const row = run.memory.items.find((item) => item.id === run.id);
@@ -258,7 +297,12 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
     const later = new Date(Date.parse(NOW) + 60_000).toISOString();
     await run.outbox.deferTenant('retry-a', { now: NOW, nextAttemptAt: later, attemptsCap: 5 });
     expect((await run.state()).nextAttemptAt).toBe(later);
-    run.setNow(Date.parse(later));
+    const deadline = '2026-09-10T10:00:00.000Z';
+    await run.outbox.deferTenant('retry-a', { now: later, nextAttemptAt: '2026-09-11T10:00:00.000Z', attemptsCap: 5 });
+    expect((await run.state()).nextAttemptAt).toBe(deadline);
+    await run.outbox.deferTenant('retry-a', { now: deadline, nextAttemptAt: '2026-09-11T10:00:00.000Z', attemptsCap: 5 });
+    expect((await run.state()).nextAttemptAt).toBe(deadline);
+    run.setNow(Date.parse(deadline));
     expect(await run.dispatch()).toMatchObject({ ok: true, value: { failedCount: 1 } });
     expect(await run.state()).toMatchObject({ status: 'failed', attempts: 1 });
     expect(run.send).not.toHaveBeenCalled();

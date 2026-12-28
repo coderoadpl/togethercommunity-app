@@ -1,9 +1,8 @@
 import { and, eq, gte, ne, inArray, isNotNull, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
 
 import { scrubErasedEmailEvent } from '#core/domain/email-event-erasure.js';
-import { appError, emailEventSchema, err, emailOutboxPayloadSchema, internal, isTransactionalSuppressionReason, ok, EMAIL_TERMINAL_NEXT_ATTEMPT, AUTH_BEARING_EMAIL_KINDS, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
+import { EMAIL_USEFUL_AGE_MS_BY_KIND, appError, emailEventSchema, err, emailOutboxPayloadSchema, internal, isTransactionalSuppressionReason, ok, EMAIL_TERMINAL_NEXT_ATTEMPT, AUTH_BEARING_EMAIL_KINDS, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
 import type { EmailOutboxItem, EnrollmentEmailOutboxRepository, EnrollmentTransactionPort, PlatformAuthSendLog, PlatformTransactionalPool } from '#core/server/index.js';
-import { EMAIL_USEFUL_AGE_MS_BY_KIND } from '#core/server/usecases/email-outbox-policy.js';
 import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.js';
 
 import { buyerOrderReference } from './buyer-order-reference.js';
@@ -170,7 +169,7 @@ export const createEmailOutboxRepository = (
     await db.update(emailOutbox).set({
       nextAttemptAt: sql`least(${input.nextAttemptAt}::timestamptz, ${deadline})`, status: 'queued',
       cleanThroughAttempt: sql`case when ${emailOutbox.status} = 'failed' then null else ${emailOutbox.cleanThroughAttempt} end`,
-    }).where(and(eq(emailOutbox.tenantId, tenantId), inArray(emailOutbox.id, due)));
+    }).where(and(eq(emailOutbox.tenantId, tenantId), sql`${emailOutbox.id} = any(array${due})`));
   },
   hasPurchaseConfirmation: async (tenantId, { orderId, outboxId }) => {
     const [existing] = await db.select({ id: emailOutbox.id }).from(emailOutbox).where(and(

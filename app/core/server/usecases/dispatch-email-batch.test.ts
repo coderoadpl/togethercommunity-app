@@ -138,7 +138,7 @@ describe('auth outbox transport isolation', () => {
 
     expect(await dispatchEmailBatch({ ...deps, email: sending.email }))
       .toEqual(ok({ attemptsMade: 1, sentCount: 0, failedCount: 1 }));
-    expect(deps.emailOutbox.items[0]).toMatchObject({ status: 'failed', transport: 'platform' });
+    expect(deps.emailOutbox.items[0]).toMatchObject({ status: 'queued', transport: 'platform' });
     expect(await dispatchEmailBatch({ ...deps, email: sending.email }))
       .toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
     expect(sending.platformSend).toHaveBeenCalledTimes(2);
@@ -344,7 +344,7 @@ describe('transactional email event lifecycle', () => {
     const markFailed = deps.emailOutbox.markFailed.bind(deps.emailOutbox);
     vi.spyOn(deps.emailOutbox, 'markFailed').mockImplementation(async (input) => {
       const marked = await markFailed(input);
-      return marked.ok ? ok({ redacted: true }) : marked;
+      return marked.ok ? ok({ ...marked.value, redacted: true }) : marked;
     });
     const finalize = vi.spyOn(deps.runs, 'finalize');
     const logged: string[] = [];
@@ -355,6 +355,6 @@ describe('transactional email event lifecycle', () => {
       email: { send: async () => err(internal('Mailbox member@example.test rejected the message')) },
     });
     expect(finalize.mock.calls[0]?.[1].tenants.map((tenant) => tenant.errors)).toEqual([['internal']]);
-    expect(logged).toEqual(['[email-outbox] terminal failure id=outbox-1 attempts=1 code=internal']);
+    expect(logged).toEqual(['[email-outbox] terminal failure id=outbox-1 code=internal']);
   });
 });

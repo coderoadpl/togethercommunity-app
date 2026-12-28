@@ -1771,7 +1771,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       clock: deps.clock, unsubscribeBaseUrl: async (tenantId: string) => `${await surfaceLink(tenantId, 'member')}/u`,
       scheduler: deps.marketing.scheduler,
       runs: deps.marketing.runs,
-      outbox: { enqueue: async () => ok({ id: '' }), claimBatch: async () => ok([]), markSent: async () => ok(undefined), markFailed: async () => ok({ redacted: false }) },
+      outbox: { enqueue: async () => ok({ id: '' }), deferTenant: async () => undefined, claimBatch: async () => ok([]), markSent: async () => ok(undefined), markFailed: async () => ok({ applied: true, redacted: false }) },
     });
     return respond(result.ok ? ok({ sent: true as const }) : result);
   });

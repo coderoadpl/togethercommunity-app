@@ -105,9 +105,10 @@ const harness = (supportEmail: string | null, defaultLanguage?: Language, routin
         queued.push({ to: message.to, payload: message.payload });
         return ok({ id: message.id });
       },
+      deferTenant: async () => undefined,
       claimBatch: async () => ok([]),
       markSent: async () => ok(undefined),
-      markFailed: async () => ok({ redacted: false }),
+      markFailed: async () => ok({ applied: true, redacted: false }),
     },
     ids: { nextId: () => 'mail-1' },
     clock: { nowIso: () => '2026-07-28T10:00:00.000Z' },

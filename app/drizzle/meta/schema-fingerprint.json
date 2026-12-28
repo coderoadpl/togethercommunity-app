@@ -1,6 +1,6 @@
 {
-  "hash": "3598d8c02b092bde8d7b2e459ed1bfea860a62ecd548d66a0412b533e750db8f",
-  "shortId": "3598d8c02b09",
+  "hash": "3cba1dc6360099c919d8252bc50ed17252931c074442c47ea08c40b20c2a5f8b",
+  "shortId": "3cba1dc63600",
   "schema": {
     "constraints": [
       {
@@ -9241,6 +9241,14 @@
             "name": "tenant_transport_required",
             "notNull": true,
             "type": "boolean"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "clean_through_attempt",
+            "notNull": false,
+            "type": "integer"
           },
           {
             "default": null,

@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 import { afterEach, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
 import { METADATA_LIMIT } from './contracts.js';
 import type { LocalEffects } from './contracts.js';
@@ -61,7 +62,11 @@ process.stdout.write(JSON.stringify([JSON.parse(psql), JSON.parse(age)]) + '\\n'
   const baseEnv = { HOME: work, TMPDIR: work, LANG: 'C.UTF-8' };
   expect(stderr).toBe('');
   expect(stdout.trimEnd().split('\n')).toHaveLength(1);
-  expect(JSON.parse(stdout)).toEqual([
+  const children = z.array(z.object({ env: z.record(z.string()), args: z.array(z.string()) }).strict()).parse(JSON.parse(stdout));
+  if (process.platform === 'darwin') {
+    for (const child of children) delete child.env['__CF_USER_TEXT_ENCODING'];
+  }
+  expect(children).toEqual([
     { env: {
       ...baseEnv, PGHOST: 'db.example.invalid', PGPORT: '5432', PGUSER: 'backup_reader', PGDATABASE: 'example', PGPASSWORD: 'fake-password',
       PGPASSFILE: '/dev/null', PGGSSENCMODE: 'disable', PGCONNECT_TIMEOUT: '15', PGSSLMODE: 'verify-full',

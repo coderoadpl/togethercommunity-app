@@ -405,6 +405,13 @@ override is [checked again](#recover-studio-when-its-address-breaks). Studio kee
 it showed when the domain was added, even if the configured target changes.
 Verification persists until removal; DNS drift neither expires nor automatically
 unverifies the domain. Removal deletes the attachment, not cached certificates.
+Certificate admission keeps positive answers and verified-name snapshots for up
+to 60 seconds per server process. A removed or unverified domain can therefore
+still be allowed to obtain a new TLS certificate for up to 60 seconds after the
+change, even though its attachment is gone or no longer verified. A newer
+snapshot that omits it can end that window earlier. Removal does not revoke a
+certificate already issued, including one issued during that window. See the
+[certificate-admission limits](kubernetes.md#known-limits).
 Already verified manual and Vercel domains stay verified when DNS mode is enabled;
 remove and re-add any pending legacy domain you want to check in DNS mode.
 

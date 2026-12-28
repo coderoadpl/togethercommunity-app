@@ -4652,6 +4652,40 @@ describe('public rate limiting', () => {
     });
   });
 
+  it.each([
+    ['public-write:ip', API_PATHS.checkoutSession, API_PATHS.checkoutInlineRetire],
+    ['public-write:tenant', API_PATHS.checkoutSession, API_PATHS.checkoutInlineRetire],
+    ['public-write:ip', API_PATHS.checkoutInlineRetire, API_PATHS.checkoutSession],
+    ['public-write:tenant', API_PATHS.checkoutInlineRetire, API_PATHS.checkoutSession],
+  ] as const)('shares %s between %s and %s', async (scope, first, second) => {
+    const claim = vi.fn<AppDeps['rateLimitBuckets']['claim']>();
+    let used = false;
+    claim.mockImplementation(async (input) => {
+      if (input.scope !== scope) return true;
+      if (used) return false;
+      used = true;
+      return true;
+    });
+    const configured = deps({ rateLimitBuckets: { claim, purgeExpired: async () => 0 } });
+    configured.stripeElementsEnabled = true;
+    const app = buildApp(configured);
+    const request = (path: string) => app.request(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', [TENANT_HEADER]: 'acme' },
+      body: JSON.stringify({}),
+    });
+
+    expect((await request(first)).status).toBe(400);
+    expect(claim.mock.calls.map(([input]) => input.scope)).toEqual(['public-write:ip', 'public-write:tenant']);
+    const firstClaim = claim.mock.calls.find(([input]) => input.scope === scope)?.[0];
+    claim.mockClear();
+    const rejected = await request(second);
+    expect(rejected.status).toBe(429);
+    expect(Number(rejected.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(await rejected.json()).toMatchObject({ ok: false, error: { code: 'rate_limited', message: 'Too many requests' } });
+    expect(claim).toHaveBeenCalledWith(firstClaim);
+  });
+
   it('answers a throttled sign-in method lookup with 429 and Retry-After', async () => {
     const app = buildApp(deps({ rateLimitBuckets: exhausted }));
 

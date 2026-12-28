@@ -484,6 +484,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       stock: deps.stock,
     }, productRef, 'standalone', {
       prefetched: {
+        tenantId: tenant.value.tenant.id,
         publishedProducts,
         stockLevels,
         stockProductIds: new Set(stockProductIds),

@@ -951,6 +951,51 @@ describe('checkout consents resolved once per offer', () => {
     expect(theirs.ok && theirs.value.products.map((entry) => [entry.id, entry.marketingConsents.map((consent) => consent.definitionId)])).toEqual([['theirs', ['def-foreign']]]);
   });
 
+  it('resolves many consents a few at a time, in product order and only in the requested workspace', async () => {
+    const count = 12;
+    const ids = Array.from({ length: count }, (_value, index) => `def-${String(index)}`);
+    const readsByKind = { definition: 0, version: 0, document: 0 };
+    const workspaces = new Set<string>();
+    let inFlight = 0;
+    let peak = 0;
+    const delayed = async <T>(kind: keyof typeof readsByKind, tenantId: string, id: string, value: T): Promise<T> => {
+      readsByKind[kind] += 1;
+      workspaces.add(tenantId);
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, count - Number(id.split('-').at(-1))));
+      inFlight -= 1;
+      return value;
+    };
+    const slowDefinitions: ConsentDefinitionRepository = {
+      ...definitions,
+      findById: (tenantId, id) => delayed('definition', tenantId, id, {
+        id, tenantId, key: id, kind: 'optional_marketing', channel: 'email', doubleOptIn: false, status: 'active',
+        documentRef: { mode: 'hosted', documentId: `doc-${id}` }, createdAt: at, updatedAt: at,
+      }),
+      listVersions: (tenantId, definitionId) => delayed('version', tenantId, definitionId, [{
+        id: `${definitionId}-v1`, tenantId, definitionId, version: 1, label: `Wording ${definitionId}`,
+        documentVersionRef: { mode: 'hosted', documentVersionId: `version-${definitionId}` }, createdAt: at, createdBy: null,
+      }]),
+    };
+    const slowDocuments = {
+      findPublishedVersionById: (tenantId: string, versionId: string) => delayed('document', tenantId, versionId, {
+        document: { id: `doc-${versionId}`, tenantId, slug: versionId, title: 'Privacy', status: 'published' as const, createdAt: at, updatedAt: at },
+        version: { id: versionId, tenantId, documentId: `doc-${versionId}`, version: 1, content: 'text', publishedAt: at, createdAt: at, createdBy: null },
+      }),
+    };
+    const result = await getPublicOffer(tenant, {
+      ...offerDeps(), definitions: slowDefinitions, documents: slowDocuments,
+      products: fakeProducts([{ ...product('many', tenant.id, true), checkoutConsentDefinitionIds: ids }]),
+    });
+    expect(result.ok && result.value.products[0]?.marketingConsents.map((consent) => [consent.definitionId, consent.documentUrl])).toEqual(
+      ids.map((id) => [id, `/legal/version-${id}/v/1`]),
+    );
+    expect(readsByKind).toEqual({ definition: count, version: count, document: count });
+    expect([...workspaces]).toEqual([tenant.id]);
+    expect(peak).toBeLessThanOrEqual(2);
+  });
+
   it('returns no consents without the marketing module', async () => {
     const { products, prices, lessons, courses, tenants } = offerDeps();
     const result = await getPublicOffer(tenant, { products, prices, lessons, courses, tenants });
@@ -981,14 +1026,28 @@ describe('offer read with products and stock handed over by the route', () => {
     const publishedProducts = await deps.products.listPublishedByTenant(tenant.id);
     for (const stockIds of [['black', 'green', 'plain', 'unlisted'], ['black', 'green', 'plain', 'unlisted', 'white']]) {
       const handed = await getPublicOffer(tenant, deps, ref, 'standalone', {
-        prefetched: { publishedProducts, stockLevels: await stock.repository.listByProducts(tenant.id, stockIds), stockProductIds: new Set(stockIds) },
+        prefetched: { tenantId: tenant.id, publishedProducts, stockLevels: await stock.repository.listByProducts(tenant.id, stockIds), stockProductIds: new Set(stockIds) },
       });
       expect(handed).toEqual(expected);
     }
     const notCovering = await getPublicOffer(tenant, deps, ref, 'standalone', {
-      prefetched: { publishedProducts, stockLevels: [], stockProductIds: new Set(['white']) },
+      prefetched: { tenantId: tenant.id, publishedProducts, stockLevels: [], stockProductIds: new Set(['white']) },
     });
     expect(notCovering).toEqual(expected);
+  });
+
+  it('ignores products and stock handed over for another workspace', async () => {
+    const { deps } = world();
+    const expected = await getPublicOffer(tenant, deps);
+    const handed = await getPublicOffer(tenant, deps, undefined, 'standalone', {
+      prefetched: {
+        tenantId: 't-other',
+        publishedProducts: [product('theirs', 't-other', true, 'physical')],
+        stockLevels: [],
+        stockProductIds: new Set(['theirs', 'black', 'green', 'plain']),
+      },
+    });
+    expect(handed).toEqual(expected);
   });
 
   it('without preview lessons changes only the preview list', async () => {

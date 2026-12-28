@@ -120,6 +120,7 @@ export interface PublicOfferDeps {
 export interface PublicOfferOptions {
   includePreviewLessons?: boolean;
   prefetched?: {
+    tenantId: string;
     publishedProducts?: readonly Product[];
     stockLevels?: readonly StockLevel[];
     stockProductIds?: ReadonlySet<string>;
@@ -134,7 +135,7 @@ export const getPublicOffer = async (
   options?: PublicOfferOptions,
 ): Promise<Result<PublicOffer, AppError>> => {
   const includePreviewLessons = options?.includePreviewLessons ?? true;
-  const prefetched = options?.prefetched;
+  const prefetched = options?.prefetched?.tenantId === tenant.id ? options.prefetched : undefined;
   const [publishedProducts, lessons, courses, settings] = await Promise.all([
     prefetched?.publishedProducts === undefined
       ? deps.products.listPublishedByTenant(tenant.id)
@@ -265,6 +266,20 @@ const toPublicProduct = (product: Product, prices: PublicOfferPrice[]): PublicOf
   marketingConsents: [],
 });
 
+const CONSENT_LOOKUP_CONCURRENCY = 2;
+
+const mapInBatches = async <Item, Mapped>(
+  items: readonly Item[],
+  batchSize: number,
+  map: (item: Item) => Promise<Mapped>,
+): Promise<Mapped[]> => {
+  const mapped: Mapped[] = [];
+  for (let offset = 0; offset < items.length; offset += batchSize) {
+    mapped.push(...await Promise.all(items.slice(offset, offset + batchSize).map(map)));
+  }
+  return mapped;
+};
+
 type PublicOfferConsent = PublicOfferProduct['marketingConsents'][number];
 
 const resolveCheckoutConsents = async (
@@ -276,18 +291,16 @@ const resolveCheckoutConsents = async (
   const resolved = new Map<string, PublicOfferConsent>();
   if (definitions === undefined || definitionIds.length === 0) return resolved;
 
-  const foundDefinitions = await Promise.all(
-    definitionIds.map((definitionId) => definitions.findById(tenantId, definitionId)),
-  );
+  const foundDefinitions = await mapInBatches(definitionIds, CONSENT_LOOKUP_CONCURRENCY,
+    (definitionId) => definitions.findById(tenantId, definitionId));
   const activeDefinitions = foundDefinitions.filter(
     (definition): definition is NonNullable<typeof definition> =>
       definition !== null && definition.status === 'active' && definition.kind === 'optional_marketing',
   );
   if (activeDefinitions.length === 0) return resolved;
 
-  const versionLists = await Promise.all(
-    activeDefinitions.map((definition) => definitions.listVersions(tenantId, definition.id)),
-  );
+  const versionLists = await mapInBatches(activeDefinitions, CONSENT_LOOKUP_CONCURRENCY,
+    (definition) => definitions.listVersions(tenantId, definition.id));
   const withLatestVersion = activeDefinitions.flatMap((definition, index) => {
     const version = versionLists[index]?.at(-1);
     return version === undefined ? [] : [{ definition, version }];
@@ -302,9 +315,8 @@ const resolveCheckoutConsents = async (
   ];
   const hostedDocuments = new Map<string, Awaited<ReturnType<NonNullable<typeof documents>['findPublishedVersionById']>>>();
   if (documents !== undefined && hostedDocumentVersionIds.length > 0) {
-    const loaded = await Promise.all(
-      hostedDocumentVersionIds.map((versionId) => documents.findPublishedVersionById(tenantId, versionId)),
-    );
+    const loaded = await mapInBatches(hostedDocumentVersionIds, CONSENT_LOOKUP_CONCURRENCY,
+      (versionId) => documents.findPublishedVersionById(tenantId, versionId));
     for (const [index, versionId] of hostedDocumentVersionIds.entries()) {
       hostedDocuments.set(versionId, loaded[index] ?? null);
     }

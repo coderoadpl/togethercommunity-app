@@ -2198,47 +2198,6 @@ A Stripe status code of 403, `permission_denied` code, or message containing
 failures are `error`, with Stripe's message. `allOk` is true only when every row is
 `ok`. Listing Webhook Endpoints alone does not prove create/delete access.
 
-## Cancelling one subscription
-
-There is no standalone staff cancellation action in Studio, the CLI or the API.
-Staff cancel one subscription in the Stripe Dashboard. Removing a member also
-cancels subscriptions but erases personal data, so it is not an alternative to
-this action. A full refund cancels a subscription only under the existing
-refund-webhook conditions; revoking a grant does not stop provider billing.
-
-The [single-subscription cancellation proposal](staff-subscription-cancellation.md)
-puts a small form without a migration first: a short transaction locks member,
-then subscription, and commits a typed `member_events` request; the shared
-provider call runs without any database lock, with a 10-second timeout and no
-SDK retries; a second short transaction in the same row-lock order appends the
-result. A missing result younger than two minutes refuses another request with
-**Another attempt is in progress**. At two minutes it blocks neither timing and
-shows **Not confirmed, try again**, with no automatic retry. A deliberate repeat
-needs a fresh read, confirmation and request event/key. Only a later request
-with a provider-confirmed result can supersede an earlier one, and `now` always
-beats `period_end`. An operation table is a later option, not a prerequisite.
-Neither form is implemented here.
-
-The proposal reuses `order:refund` for the preview/write and
-`member:commerce:read` for attempt history on the subscription in the member's
-profile, with separate cancellation rate-limit buckets. Only the provider's own
-usable answer proves an end. If the local record alone says ended but Stripe
-still shows an eligible status, show the mismatch and allow a fresh confirmed
-cancellation; do not hide that subscription or treat 404 as proof of ending.
-
-The confirmation shows the earlier stored/provider period end in
-**Europe/Warsaw**, naming the zone and UTC offset. **Now** says access normally
-ends within minutes, lifetime access stays and nothing is refunded, qualified
-by webhook processing and the recorded date if Stripe supplies no earlier end.
-**End of paid period** can end access at once when a past-due subscription's date
-has already passed: "If that date has passed, access ends as soon as Stripe's
-message is processed." Other access with an end date to the same product can
-be shortened or lengthened. Lifetime access stays; expired access is not revived;
-missing access is not created. The proposal gives separate text for those
-states. An older non-deletion update can be consumed without changing access;
-provider acceptance alone does not confirm access loss. No access-computation
-change is proposed.
-
 ## Staff refunds
 
 Owners and admins refund a paid order from Studio or `order refund` with the
@@ -2400,7 +2359,7 @@ possible, then reconcile any invoices delivered during the transition. Keep
 existing customer portal configuration on the same Stripe account; customers
 continue using their existing subscription and payment method.
 
-## Staff cancellation of one subscription
+## Cancelling one subscription
 
 Studio's member commerce view retains canceled local rows and offers a fresh
 provider check on each Stripe subscription. Verified owners/admins confirm
@@ -2411,12 +2370,14 @@ projections. Existing webhooks and lifecycle rules alone apply access changes.
 The first form stores typed append-only request/result `member_events`, without
 a migration, dispatcher or automatic retry. Same-key delivery returns local
 history without another provider call. An intentional new decision needs a
-fresh preview and new key; observing an already-ended/scheduled subscription
-records a new observation pair without a provider write. Missing results block
+fresh preview and new key; a separate `observe` preview and POST, bound to a valid
+prior attempt, records an already-ended/scheduled state without a provider write. An ended
+subscription without a prior attempt is informational only. Missing results block
 new admission for less than two minutes, then remain visibly unconfirmed.
 
-Confirmation binds the workspace, local/provider subscription IDs, timing,
-request/result revision, local/access state, actual provider billing end,
+Confirmation binds the workspace/member, local/provider subscription IDs, action
+kind/timing/prior link, exact decimal request/result sequences, local/access
+state, actual provider billing end,
 earlier access bound and effective credential source. Custom cancellation dates
 and ambiguous item periods are not offered. A different period/date after a
 mutation warns of possible renewal instead of claiming the accepted date was
@@ -2424,8 +2385,13 @@ confirmed. Provider calls use a 10-second timeout and no SDK retries. Local
 event identity supplies deduplication; Stripe DELETE idempotency is not an
 exactly-once guarantee.
 
-Immediate cancellation can stop automatic collection of other finalized invoices
-for the same Stripe customer; it does not cancel other subscriptions. Unpaid
-invoices may still be collected. The UI/CLI distinguish historical provider
+Cancellation can stop automatic collection of other finalized invoices
+for the same Stripe customer; it does not cancel other subscriptions. Until the
+provider cancellation date, Stripe may still collect unpaid invoices.
+The period-end warning is shown beside that provider date, not the earlier
+access bound. The UI/CLI distinguish historical provider
 confirmation from the latest attempt and the current shared access record.
+The access qualification says: "If that date has passed, access may end when the
+provider change is applied; processing a stale message alone does not confirm an
+access change." Existing lifecycle computation is unchanged.
 See [the full cancellation contract](staff-subscription-cancellation.md).

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ok } from '#core/domain/index.js';
+import { cancellationSourceIdentity, ok } from '#core/domain/index.js';
 import type { StripeWebhookSourcePort, StripeWebhookSourceState } from '#core/server/ports.js';
 import { createSubscriptionCancellationCredentials } from './subscription-cancellation-credentials.js';
 
@@ -21,7 +21,7 @@ describe('staff cancellation credential source', () => {
   it.each(['workspace', 'organization'] as const)('retains the actual %s reference and credential version without exposing the key in source', async (kind) => {
     const h = setup(sourceState(kind), 'rk_live_example');
     const result = await h.credentials.resolve('workspace-example', 'live');
-    expect(result).toMatchObject({ ok: true, value: { source: { kind, reference: kind === 'workspace' ? 'workspace-example' : 'organization-example', version: 'a'.repeat(64) } } });
+    expect(result).toMatchObject({ ok: true, value: { source: { kind, reference: kind === 'workspace' ? 'workspace-example' : 'organization-example', version: cancellationSourceIdentity(sourceState(kind), 'workspace-example')?.version } } });
     expect(h.calls).toEqual([{ tenantId: 'workspace-example', mode: 'live' }]);
     if (!result.ok) throw new Error('Missing credential');
     expect(JSON.stringify(result.value.source)).not.toContain('rk_live');
@@ -34,6 +34,15 @@ describe('staff cancellation credential source', () => {
   it.each([['rk_test_example', 'live'], ['rk_live_example', 'test']] as const)('refuses mismatched key mode %s for %s', async (key, mode) => {
     const h = setup(sourceState('workspace'), key);
     expect(await h.credentials.resolve('workspace-example', mode)).toMatchObject({ ok: false });
+  });
+  it('changes the source revision on a switch with an identical credential digest', async () => {
+    const state = sourceState('organization'); const h = setup(state, 'rk_live_example');
+    const before = await h.credentials.resolve('workspace-example', 'live');
+    state.latestSwitch = { id: 'switch-example', organizationId: 'organization-example', at: state.observedAt, change: null };
+    const after = await h.credentials.resolve('workspace-example', 'live');
+    if (!before.ok || !after.ok) throw new Error('Missing credential');
+    expect(after.value.source.version).not.toBe(before.value.source.version);
+    expect(after.value.restrictedKey).toBe(before.value.restrictedKey);
   });
   it('resolves the test slot explicitly rather than using a session default', async () => {
     const h = setup(sourceState('organization'), 'rk_test_example');

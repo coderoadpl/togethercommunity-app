@@ -1,3 +1,4 @@
+import type { CancellationSelection } from '#core/domain/index.js';
 import {
   subscriptionCancellationContracts,
   signInClientCredentialSchema,
@@ -2271,8 +2272,12 @@ export const createApiClient = (options: ApiClientOptions) => ({
       undefined,
       signal,
     ),
-  subscriptionCancelPreview: (subscriptionId: string, timing: 'now' | 'period_end', signal?: AbortSignal) =>
-    request(options, 'GET', `${API_ROUTES.subscriptionCancelPreview.path.replace(':subscriptionId', encodeURIComponent(subscriptionId))}?timing=${timing}`, subscriptionCancellationContracts.preview.output, undefined, signal),
+  subscriptionCancelPreview: (subscriptionId: string, selection: CancellationSelection | 'now' | 'period_end', signal?: AbortSignal) => {
+    const query = typeof selection === 'string' ? { kind: 'cancel', timing: selection } : selection;
+    const parameters = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) if (value !== undefined) parameters.set(key, value);
+    return request(options, 'GET', `${API_ROUTES.subscriptionCancelPreview.path.replace(':subscriptionId', encodeURIComponent(subscriptionId))}?${parameters}`, subscriptionCancellationContracts.preview.output, undefined, signal);
+  },
   createSubscriptionCancellation: (subscriptionId: string, input: z.input<typeof subscriptionCancellationContracts.create.input>, signal?: AbortSignal) =>
     request(options, 'POST', API_ROUTES.subscriptionCancellationCreate.path.replace(':subscriptionId', encodeURIComponent(subscriptionId)), subscriptionCancellationContracts.create.output, input, signal),
   subscriptionCancellations: (subscriptionId: string, before?: string, signal?: AbortSignal) =>

@@ -9,10 +9,11 @@ export const cancellationObservation = (raw: unknown): CancellationProviderOutco
   const periods = new Set([...ends, ...(value.current_period_end === undefined ? [] : [value.current_period_end])]);
   if ([...periods].some((period) => period * 1000 > 8_640_000_000_000_000)) return { kind: 'unknown', diagnostic: 'invalid_observation' };
   if (periods.size > 1) return { kind: 'unknown', diagnostic: 'ambiguous_period' };
-  const periodEnd = value.current_period_end ?? ends[0] ?? null;
+  const periodEnd = value.current_period_end ?? ends[0] ?? (['canceled', 'incomplete_expired'].includes(value.status) ? value.ended_at : null);
   if (periodEnd === null || periodEnd * 1000 > 8_640_000_000_000_000 ||
     [value.cancel_at, value.ended_at].some((date) => date != null && date * 1000 > 8_640_000_000_000_000)) return { kind: 'unknown', diagnostic: 'invalid_observation' };
   const state = cancellationProviderStateSchema.safeParse({
+    scheduleId: typeof value.schedule === 'string' ? value.schedule : value.schedule?.id ?? null,
     id: value.id, status: value.status, mode: value.livemode ? 'live' : 'test',
     cancelAtPeriodEnd: value.cancel_at_period_end, currentPeriodEnd: new Date(periodEnd * 1000).toISOString(),
     cancelAt: value.cancel_at == null ? null : new Date(value.cancel_at * 1000).toISOString(),

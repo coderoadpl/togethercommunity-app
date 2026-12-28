@@ -5,6 +5,27 @@ import { cancellationPl } from '#core/domain/subscription-cancellation-copy.pl.j
 import { cancellationAttemptLines, cancellationDate, cancellationPreviewLines } from './subscription-cancellation-presentation.js';
 
 describe('subscription cancellation presentation in both languages', () => {
+  it('localizes known provider/local statuses, payment modes and the scheduling flag in Polish', () => {
+    for (const status of ['active', 'past_due', 'canceled'] as const) for (const mode of ['live', 'test'] as const) {
+      const preview = cancellationExamplePreview(); preview.observed.localStatus = status; preview.observed.providerStatus = status;
+      preview.observed.mode = mode; preview.observed.providerCancelAtPeriodEnd = true;
+      const lines = cancellationPreviewLines(preview, cancellationPl, 'pl').join('\n');
+      expect(lines).not.toMatch(/\b(?:active|past_due|canceled|live|test|cancel_at_period_end)\b/u);
+      expect(lines).toContain(cancellationPl.localStatuses[status]); expect(lines).toContain(cancellationPl.modes[mode]); expect(lines).toContain(cancellationPl.scheduledFlag);
+    }
+  });
+  it('warns about collection until provider date rather than the earlier access bound for every access state in both languages', () => {
+    for (const language of ['en', 'pl'] as const) for (const state of ['active', 'upcoming', 'lifetime', 'expired', 'missing'] as const) {
+      const copy = language === 'en' ? cancellationEn : cancellationPl;
+      const preview = cancellationExamplePreview(); preview.timing = 'period_end'; preview.observed.grant.state = state;
+      preview.observed.displayedPeriodEnd = '1998-07-15T00:00:00.000Z';
+      const lines = cancellationPreviewLines(preview, copy, language);
+      const date = cancellationDate(preview.observed.providerPeriodEnd, language);
+      const position = lines.indexOf(`${copy.providerEnd}: ${date}`);
+      expect(lines[position + 1]).toBe(copy.collectionUntil(date)); expect(lines).toContain(copy.collectionWarning);
+      expect(lines).not.toContain(copy.collectionUntil(cancellationDate(preview.observed.displayedPeriodEnd, language)));
+    }
+  });
   it('names the Warsaw zone and the actual summer and winter offsets rather than the host zone', () => {
     for (const language of ['en', 'pl'] as const) {
       expect(cancellationDate('1998-07-01T10:00:00.000Z', language)).toContain('12:00:00 (Europe/Warsaw, UTC+02:00)');

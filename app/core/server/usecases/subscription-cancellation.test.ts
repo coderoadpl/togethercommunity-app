@@ -11,14 +11,14 @@ const initial = '1998-07-01T10:00:00.000Z';
 const end = '1998-08-01T00:00:00.000Z';
 const context = marketingContactCtx();
 const setup = () => {
-  let now = initial;
+  let now = initial; let eventSequence = 0; let ids = 0;
   let locked = false;
   let committed = false;
   let source: CancellationSource = { kind: 'workspace', reference: 'tenant-a', version: 'a'.repeat(64) };
-  let provider: CancellationProviderState = { id: 'sub_example', mode: 'live', status: 'active', cancelAtPeriodEnd: false, currentPeriodEnd: end, customerId: 'cus_example', metadataTenantId: 'tenant-a' };
+  let provider: CancellationProviderState = { id: 'sub_example', mode: 'live', status: 'active', cancelAtPeriodEnd: false, currentPeriodEnd: end, cancelAt: null, endedAt: null, scheduleId: null, customerId: 'cus_example', metadataTenantId: 'tenant-a' };
   const state: SubscriptionCancellationState = {
     subscription: memberSubscriptionSchema.parse({ id: 's1', tenantId: 'tenant-a', memberId: 'm1', productId: 'p1', priceId: 'pr1', provider: 'stripe', providerSubscriptionId: 'sub_example', mode: 'live', status: 'active', currentPeriodEnd: end, cancelAtPeriodEnd: false, couponId: null, couponDiscountCents: 0, couponRecurringDuration: null, createdAt: initial, updatedAt: initial }),
-    grant: null, attempts: [], actor: { role: 'owner', emailVerified: true },
+    grant: null, attempts: [], source, decisionRevision: { request: '0', result: '0' }, databaseNow: now, actor: { role: 'owner', emailVerified: true },
   };
   const read = vi.fn(async () => { expect(locked).toBe(false); return { kind: 'observed' as const, state: { ...provider } }; });
   const write = vi.fn<SubscriptionCancellationDeps['payment']['cancelSubscription']>(async (input) => {
@@ -27,28 +27,29 @@ const setup = () => {
     return ok({ canceled: input.timing === 'now', alreadySettled: false, outcome: { kind: 'observed', state: { ...provider } } });
   });
   const repository: SubscriptionCancellationRepository = {
-    read: async (tenantId, id) => tenantId === state.subscription.tenantId && id === 's1' ? state : null,
+    read: async (tenantId, id) => { state.databaseNow = now; return tenantId === state.subscription.tenantId && id === 's1' ? state : null; },
     change: async (tenantId, id, _actor, decide) => {
       if (tenantId !== state.subscription.tenantId || id !== 's1') throw new Error('Unscoped write');
       locked = true;
       try {
-        const decision = decide(state);
+        const decision = decide(state, now);
         if (!decision.ok) return decision;
         const event = decision.value.event;
         if (event?.type === 'subscription-cancellation-requested') {
+          state.decisionRevision.request = String(++eventSequence);
           state.attempts.push({ id: event.id, requestedAt: event.occurredAt, request: event.payload, result: null });
           committed = true;
         } else if (event?.type === 'subscription-cancellation-result') {
           const attempt = state.attempts.find((entry) => entry.id === event.payload.requestEventId);
           if (attempt === undefined) throw new Error('Request missing');
-          attempt.result = event.payload;
+          attempt.result = event.payload; state.decisionRevision.result = String(++eventSequence);
         }
         return ok(decision.value.value);
       } finally { locked = false; }
     },
   };
   const deps: SubscriptionCancellationDeps = {
-    repository, credentials: { resolve: async () => ok({ source: { ...source }, restrictedKey: 'rk_live_example' }) },
+    repository, ids: { nextId: () => `00000000-0000-4000-8000-${String(++ids).padStart(12, '0')}` }, credentials: { resolve: async () => ok({ source: { ...source }, restrictedKey: 'rk_live_example' }) },
     payment: { readSubscriptionForCancellation: read, cancelSubscription: write },
     ownership: { hasForeignOwner: async () => false }, clock: { nowIso: () => now },
     hash: { sha256: (value) => sha256HexOfBytes(typeof value === 'string' ? new TextEncoder().encode(value) : value) },
@@ -58,8 +59,15 @@ const setup = () => {
     if (!result.ok) throw new Error(result.error.message);
     return result.value;
   };
-  const input = async (timing: 'now' | 'period_end' = 'now', requestKey = 'key-1'): Promise<CreateSubscriptionCancellation> => ({ timing, requestKey, expected: (await preview(timing)).expected });
-  return { deps, state, read, write, preview, input, setNow: (value: string) => { now = value; }, setSource: (value: CancellationSource) => { source = value; }, setProvider: (value: Partial<CancellationProviderState>) => { provider = { ...provider, ...value }; } };
+  const input = async (timing: 'now' | 'period_end' = 'now', requestKey = 'key-1'): Promise<CreateSubscriptionCancellation> => { const expected = (await preview(timing)).expected; if (expected === null) throw new Error('No cancellation offer'); return { kind: 'cancel', timing, requestKey, expected }; };
+  const observationInput = async (requestKey = 'observe-key'): Promise<CreateSubscriptionCancellation> => {
+    const priorAttemptReference = state.attempts.at(-1)?.request.attemptReference;
+    if (priorAttemptReference === undefined) throw new Error('Missing prior attempt');
+    const result = await previewSubscriptionCancellation(context, 's1', { kind: 'observe', priorAttemptReference }, deps);
+    if (!result.ok || result.value.expected === null) throw new Error('No observation offer');
+    return { kind: 'observe', priorAttemptReference, requestKey, expected: result.value.expected };
+  };
+  return { deps, state, read, write, preview, input, observationInput, setNow: (value: string) => { now = value; }, setSource: (value: CancellationSource) => { source = value; state.source = value; }, setProvider: (value: Partial<CancellationProviderState>) => { provider = { ...provider, ...value }; } };
 };
 
 describe('staff subscription cancellation', () => {
@@ -98,7 +106,7 @@ describe('staff subscription cancellation', () => {
     expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'unconfirmed' } } });
     expect((await createSubscriptionCancellation(context, 's1', await h.input('now', 'key-2'), h.deps)).ok).toBe(true);
     expect(h.write).toHaveBeenCalledTimes(2);
-    expect(h.state.attempts[1]?.request.previousRequestId).toBe(h.state.attempts[0]?.id);
+    expect(h.state.attempts[1]?.request.previousRequestId).toBe(null);
   });
   it.each(['active', 'trialing', 'past_due', 'unpaid', 'paused'])('offers provider status %s even with a false local cancellation', async (status) => {
     const h = setup(); h.setProvider({ status }); h.state.subscription.status = 'canceled';
@@ -111,7 +119,7 @@ describe('staff subscription cancellation', () => {
     for (const timing of ['now', 'period_end'] as const) {
       const h = setup(); const input = await h.input(timing);
       h.setProvider(timing === 'now' ? { status: 'canceled' } : { cancelAtPeriodEnd: true });
-      expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { result: { outcome: timing === 'now' ? 'already_ended' : 'already_scheduled', confirmedTiming: timing, providerWriteAttempted: false } } } });
+      expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { result: { outcome: timing === 'now' ? 'already_ended' : 'state_changed', confirmedTiming: timing === 'now' ? 'now' : null, providerWriteAttempted: false } } } });
       expect(h.write).not.toHaveBeenCalled();
     }
   });
@@ -120,16 +128,16 @@ describe('staff subscription cancellation', () => {
     h.write.mockResolvedValueOnce(ok({ canceled: true, alreadySettled: true, outcome: { kind: 'missing', diagnostic: 'provider_missing' } }));
     expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'unconfirmed', result: { confirmedTiming: null } } } });
   });
-  it('reads once more after a write returns 404 and records another cancellation as confirmed proof', async () => {
+  it('does not verify a mutation 404 with another provider read or infer terminal proof', async () => {
     const h = setup(); const input = await h.input();
     h.write.mockImplementationOnce(async () => { h.setProvider({ status: 'canceled' }); return ok({ canceled: true, alreadySettled: true, outcome: { kind: 'missing', diagnostic: 'provider_missing' } }); });
-    expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { result: { confirmedTiming: 'now' } } } });
-    expect(h.read).toHaveBeenCalledTimes(4);
+    expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { result: { outcome: 'unconfirmed', confirmedTiming: null } } } });
+    expect(h.read).toHaveBeenCalledTimes(2);
   });
   it('resumption invalidates a schedule confirmation; now remains a distinct explicit choice', async () => {
     const h = setup(); h.setProvider({ cancelAtPeriodEnd: true }); const input = await h.input('period_end');
     h.setProvider({ cancelAtPeriodEnd: false });
-    expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: false, error: { code: 'conflict', details: { preview: { expected: { providerCancelAtPeriodEnd: false } } } } });
+    expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'state_changed' } } });
     expect(h.write).not.toHaveBeenCalled();
     h.setProvider({ cancelAtPeriodEnd: true });
     expect((await createSubscriptionCancellation(context, 's1', await h.input('now', 'fresh-key'), h.deps)).ok).toBe(true);
@@ -182,7 +190,7 @@ describe('staff subscription cancellation', () => {
     expect((await createSubscriptionCancellation(context, 's1', await h.input(nextTiming, 'key-2'), h.deps)).ok).toBe(true);
     release();
     expect((await first).ok).toBe(true);
-    expect((await h.preview()).expected.providerStatus).toBe('canceled');
+    expect((await h.preview()).observed.providerStatus).toBe('canceled');
     expect(h.state.attempts).toHaveLength(2);
     expect(h.state.attempts[0]?.result?.confirmedTiming).toBe('now');
     expect(h.state.attempts[1]?.result?.confirmedTiming).toBe(nextTiming);
@@ -190,7 +198,7 @@ describe('staff subscription cancellation', () => {
   it('does not start a provider mutation when its own admitted request aged to two minutes', async () => {
     const h = setup(); const input = await h.input(); const original = h.read.getMockImplementation();
     if (original === undefined) throw new Error('Missing provider fake');
-    h.read.mockImplementationOnce(original).mockImplementationOnce(async () => { h.setNow('1998-07-01T10:02:00.000Z'); return original(); });
+    h.read.mockImplementationOnce(async () => { h.setNow('1998-07-01T10:02:00.000Z'); return original(); });
     expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { result: { outcome: 'unconfirmed', diagnostic: 'attempt_expired' } } } });
     expect(h.write).not.toHaveBeenCalled();
   });
@@ -204,7 +212,7 @@ describe('staff subscription cancellation', () => {
     expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'in_progress' } } });
     expect(h.read.mock.calls).toHaveLength(reads);
     h.setNow('1998-07-01T10:02:00.000Z');
-    expect(await createSubscriptionCancellation(context, 's1', await h.input('now', 'key-2'), h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'already_ended', result: { providerWriteAttempted: false } } } });
+    expect(await createSubscriptionCancellation(context, 's1', await h.observationInput('key-2'), h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'already_ended', result: { providerWriteAttempted: false } } } });
     expect(h.write).toHaveBeenCalledTimes(1);
   });
   it('rechecks source version after recording the request, without falling back or writing', async () => {
@@ -236,6 +244,7 @@ describe('staff subscription cancellation', () => {
     h.setNow('1998-07-01T10:02:00.000Z'); const input = await h.input('now', 'key-2');
     const change = h.deps.repository.change;
     h.deps.repository.change = (...args) => {
+      h.state.decisionRevision.result = '2';
       const attempt = h.state.attempts[0]; if (attempt === undefined) throw new Error('Missing fixture');
       attempt.result = { requestEventId: attempt.id, subscriptionId: 's1', outcome: 'unconfirmed', confirmedTiming: null, diagnostic: 'provider_unavailable', providerWriteAttempted: true, observedAt: initial };
       return change(...args);
@@ -259,7 +268,7 @@ describe('staff subscription cancellation', () => {
     await createSubscriptionCancellation(context, 's1', input, h.deps);
     const original = structuredClone(h.state.attempts[0]);
     h.setProvider(timing === 'now' ? { status: 'canceled' } : { cancelAtPeriodEnd: true });
-    const result = await createSubscriptionCancellation(context, 's1', await h.input(timing, 'observation-key'), h.deps);
+    const result = await createSubscriptionCancellation(context, 's1', await h.observationInput('observation-key'), h.deps);
     expect(result).toMatchObject({ ok: true, value: { attempt: { result: { outcome: timing === 'now' ? 'already_ended' : 'already_scheduled', providerWriteAttempted: false } } } });
     expect(h.state.attempts[0]).toEqual(original); expect(h.state.attempts[1]?.request.previousRequestId).toBe(original?.id);
     expect(h.write).toHaveBeenCalledTimes(1);
@@ -268,13 +277,13 @@ describe('staff subscription cancellation', () => {
   it.each(['now', 'period_end'] as const)('does not offer or mutate a custom cancellation schedule for %s', async (timing) => {
     const h = setup(); h.setProvider({ cancelAt: '1998-07-15T00:00:00.000Z', cancelAtPeriodEnd: true });
     expect(await h.preview(timing)).toMatchObject({ eligible: false, blocker: 'custom_schedule' });
-    expect(await createSubscriptionCancellation(context, 's1', await h.input(timing), h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect((await h.preview(timing)).expected).toBe(null);
     expect(h.write).not.toHaveBeenCalled();
   });
   it.each(['now', 'period_end'] as const)('records a renewal race after the %s write without normal success or automatic correction', async (timing) => {
     const h = setup(); const input = await h.input(timing); const nextEnd = '1998-09-01T00:00:00.000Z';
-    h.write.mockResolvedValueOnce(ok({ canceled: timing === 'now', alreadySettled: false, outcome: { kind: 'observed', state: { id: 'sub_example', mode: 'live', status: timing === 'now' ? 'canceled' : 'active', cancelAtPeriodEnd: true, cancelAt: nextEnd, currentPeriodEnd: nextEnd, customerId: 'cus_example', metadataTenantId: 'tenant-a' } } }));
-    expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'state_changed', result: { diagnostic: 'period_changed', confirmedTiming: null, observedProviderPeriodEnd: nextEnd, observedCancellationAt: nextEnd } } } });
+    h.write.mockResolvedValueOnce(ok({ canceled: timing === 'now', alreadySettled: false, outcome: { kind: 'observed', state: { id: 'sub_example', mode: 'live', status: timing === 'now' ? 'canceled' : 'active', cancelAtPeriodEnd: true, cancelAt: nextEnd, currentPeriodEnd: nextEnd, endedAt: null, scheduleId: null, customerId: 'cus_example', metadataTenantId: 'tenant-a' } } }));
+    expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: timing === 'now' ? 'confirmed' : 'provider_state_mismatch', result: { diagnostic: 'period_changed', confirmedTiming: timing === 'now' ? 'now' : null, observedProviderPeriodEnd: nextEnd, observedCancellationAt: nextEnd } } } });
     expect(h.write).toHaveBeenCalledTimes(1);
   });
   it.each([{ kind: 'organization', reference: 'org-example' }, { kind: 'workspace', reference: 'other-workspace' }] as const)('rejects credential source changes even when its digest is identical (%j)', async (patch) => {
@@ -289,10 +298,87 @@ describe('staff subscription cancellation', () => {
     const history = await listSubscriptionCancellations(context, 's1', { limit: 1 }, h.deps);
     expect(history).toMatchObject({ ok: true, value: { attempts: [{ state: 'refused' }], currentGrant: { state: 'missing' }, effectiveAttempt: { result: { confirmedTiming: 'now' } } } });
     if (!history.ok || history.value.nextCursor === null) throw new Error('Missing history page');
-    expect(history.value.nextCursor).toMatch(/^sca-[a-f0-9]{64}$/u);
+    expect(history.value.nextCursor).toMatch(/^[a-f0-9-]{36}$/u);
     const json = JSON.stringify(history.value);
     for (const privateField of ['actorUserId', 'requestKey', 'expected', 'requestEventId', 'restrictedKey', 'subscription-cancel-request']) expect(json).not.toContain(privateField);
     expect(await listSubscriptionCancellations(context, 's1', { before: history.value.nextCursor }, h.deps)).toMatchObject({ ok: true, value: { attempts: [{ state: 'confirmed' }], nextCursor: null } });
+  });
+  it.each([undefined, 'prior'] as const)('executes explicit now on an ordinary schedule with one read and one DELETE (link=%s)', async (link) => {
+    const h = setup();
+    if (link !== undefined) { h.write.mockResolvedValueOnce(ok({ canceled: false, alreadySettled: false, outcome: { kind: 'unknown', diagnostic: 'provider_unavailable' } })); await createSubscriptionCancellation(context, 's1', await h.input(), h.deps); }
+    h.setProvider({ cancelAtPeriodEnd: true, cancelAt: end });
+    const priorAttemptReference = h.state.attempts[0]?.request.attemptReference;
+    const selection = { kind: 'cancel' as const, timing: 'now' as const, ...(priorAttemptReference === undefined ? {} : { priorAttemptReference }) };
+    const preview = await previewSubscriptionCancellation(context, 's1', selection, h.deps);
+    if (!preview.ok || preview.value.expected === null) throw new Error('Missing now offer');
+    h.read.mockClear(); h.write.mockClear();
+    expect(await createSubscriptionCancellation(context, 's1', { ...selection, requestKey: 'scheduled-now', expected: preview.value.expected }, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'confirmed', result: { confirmedTiming: 'now' } } } });
+    expect(h.read).toHaveBeenCalledTimes(1); expect(h.write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ timing: 'now' }), expect.anything());
+  });
+  it('gives identity, active guard and stale revision their specified precedence without provider calls', async () => {
+    const h = setup(); const input = await h.input(); h.write.mockRejectedValueOnce(new Error('Lost'));
+    await expect(createSubscriptionCancellation(context, 's1', input, h.deps)).rejects.toThrow('Lost');
+    h.read.mockClear(); h.write.mockClear();
+    h.setNow('1998-07-01T10:01:59.999Z');
+    expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'in_progress' } } });
+    expect(await createSubscriptionCancellation(context, 's1', { ...input, timing: 'period_end' }, h.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await createSubscriptionCancellation(context, 's1', { ...input, requestKey: 'other' }, h.deps)).toMatchObject({ ok: false, error: { message: 'Another attempt is in progress' } });
+    h.setNow('1998-07-01T10:02:00.000Z');
+    expect(await createSubscriptionCancellation(context, 's1', { ...input, requestKey: 'other' }, h.deps)).toMatchObject({ ok: false, error: { code: 'conflict', message: expect.stringContaining('state changed') } });
+    expect(h.read).not.toHaveBeenCalled(); expect(h.write).not.toHaveBeenCalled();
+    expect((await createSubscriptionCancellation(context, 's1', await h.input('now', 'fresh'), h.deps)).ok).toBe(true);
+  });
+  it('only offers linked observation and never turns resumed observation into cancellation', async () => {
+    const h = setup(); h.setProvider({ status: 'canceled' });
+    expect(await h.preview()).toMatchObject({ eligible: false, expected: null, blocker: 'already_ended' });
+    h.read.mockClear();
+    for (const selection of [{ kind: 'observe' }, { kind: 'observe', priorAttemptReference: '00000000-0000-4000-8000-000000000099' }]) expect((await previewSubscriptionCancellation(context, 's1', selection, h.deps)).ok).toBe(false);
+    expect(h.read).not.toHaveBeenCalled();
+    h.setProvider({ status: 'active' }); h.write.mockResolvedValueOnce(ok({ canceled: false, alreadySettled: false, outcome: { kind: 'unknown', diagnostic: 'provider_unavailable' } }));
+    await createSubscriptionCancellation(context, 's1', await h.input(), h.deps); h.setProvider({ cancelAtPeriodEnd: true, cancelAt: end });
+    const decision = await h.observationInput(); h.setProvider({ cancelAtPeriodEnd: false, cancelAt: null }); h.read.mockClear(); h.write.mockClear();
+    expect(await createSubscriptionCancellation(context, 's1', decision, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'state_changed', request: { kind: 'observe', timing: null } } } });
+    expect(h.read).toHaveBeenCalledTimes(1); expect(h.write).not.toHaveBeenCalled();
+    expect(await createSubscriptionCancellation(context, 's1', { ...decision, kind: 'cancel', timing: 'now', requestKey: 'forged' }, h.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  });
+  it('records a changed actual schedule after mismatch only through a fresh linked observation', async () => {
+    const h = setup(); const next = '1998-09-01T00:00:00.000Z'; const input = await h.input('period_end');
+    h.write.mockImplementationOnce(async () => { h.setProvider({ currentPeriodEnd: next, cancelAt: next, cancelAtPeriodEnd: true }); return ok({ canceled: false, alreadySettled: false, outcome: { kind: 'observed', state: { id: 'sub_example', mode: 'live', status: 'active', currentPeriodEnd: next, cancelAt: next, cancelAtPeriodEnd: true, scheduleId: null, endedAt: null, customerId: null, metadataTenantId: 'tenant-a' } } }); });
+    expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'provider_state_mismatch', result: { possibleRenewal: true, requestedDecisionMatched: false } } } });
+    const original = structuredClone(h.state.attempts[0]); const observation = await h.observationInput();
+    expect(observation.expected.providerPeriodEnd).toBe(next); expect(observation.expected.kind).toBe('observe'); expect(observation.expected.timing).toBe(null);
+    h.read.mockClear(); h.write.mockClear();
+    expect(await createSubscriptionCancellation(context, 's1', observation, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'already_scheduled', result: { observedCancellationAt: next, providerWriteAttempted: false } } } });
+    expect(h.state.attempts[0]).toEqual(original); expect(h.read).toHaveBeenCalledTimes(1); expect(h.write).not.toHaveBeenCalled();
+  });
+  it('rejects a matching-looking revision above safe integer precision when either sequence differs', async () => {
+    const h = setup(); h.state.decisionRevision = { request: '9007199254740992', result: '9007199254740992' };
+    const input = await h.input(); h.state.decisionRevision.result = '9007199254740993'; h.read.mockClear();
+    expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } }); expect(h.read).not.toHaveBeenCalled(); expect(h.write).not.toHaveBeenCalled();
+  });
+  it('invalidates preview when local state changes during its unlocked provider read', async () => {
+    const h = setup(); const read = h.read.getMockImplementation();
+    if (read === undefined) throw new Error('Missing fake');
+    h.read.mockImplementationOnce(async () => { h.state.subscription.updatedAt = end; return read(); });
+    expect(await previewSubscriptionCancellation(context, 's1', 'now', h.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  });
+  it('resolves a concurrent same-key request under lock without reading the provider', async () => {
+    const h = setup(); const input = await h.input(); const change = h.deps.repository.change;
+    h.deps.repository.change = (...args) => {
+      h.state.attempts.push({ id: 'subscription-cancel-request:["tenant-a","s1","key-1"]', requestedAt: initial, result: null, request: {
+        ...input, kind: 'cancel', timing: 'now', priorAttemptReference: null, attemptReference: '00000000-0000-4000-8000-000000000099', subscriptionId: 's1', providerSubscriptionId: 'sub_example', actorUserId: context.identity.userId, mode: 'live', observedAt: initial, previousRequestId: null,
+      } });
+      return change(...args);
+    };
+    h.read.mockClear();
+    expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { id: '00000000-0000-4000-8000-000000000099', state: 'in_progress' } } });
+    expect(h.read).not.toHaveBeenCalled(); expect(h.write).not.toHaveBeenCalled();
+  });
+  it('records admission time after a lock wait rather than aging the request from preview start', async () => {
+    const h = setup(); const input = await h.input(); const change = h.deps.repository.change;
+    h.deps.repository.change = (...args) => { h.setNow('1998-07-01T10:02:00.000Z'); return change(...args); };
+    expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'confirmed', requestedAt: '1998-07-01T10:02:00.000Z' } } });
+    expect(h.write).toHaveBeenCalledTimes(1);
   });
   it('uses the exact earlier paid end and access state in confirmation', async () => {
     const h = setup(); h.setProvider({ currentPeriodEnd: '1998-07-30T00:00:00.000Z' });

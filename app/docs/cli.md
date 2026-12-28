@@ -416,9 +416,16 @@ an explicit `--request-key`. A transport redelivery keeps the exact same key and
 confirmation and returns the saved local answer without another provider call,
 even if the provider is unavailable. A deliberate new decision needs a fresh
 preview and new key. Conflicts never refresh or resubmit silently. After an
-uncertain result, a new confirmed decision may record current already-ended or
-already-scheduled provider proof as a new observation, with no mutation. GET
-history never reconciles. `cancellations --before <cursor>` reads older attempts
+uncertain result, use `subscriptions cancel-preview <subscriptionId> --kind observe
+--prior-attempt <reference>` (without timing). Only a valid earlier attempt of
+that same subscription permits observation. Confirm its separate command:
+`subscriptions cancellation-observe <subscriptionId> --prior-attempt <reference>
+--request-key <key> --expected <json> --yes`. The new observation pair can record
+current terminal or ordinary-schedule proof without a provider mutation, even
+when the actual date differs after a prior mismatch. An ended target without a
+prior attempt prints information only, without a write command. A linked
+cancellation uses `--prior-attempt <reference>` on both preview and confirmed
+cancel commands. Observation never changes into cancellation. GET history never reconciles. `cancellations --before <cursor>` reads older attempts
 using the opaque cursor; it also prints current shared access and strongest
 historical proof separately from the latest attempt. Dates name Europe/Warsaw
 and the actual UTC offset. See [the full contract](staff-subscription-cancellation.md).

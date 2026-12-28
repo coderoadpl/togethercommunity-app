@@ -45,9 +45,16 @@ beforeEach(async () => {
   }
 });
 const deps = (): SubscriptionCancellationDeps => {
-  const provider: CancellationProviderState = { id: `sub_example_${sequence}_a`, status: 'active', mode: 'live', currentPeriodEnd: end, cancelAtPeriodEnd: false, customerId: null, metadataTenantId: f.tenantId };
+  let idSequence = 0;
+  const repository = createSubscriptionCancellationRepository(database.db);
+  const provider: CancellationProviderState = { id: `sub_example_${sequence}_a`, status: 'active', mode: 'live', currentPeriodEnd: end, cancelAtPeriodEnd: false, cancelAt: null, endedAt: null, scheduleId: null, customerId: null, metadataTenantId: f.tenantId };
   return {
-    repository: createSubscriptionCancellationRepository(database.db), credentials: { resolve: async (tenantId) => ok({ source: { kind: 'workspace', reference: tenantId, version: 'a'.repeat(64) }, restrictedKey: 'rk_live_example' }) },
+    repository, ids: { nextId: () => `00000000-0000-4000-8000-${String(++idSequence).padStart(12, '0')}` }, credentials: { resolve: async (tenantId) => {
+      const target = tenantId === f.tenantId ? f.subscriptionId : f.otherSubscriptionId;
+      const source = (await repository.read(tenantId, target, 'owner-example'))?.source;
+      if (source == null) throw new Error('Missing source');
+      return ok({ source, restrictedKey: 'rk_live_example' });
+    } },
     clock: { nowIso: () => now }, hash, ownership: { hasForeignOwner: async () => false },
     payment: { readSubscriptionForCancellation: async () => ({ kind: 'observed', state: { ...provider } }), cancelSubscription: async (input) => {
       provider.status = input.timing === 'now' ? 'canceled' : 'active'; provider.cancelAtPeriodEnd = input.timing === 'period_end';
@@ -58,7 +65,8 @@ const deps = (): SubscriptionCancellationDeps => {
 const inputFor = async (d: SubscriptionCancellationDeps, requestKey = 'key-1'): Promise<CreateSubscriptionCancellation> => {
   const preview = await previewSubscriptionCancellation(ctx(), f.subscriptionId, 'now', d);
   if (!preview.ok) throw new Error(preview.error.message);
-  return { timing: 'now', requestKey, expected: preview.value.expected };
+  if (preview.value.expected === null) throw new Error('No offer');
+  return { kind: 'cancel', timing: 'now', requestKey, expected: preview.value.expected };
 };
 const erase = (db: Db) => {
   const tombstone = memberTombstone(f.memberId);
@@ -87,7 +95,7 @@ describe('staff cancellation PostgreSQL boundaries', () => {
         await reader.query('select id from member_subscriptions where tenant_id=$1 and id=$2 for update nowait', [f.tenantId, f.subscriptionId]);
         await reader.query('commit');
       } finally { await reader.end(); }
-      return ok({ canceled: true, alreadySettled: false, outcome: { kind: 'observed', state: { id: `sub_example_${sequence}_a`, status: 'canceled', mode: 'live', currentPeriodEnd: end, cancelAtPeriodEnd: false, customerId: null, metadataTenantId: f.tenantId } } });
+      return ok({ canceled: true, alreadySettled: false, outcome: { kind: 'observed', state: { id: `sub_example_${sequence}_a`, status: 'canceled', mode: 'live', currentPeriodEnd: end, cancelAtPeriodEnd: false, cancelAt: null, endedAt: null, scheduleId: null, customerId: null, metadataTenantId: f.tenantId } } });
     });
     d.payment.cancelSubscription = write;
     expect((await createSubscriptionCancellation(ctx(), f.subscriptionId, input, d)).ok).toBe(true);
@@ -140,7 +148,7 @@ describe('staff cancellation PostgreSQL boundaries', () => {
           const id = cancellationRequestId(f.tenantId, f.subscriptionId, input.requestKey);
           expect((await createSubscriptionCancellationRepository(tx).change(f.tenantId, f.subscriptionId, 'owner-example', () => ok({ value: true,
             event: { id, tenantId: f.tenantId, memberId: f.memberId, type: 'subscription-cancellation-requested', occurredAt: now,
-              payload: { ...input, subscriptionId: f.subscriptionId, providerSubscriptionId: `sub_example_${sequence}_a`, actorUserId: 'owner-example', mode: 'live', observedAt: now, previousRequestId: null } },
+              payload: { ...input, kind: 'cancel', timing: 'now', priorAttemptReference: null, attemptReference: '00000000-0000-4000-8000-000000000001', subscriptionId: f.subscriptionId, providerSubscriptionId: `sub_example_${sequence}_a`, actorUserId: 'owner-example', mode: 'live', observedAt: now, previousRequestId: null } },
           }))).ok).toBe(true);
         }, { isolationLevel: 'read committed' });
         expect(await erasure).not.toBe(null);
@@ -162,17 +170,18 @@ describe('staff cancellation PostgreSQL boundaries', () => {
   });
   it('keeps test-mode cancellation in its selected workspace and mode', async () => {
     const d = deps(); const other = { identity: { ...ctx().identity, tenantId: f.otherTenantId } };
-    const observed = (input: { tenantId: string; providerSubscriptionId: string; mode?: 'live' | 'test' }, status: string): CancellationProviderState => ({ id: input.providerSubscriptionId, mode: input.mode ?? 'live', status, cancelAtPeriodEnd: false, currentPeriodEnd: end, customerId: null, metadataTenantId: input.tenantId });
+    const observed = (input: { tenantId: string; providerSubscriptionId: string; mode?: 'live' | 'test' }, status: string): CancellationProviderState => ({ id: input.providerSubscriptionId, mode: input.mode ?? 'live', status, cancelAtPeriodEnd: false, currentPeriodEnd: end, cancelAt: null, endedAt: null, scheduleId: null, customerId: null, metadataTenantId: input.tenantId });
     const read = vi.fn<NonNullable<SubscriptionCancellationDeps['payment']['readSubscriptionForCancellation']>>(async (input) => ({ kind: 'observed', state: observed(input, 'active') }));
     const write = vi.fn<SubscriptionCancellationDeps['payment']['cancelSubscription']>(async (input) => ok({ canceled: true, alreadySettled: false, outcome: { kind: 'observed', state: observed(input, 'canceled') } }));
     d.payment = { readSubscriptionForCancellation: read, cancelSubscription: write };
     const preview = await previewSubscriptionCancellation(other, f.otherSubscriptionId, 'now', d);
     if (!preview.ok) throw new Error(preview.error.message);
+  if (preview.value.expected === null) throw new Error('No offer');
     expect(preview.value.expected.mode).toBe('test');
-    expect((await createSubscriptionCancellation(other, f.otherSubscriptionId, { timing: 'now', requestKey: 'same-key', expected: preview.value.expected }, d)).ok).toBe(true);
+    expect((await createSubscriptionCancellation(other, f.otherSubscriptionId, { kind: 'cancel', timing: 'now', requestKey: 'same-key', expected: preview.value.expected }, d)).ok).toBe(true);
     expect(write.mock.calls[0]?.[0]).toMatchObject({ tenantId: f.otherTenantId, mode: 'test', providerSubscriptionId: `sub_example_${sequence}_b` });
     expect((await d.repository.read(f.tenantId, f.subscriptionId, 'owner-example'))?.attempts).toEqual([]);
-    expect(await createSubscriptionCancellation(ctx(), f.otherSubscriptionId, { timing: 'now', requestKey: 'same-key', expected: preview.value.expected }, d)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(await createSubscriptionCancellation(ctx(), f.otherSubscriptionId, { kind: 'cancel', timing: 'now', requestKey: 'same-key', expected: preview.value.expected }, d)).toMatchObject({ ok: false, error: { code: 'not_found' } });
     expect(write).toHaveBeenCalledTimes(1);
   });
   it('does not reserve another subscription of the same member during provider I/O', async () => {
@@ -180,19 +189,40 @@ describe('staff cancellation PostgreSQL boundaries', () => {
     const first = await d.repository.read(f.tenantId, f.subscriptionId, 'owner-example');
     if (first === null) throw new Error('Missing subscription');
     await database.db.insert(memberSubscriptions).values({ ...first.subscription, id: secondId, providerSubscriptionId: 'sub_second' });
-    d.payment.readSubscriptionForCancellation = async (input) => ({ kind: 'observed', state: { id: input.providerSubscriptionId, mode: 'live', status: 'active', cancelAtPeriodEnd: false, currentPeriodEnd: end, customerId: null, metadataTenantId: f.tenantId } });
+    d.payment.readSubscriptionForCancellation = async (input) => ({ kind: 'observed', state: { id: input.providerSubscriptionId, mode: 'live', status: 'active', cancelAtPeriodEnd: false, currentPeriodEnd: end, cancelAt: null, endedAt: null, scheduleId: null, customerId: null, metadataTenantId: f.tenantId } });
     const started = deferred(); const finish = deferred(); let calls = 0;
     d.payment.cancelSubscription = async (input) => {
       if (++calls === 1) { started.resolve(); await finish.promise; }
-      return ok({ canceled: true, alreadySettled: false, outcome: { kind: 'observed', state: { id: input.providerSubscriptionId, mode: 'live', status: 'canceled', cancelAtPeriodEnd: false, currentPeriodEnd: end, customerId: null, metadataTenantId: f.tenantId } } });
+      return ok({ canceled: true, alreadySettled: false, outcome: { kind: 'observed', state: { id: input.providerSubscriptionId, mode: 'live', status: 'canceled', cancelAtPeriodEnd: false, currentPeriodEnd: end, cancelAt: null, endedAt: null, scheduleId: null, customerId: null, metadataTenantId: f.tenantId } } });
     };
     const pending = createSubscriptionCancellation(ctx(), f.subscriptionId, await inputFor(d), d); await started.promise;
     try {
       const preview = await previewSubscriptionCancellation(ctx(), secondId, 'now', d);
       if (!preview.ok) throw new Error(preview.error.message);
-      expect((await createSubscriptionCancellation(ctx(), secondId, { timing: 'now', requestKey: 'key-1', expected: preview.value.expected }, d)).ok).toBe(true);
+  if (preview.value.expected === null) throw new Error('No offer');
+      expect((await createSubscriptionCancellation(ctx(), secondId, { kind: 'cancel', timing: 'now', requestKey: 'key-1', expected: preview.value.expected }, d)).ok).toBe(true);
     } finally { finish.resolve(); }
     expect((await pending).ok).toBe(true); expect(calls).toBe(2);
+  });
+  it('includes retained events from an earlier member/provider binding in the subscription revision', async () => {
+    const d = deps(); const input = await inputFor(d); const oldMember = `retained-member-${sequence}`;
+    await database.db.insert(user).values({ id: oldMember, email: `${oldMember}@example.test`, name: 'Retained' });
+    await database.db.insert(members).values({ id: oldMember, tenantId: f.tenantId, userId: oldMember, email: `${oldMember}@example.test`, createdAt: now });
+    const id = cancellationRequestId(f.tenantId, f.subscriptionId, 'older-binding');
+    await appendMemberEvent(database.db, { id, tenantId: f.tenantId, memberId: oldMember, type: 'subscription-cancellation-requested', occurredAt: now,
+      payload: { kind: 'cancel', timing: 'now', requestKey: 'older-binding', priorAttemptReference: null, attemptReference: '00000000-0000-4000-8000-000000000099', subscriptionId: f.subscriptionId, providerSubscriptionId: 'sub_old_binding', actorUserId: 'owner-example', mode: 'live', observedAt: now, previousRequestId: null,
+        expected: { ...input.expected, memberId: oldMember, providerSubscriptionId: 'sub_old_binding' } } });
+    const state = await d.repository.read(f.tenantId, f.subscriptionId, 'owner-example');
+    expect(state?.attempts).toHaveLength(1); expect(state?.decisionRevision.request).not.toBe('0');
+    expect(await createSubscriptionCancellation(ctx(), f.subscriptionId, input, d)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  });
+  it('reads exact request and result sequences above the JavaScript safe integer boundary', async () => {
+    await database.db.execute(sql`select setval(pg_get_serial_sequence('member_events', 'sequence'), 9007199254740992)`);
+    const d = deps(); const input = await inputFor(d);
+    expect((await createSubscriptionCancellation(ctx(), f.subscriptionId, input, d)).ok).toBe(true);
+    const state = await d.repository.read(f.tenantId, f.subscriptionId, 'owner-example');
+    expect(state?.decisionRevision).toEqual({ request: '9007199254740993', result: '9007199254740994' });
+    expect(Date.parse(state?.attempts[0]?.requestedAt ?? '')).toBeGreaterThan(Date.parse(now));
   });
   it('one of two concurrent new keys wins admission and same-key re-delivery remains local', async () => {
     const d = deps(); const input = await inputFor(d); const started = deferred(); const finish = deferred();

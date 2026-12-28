@@ -1,10 +1,13 @@
 import { z } from 'zod';
-import { cancellationHistorySchema, cancellationPreviewSchema, cancellationResponseSchema, cancellationTimingSchema, createSubscriptionCancellationSchema } from '#core/domain/index.js';
+import { cancellationHistorySchema, cancellationPreviewSchema, cancellationResponseSchema, cancellationSelectionSchema, createSubscriptionCancellationSchema } from '#core/domain/index.js';
 
 export const cancellationHistoryQuerySchema = z.object({
   before: z.string().min(1).max(2048).optional(), limit: z.coerce.number().int().min(1).max(100).optional(),
 }).strict();
-export const cancellationPreviewQuerySchema = z.object({ timing: cancellationTimingSchema }).strict();
+export const cancellationPreviewQuerySchema = z.preprocess((value) => {
+  const query = z.record(z.unknown()).safeParse(value);
+  return query.success ? { kind: 'cancel', ...query.data } : value;
+}, cancellationSelectionSchema);
 export const subscriptionCancellationContracts = {
   preview: { input: cancellationPreviewQuerySchema, output: cancellationPreviewSchema },
   create: { input: createSubscriptionCancellationSchema, output: cancellationResponseSchema },

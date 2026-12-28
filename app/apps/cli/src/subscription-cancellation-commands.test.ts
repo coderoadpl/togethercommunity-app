@@ -18,11 +18,34 @@ describe('subscription cancellation CLI decisions', () => {
   it('without explicit confirmation only reads and prints a copyable command with an explicit key and exact confirmation', async () => {
     const h = harness();
     await runSubscriptionCancellation(h.ctx, 'subscription-example', { timing: 'now' }, () => 'cli-example');
-    expect(h.preview).toHaveBeenCalledExactlyOnceWith('subscription-example', 'now'); expect(h.write).not.toHaveBeenCalled();
+    expect(h.preview).toHaveBeenCalledExactlyOnceWith('subscription-example', { kind: 'cancel', timing: 'now' }); expect(h.write).not.toHaveBeenCalled();
     const printed = String(vi.mocked(console.log).mock.calls[0]?.[0]);
     expect(printed).toContain("together --api-url 'https://platform.example' --tenant 'acme' subscriptions cancel 'subscription-example' --timing now --request-key 'cli-example' --expected '");
     expect(printed).toContain(expected()); expect(printed).toContain('--yes');
     expect(printed).toContain('Europe/Warsaw, UTC+02:00');
+  });
+  it('prints only information for an ended target with no offered confirmation', async () => {
+    const h = harness(); const preview = cancellationExamplePreview();
+    h.preview.mockResolvedValueOnce(ok({ ...preview, eligible: false, blocker: 'already_ended', expected: null }));
+    await runSubscriptionCancellation(h.ctx, 'subscription-example', { timing: 'now' });
+    expect(String(vi.mocked(console.log).mock.calls[0]?.[0])).not.toContain('--yes'); expect(h.write).not.toHaveBeenCalled();
+  });
+  it('carries --prior-attempt through observation preview, copyable command and exact POST', async () => {
+    const h = harness(); const priorAttempt = cancellationExamplePublicAttempt().id; const preview = cancellationExamplePreview();
+    const expected = { ...preview.expected, kind: 'observe' as const, timing: null, priorAttemptReference: priorAttempt };
+    h.preview.mockResolvedValueOnce(ok({ ...preview, kind: 'observe', timing: null, expected, observed: expected }));
+    await runSubscriptionCancellation(h.ctx, 'subscription-example', { kind: 'observe', priorAttempt }, () => 'observation-key');
+    expect(h.preview).toHaveBeenCalledExactlyOnceWith('subscription-example', { kind: 'observe', priorAttemptReference: priorAttempt });
+    const command = String(vi.mocked(console.log).mock.calls[0]?.[0]);
+    expect(command).toContain(`subscriptions cancellation-observe 'subscription-example' --prior-attempt '${priorAttempt}'`); expect(command).not.toContain('--timing');
+    await runSubscriptionCancellation(h.ctx, 'subscription-example', { kind: 'observe', priorAttempt, requestKey: 'observation-key', expected: JSON.stringify(expected), yes: true });
+    expect(h.write).toHaveBeenCalledExactlyOnceWith('subscription-example', { kind: 'observe', priorAttemptReference: priorAttempt, requestKey: 'observation-key', expected });
+  });
+  it('refuses observation without a prior link and rejects a different linked confirmation before I/O', async () => {
+    const h = harness();
+    await runSubscriptionCancellation(h.ctx, 'subscription-example', { kind: 'observe', yes: true, expected: expected() });
+    await runSubscriptionCancellation(h.ctx, 'subscription-example', { timing: 'now', priorAttempt: cancellationExamplePublicAttempt().id, yes: true, expected: expected() });
+    expect(h.preview).not.toHaveBeenCalled(); expect(h.write).not.toHaveBeenCalled();
   });
   it('requires an owned request key in JSON mode before any request', async () => {
     const h = harness(true);

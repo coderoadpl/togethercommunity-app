@@ -8,7 +8,7 @@ import {
 
 const now = '1998-07-01T10:00:00.000Z';
 const expected = {
-  contractVersion: 1, tenantId: 't1', subscriptionId: 's1', providerSubscriptionId: 'sub_example', timing: 'now', decisionVersion: 'a'.repeat(64), providerCancelAt: null,
+  contractVersion: 1, tenantId: 't1', memberId: 'm1', kind: 'cancel', priorAttemptReference: null, subscriptionId: 's1', providerSubscriptionId: 'sub_example', timing: 'now', decisionRevision: { request: '0', result: '0' }, providerCancelAt: null, providerScheduleId: null,
   localUpdatedAt: now, localStatus: 'active', localCancelAtPeriodEnd: false,
   storedPeriodEnd: '1998-08-01T00:00:00.000Z', providerPeriodEnd: '1998-07-31T00:00:00.000Z',
   displayedPeriodEnd: '1998-07-31T00:00:00.000Z', providerStatus: 'active', providerCancelAtPeriodEnd: false,
@@ -16,7 +16,7 @@ const expected = {
   grant: { id: 'g1', startsAt: now, expiresAt: '1998-08-01T00:00:00.000Z', state: 'active' },
 };
 const request = (timing: 'now' | 'period_end' = 'now'): SubscriptionCancellationRequest => subscriptionCancellationRequestSchema.parse({
-  subscriptionId: 's1', providerSubscriptionId: 'sub_example', mode: 'live', timing,
+  subscriptionId: 's1', providerSubscriptionId: 'sub_example', mode: 'live', kind: 'cancel', timing, priorAttemptReference: null, attemptReference: '00000000-0000-4000-8000-000000000001',
   requestKey: 'key-1', actorUserId: 'staff-1', observedAt: now, expected, previousRequestId: null,
 });
 const result = (confirmedTiming: 'now' | 'period_end' | null): SubscriptionCancellationResult => subscriptionCancellationResultSchema.parse({
@@ -30,11 +30,11 @@ describe('subscription cancellation decisions', () => {
     expect(cancellationRequestId('t2', 's1', 'key-1')).not.toBe(cancellationRequestId('t1', 's1', 'key-1'));
   });
   it.each(['', 'x@y', 'a b', 'é', 'x'.repeat(201)])('rejects invalid key %s', (requestKey) => {
-    expect(createSubscriptionCancellationSchema.safeParse({ timing: 'now', requestKey, expected }).success).toBe(false);
+    expect(createSubscriptionCancellationSchema.safeParse({ kind: 'cancel', timing: 'now', requestKey, expected }).success).toBe(false);
   });
   it('trims keys and rejects unknown decision fields', () => {
-    expect(createSubscriptionCancellationSchema.parse({ timing: 'now', requestKey: ' key-1 ', expected }).requestKey).toBe('key-1');
-    expect(createSubscriptionCancellationSchema.safeParse({ timing: 'now', requestKey: 'key', expected, tenantId: 't2' }).success).toBe(false);
+    expect(createSubscriptionCancellationSchema.parse({ kind: 'cancel', timing: 'now', requestKey: ' key-1 ', expected }).requestKey).toBe('key-1');
+    expect(createSubscriptionCancellationSchema.safeParse({ kind: 'cancel', timing: 'now', requestKey: 'key', expected, tenantId: 't2' }).success).toBe(false);
     expect(cancellationTimingSchema.safeParse('resume').success).toBe(false);
   });
   it('rejects personal data and arbitrary provider diagnostics in events', () => {

@@ -15,12 +15,12 @@ const harness = (verified = true) => {
   const state: SubscriptionCancellationState = {
     subscription: memberSubscriptionSchema.parse({ id: preview.subscriptionId, tenantId: 'workspace-example', memberId: 'member-example', productId: 'product-example', priceId: 'price-example', mode: 'live', provider: 'stripe', providerSubscriptionId: 'sub_example', status: 'active', currentPeriodEnd: preview.expected.storedPeriodEnd, cancelAtPeriodEnd: false, couponId: null, couponDiscountCents: 0, couponRecurringDuration: null, createdAt: preview.observedAt, updatedAt: preview.expected.localUpdatedAt }),
     grant: { id: 'grant-example', tenantId: 'workspace-example', memberId: 'member-example', productId: 'product-example', mode: 'live', source: 'stripe', startsAt: '1998-01-01T00:00:00.000Z', expiresAt: preview.expected.storedPeriodEnd, legacyId: null, createdAt: preview.observedAt },
-    actor: { role: 'owner', emailVerified: true }, attempts: [cancellationExampleAttempt()],
+    source: preview.expected.source, decisionRevision: { request: '0', result: '0' }, databaseNow: preview.observedAt, actor: { role: 'owner', emailVerified: true }, attempts: [cancellationExampleAttempt()],
   };
   const repository: SubscriptionCancellationRepository = {
     read: async (tenantId, id) => tenantId === state.subscription.tenantId && id === state.subscription.id ? state : null,
     change: async (_tenantId, _id, _actor, decide) => {
-      const answer = decide(state); if (!answer.ok) return answer;
+      const answer = decide(state, preview.observedAt); if (!answer.ok) return answer;
       const event = answer.value.event;
       if (event?.type === 'subscription-cancellation-requested') state.attempts.push({ id: event.id, requestedAt: event.occurredAt, request: event.payload, result: null });
       if (event?.type === 'subscription-cancellation-result') { const row = state.attempts.find((entry) => entry.id === event.payload.requestEventId); if (row !== undefined) row.result = event.payload; }
@@ -29,13 +29,13 @@ const harness = (verified = true) => {
   };
   const counts = new Map<string, number>();
   const claim = vi.fn<PublicRateLimitRepository['claim']>(async (input) => { const key = `${input.scope}:${input.key}`; const count = (counts.get(key) ?? 0) + 1; counts.set(key, count); return count <= input.limit; });
-  const read = vi.fn(async () => ({ kind: 'observed' as const, state: { id: 'sub_example', status: 'active', mode: 'live' as const, currentPeriodEnd: preview.expected.providerPeriodEnd, cancelAtPeriodEnd: false, customerId: null, metadataTenantId: 'workspace-example' } }));
+  const read = vi.fn(async () => ({ kind: 'observed' as const, state: { id: 'sub_example', status: 'active', mode: 'live' as const, currentPeriodEnd: preview.expected.providerPeriodEnd, cancelAtPeriodEnd: false, cancelAt: null, endedAt: null, scheduleId: null, customerId: null, metadataTenantId: 'workspace-example' } }));
   const write = vi.fn(async () => ok({ canceled: false, alreadySettled: false, outcome: { kind: 'unknown' as const, diagnostic: 'provider_unavailable' as const } }));
   let viewer: Identity = { ...marketingContactCtx().identity, tenantId: 'workspace-example', emailVerified: verified };
   const app = new Hono<AppVars>();
   app.use('*', async (c, next) => { c.set('identity', viewer); await next(); });
   registerSubscriptionCancellationRoutes(app, {
-    subscriptionCancellations: repository,
+    ids: { nextId: () => '00000000-0000-4000-8000-000000000002' }, subscriptionCancellations: repository,
     subscriptionCancellationCredentials: { resolve: async () => ok({ source: preview.expected.source, restrictedKey: 'rk_live_example' }) },
     payment: { ...emptyPayment(), readSubscriptionForCancellation: read, cancelSubscription: write },
     stripeWebhookOwnership: { hasForeignOwner: async () => false }, clock: { nowIso: () => preview.observedAt }, contentHash: { sha256: () => 'a'.repeat(64) },
@@ -66,7 +66,7 @@ describe('subscription cancellation session routes', () => {
     const h = harness(); const response = await h.get(previewPath);
     expect(response.status).toBe(200);
     const answer: unknown = await response.json(); expect(answer).toEqual({ ok: true, data: cancellationExamplePreview() });
-    const result = await h.post({ timing: 'now', requestKey: 'route-example', expected: cancellationExamplePreview().expected });
+    const result = await h.post({ kind: 'cancel', timing: 'now', requestKey: 'route-example', expected: cancellationExamplePreview().expected });
     expect(result.status).toBe(200); expect(await result.json()).toMatchObject({ ok: true, data: { attempt: { state: 'unconfirmed' } } });
     expect(h.write).toHaveBeenCalledTimes(1); expect(h.state.subscription.status).toBe('active');
   });
@@ -92,9 +92,16 @@ describe('subscription cancellation session routes', () => {
     expect((await h.get(historyPath)).status).toBe(404); expect((await h.get(previewPath)).status).toBe(404);
     expect(h.read).not.toHaveBeenCalled();
   });
+  it('requires an explicitly linked observation query and refuses any observation timing', async () => {
+    const h = harness(); const reference = cancellationExampleAttempt().request.attemptReference;
+    for (const query of ['kind=observe', `kind=observe&priorAttemptReference=${reference}&timing=now`, 'kind=observe&priorAttemptReference=00000000-0000-4000-8000-000000000099']) {
+      expect((await h.get(`/api/subscriptions/subscription-example/cancel-preview?${query}`)).status).not.toBe(200);
+    }
+    expect(h.read).not.toHaveBeenCalled(); expect(h.write).not.toHaveBeenCalled();
+  });
   it('rejects unknown confirmation fields rather than trusting caller-selected provider or workspace IDs', async () => {
     const h = harness();
-    expect((await h.post({ timing: 'now', requestKey: 'key-example', expected: cancellationExamplePreview().expected, providerSubscriptionId: 'sub_other' })).status).toBe(400);
+    expect((await h.post({ kind: 'cancel', timing: 'now', requestKey: 'key-example', expected: cancellationExamplePreview().expected, providerSubscriptionId: 'sub_other' })).status).toBe(400);
     expect(h.write).not.toHaveBeenCalled();
   });
 });

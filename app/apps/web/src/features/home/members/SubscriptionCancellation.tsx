@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, Stack, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '#core/client/index.js';
-import { cancellationPreviewSchema, capabilitiesForPrincipal, type CancellationAttemptPublic, type CancellationPreview, type CancellationTiming, type CreateSubscriptionCancellation } from '#core/domain/index.js';
+import { createSubscriptionCancellationSchema, capabilitiesForPrincipal, type CancellationAttemptPublic, type CancellationPreview, type CancellationTiming, type CreateSubscriptionCancellation } from '#core/domain/index.js';
 import { cancellationAttemptLines, cancellationHistoryLines, cancellationPreviewLines } from '#core/contract/index.js';
 import { actions } from '../../../api.js';
 import { useLanguage, useTranslations } from '../../../i18n/index.js';
@@ -27,6 +27,7 @@ export const SubscriptionCancellation = ({ subscriptionId }: { subscriptionId: s
   const history = useQuery({ ...actions.subscriptionCancellationHistory(subscriptionId, before), refetchInterval: (query) => query.state.data?.attempts.some((attempt) => attempt.state === 'in_progress') ? 15_000 : false });
   const [open, setOpen] = useState(false);
   const [timing, setTiming] = useState<CancellationTiming>('now');
+  const [kind, setKind] = useState<'cancel' | 'observe'>('cancel');
   const [preview, setPreview] = useState<CancellationPreview | null>(null);
   const [decision, setDecision] = useState<CreateSubscriptionCancellation | null>(null);
   const [checking, setChecking] = useState(false);
@@ -38,15 +39,19 @@ export const SubscriptionCancellation = ({ subscriptionId }: { subscriptionId: s
     await client.invalidateQueries(actions.subscriptionCancellationHistory(subscriptionId, before));
   }, onError: (cause) => {
     if (cause instanceof ApiError && cause.appError.code === 'conflict') {
-      const fresh = z.object({ preview: cancellationPreviewSchema }).safeParse(cause.appError.details);
-      setPreview(fresh.success ? fresh.data.preview : null); setDecision(null); setCheckFailed(true);
+      setPreview(null); setDecision(null); setCheckFailed(true);
     }
   } });
-  const check = async (choice: CancellationTiming) => {
-    setOpen(true); setChecking(true); setCheckFailed(false); setAmbiguousPeriod(false); setPreview(null); setDecision(null); setResult(null); setTiming(choice); write.reset();
+  const check = async (choice: CancellationTiming | 'observe') => {
+    const priorAttemptReference = result?.id ?? history.data?.attempts[0]?.id;
+    if (choice === 'observe' && priorAttemptReference === undefined) return;
+    const selection = choice === 'observe' ? { kind: 'observe' as const, priorAttemptReference: priorAttemptReference ?? '' } : { kind: 'cancel' as const, timing: choice };
+    setKind(selection.kind); setOpen(true); setChecking(true); setCheckFailed(false); setAmbiguousPeriod(false); setPreview(null); setDecision(null); setResult(null); if (choice !== 'observe') setTiming(choice); write.reset();
     try {
-      const current = await client.fetchQuery(actions.subscriptionCancelPreview(subscriptionId, choice));
-      setPreview(current); setDecision({ timing: choice, requestKey: crypto.randomUUID(), expected: current.expected });
+      const current = await client.fetchQuery(actions.subscriptionCancelPreview(subscriptionId, selection));
+      setPreview(current);
+      const decision = createSubscriptionCancellationSchema.safeParse({ ...selection, requestKey: crypto.randomUUID(), expected: current.expected });
+      setDecision(decision.success ? decision.data : null);
     } catch (cause) {
       setCheckFailed(true); setAmbiguousPeriod(cause instanceof ApiError && z.object({ diagnostic: z.literal('ambiguous_period') }).safeParse(cause.appError.details).success);
     }
@@ -74,20 +79,21 @@ export const SubscriptionCancellation = ({ subscriptionId }: { subscriptionId: s
       <DialogContent>
         <Stack useFlexGap spacing={1.5}>
           <Stack direction="row" useFlexGap spacing={1}>
-            <Button disabled={checking || write.isPending} variant={timing === 'now' ? 'contained' : 'outlined'} onClick={() => void check('now')}>{copy.now}</Button>
-            <Button disabled={checking || write.isPending} variant={timing === 'period_end' ? 'contained' : 'outlined'} onClick={() => void check('period_end')}>{copy.period_end}</Button>
+            <Button disabled={checking || write.isPending} variant={kind === 'cancel' && timing === 'now' ? 'contained' : 'outlined'} onClick={() => void check('now')}>{copy.now}</Button>
+            <Button disabled={checking || write.isPending} variant={kind === 'cancel' && timing === 'period_end' ? 'contained' : 'outlined'} onClick={() => void check('period_end')}>{copy.period_end}</Button>
+            {result !== null || history.data?.attempts[0] !== undefined ? <Button variant={kind === 'observe' ? 'contained' : 'outlined'} disabled={checking || write.isPending} onClick={() => void check('observe')}>{copy.observe}</Button> : null}
           </Stack>
           {checkFailed ? <Alert severity="error">{ambiguousPeriod ? copy.ambiguousPeriod : copy.error}</Alert> : null}
           {preview === null ? null : cancellationPreviewLines(preview, copy, language).map((line) => <Typography key={line} variant="body2">{line}</Typography>)}
           {result === null ? null : <Attempt attempt={result} />}
-          {write.isError ? <Alert severity="warning">{write.error instanceof ApiError && write.error.appError.code === 'conflict' ? copy.states.state_changed : copy.transportError}{decision === null ? '' : ` ${copy.reference}: ${decision.requestKey}`}</Alert> : null}
+          {write.isError ? <Alert severity="warning">{write.error instanceof ApiError && write.error.appError.code === 'conflict' ? copy.states.state_changed : copy.transportError}</Alert> : null}
           {write.isError && decision !== null ? <Button disabled={write.isPending} onClick={submit}>{copy.redeliver}</Button> : null}
         </Stack>
       </DialogContent>
       <DialogActions>
         <Button disabled={checking || write.isPending} onClick={() => setOpen(false)}>{copy.close}</Button>
-        {result !== null || checkFailed ? <Button disabled={checking || write.isPending} onClick={() => void check(timing)}>{copy.retry}</Button> : null}
-        {preview !== null && decision !== null && !write.isError ? <Button disabled={checking || write.isPending || (!preview.eligible && preview.blocker !== 'already_ended' && preview.blocker !== 'already_scheduled')} onClick={submit}>{preview.blocker === 'already_ended' || preview.blocker === 'already_scheduled' ? copy.recordObservation : copy.confirm}</Button> : null}
+        {result !== null || checkFailed ? <Button disabled={checking || write.isPending} onClick={() => void check(kind === 'observe' ? 'observe' : timing)}>{copy.retry}</Button> : null}
+        {preview !== null && decision !== null && !write.isError ? <Button disabled={checking || write.isPending || !preview.eligible} onClick={submit}>{preview.kind === 'observe' ? copy.recordObservation : copy.confirm}</Button> : null}
       </DialogActions>
     </Dialog>
   </Stack>;

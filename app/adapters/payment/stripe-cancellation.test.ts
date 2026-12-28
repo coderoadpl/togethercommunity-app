@@ -5,7 +5,7 @@ import { createStripePaymentProvider } from './stripe.js';
 
 const raw = (patch: Record<string, unknown> = {}) => ({
   id: 'sub_example', status: 'active', livemode: true, cancel_at_period_end: false,
-  customer: 'cus_example', metadata: { tenantId: 'workspace-example' },
+  schedule: null, cancel_at: null, ended_at: null, customer: 'cus_example', metadata: { tenantId: 'workspace-example' },
   items: { data: [{ current_period_end: 901929600 }] }, ...patch,
 });
 const setup = (body: unknown, status = 200) => {
@@ -78,6 +78,18 @@ describe('shared Stripe cancellation boundary', () => {
   it.each([raw({ items: { data: [{ current_period_end: 901929600 }, { current_period_end: 902000000 }] } }), raw({ current_period_end: 902000000 })])('refuses ambiguous billing periods instead of selecting the earliest item', async (body) => {
     const h = setup(body);
     expect(await h.provider.readSubscriptionForCancellation?.(input, credential)).toEqual({ kind: 'unknown', diagnostic: 'ambiguous_period' });
+  });
+  it.each([{ schedule: undefined }, { cancel_at: undefined }, { ended_at: undefined }, { metadata: { tenantId: '' } }])('refuses missing scheduling or malformed ownership evidence %j', async (patch) => {
+    const h = setup(raw(patch));
+    expect(await h.provider.readSubscriptionForCancellation?.(input, credential)).toEqual({ kind: 'unknown', diagnostic: 'invalid_observation' });
+  });
+  it('retains an attached schedule reference so the use case can refuse unsupported control', async () => {
+    const h = setup(raw({ schedule: { id: 'schedule-example' } }));
+    expect(await h.provider.readSubscriptionForCancellation?.(input, credential)).toMatchObject({ kind: 'observed', state: { scheduleId: 'schedule-example' } });
+  });
+  it('accepts actual terminal end evidence without inventing a future period', async () => {
+    const h = setup(raw({ status: 'canceled', items: { data: [] }, ended_at: 901000000 }));
+    expect(await h.provider.readSubscriptionForCancellation?.(input, credential)).toMatchObject({ kind: 'observed', state: { status: 'canceled', currentPeriodEnd: new Date(901000000000).toISOString(), endedAt: new Date(901000000000).toISOString() } });
   });
   it('retains the payment mode of the provider object for independent core verification', async () => {
     const h = setup(raw({ livemode: false }));

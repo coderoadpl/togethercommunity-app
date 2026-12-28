@@ -8,12 +8,15 @@ export interface SubscriptionCancellationState {
   subscription: MemberSubscription;
   grant: ProductGrant | null;
   attempts: CancellationRecord[];
+  decisionRevision: { request: string; result: string };
+  source: CancellationSource | null;
+  databaseNow: string;
   actor: { role: StaffRole | null; emailVerified: boolean };
 }
 export interface SubscriptionCancellationRepository {
   read(tenantId: string, subscriptionId: string, actorUserId: string): Promise<SubscriptionCancellationState | null>;
   change<T>(tenantId: string, subscriptionId: string, actorUserId: string,
-    decide: (state: SubscriptionCancellationState) => Result<{ value: T; event?: CancellationEvent }, AppError>,
+    decide: (state: SubscriptionCancellationState, admissionAt: string) => Result<{ value: T; event?: CancellationEvent }, AppError>,
   ): Promise<Result<T, AppError>>;
 }
 export interface SubscriptionCancellationCredentials {

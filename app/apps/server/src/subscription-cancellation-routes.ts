@@ -8,7 +8,7 @@ import { ctxOf } from './ctx-of.js';
 import { readJson } from './read-json.js';
 import { respond, retryAfterHeaders } from './respond.js';
 
-type RouteDeps = Pick<AppDeps, 'subscriptionCancellations' | 'subscriptionCancellationCredentials' | 'payment' | 'stripeWebhookOwnership' | 'clock' | 'contentHash' | 'rateLimitBuckets'>;
+type RouteDeps = Pick<AppDeps, 'subscriptionCancellations' | 'subscriptionCancellationCredentials' | 'payment' | 'stripeWebhookOwnership' | 'clock' | 'contentHash' | 'rateLimitBuckets' | 'ids'>;
 export const SUBSCRIPTION_CANCELLATION_LIMITS = { preview: { actor: 60, workspace: 300 }, write: { actor: 10, workspace: 60 } } as const;
 const limitCancellation = (deps: RouteDeps): NonNullable<SubscriptionCancellationDeps['rateLimit']> => async ({ kind, tenantId, actorUserId }) => {
   const limiter = { buckets: deps.rateLimitBuckets, clock: deps.clock };
@@ -19,7 +19,7 @@ const answer = <T>(result: Result<T, AppError>) => respond(result, result.ok ? {
 export const registerSubscriptionCancellationRoutes = (app: Hono<AppVars>, deps: RouteDeps): void => {
   const resolved = (): SubscriptionCancellationDeps | null => deps.subscriptionCancellations === undefined || deps.subscriptionCancellationCredentials === undefined ? null : ({
     repository: deps.subscriptionCancellations, credentials: deps.subscriptionCancellationCredentials,
-    payment: deps.payment, ownership: deps.stripeWebhookOwnership, clock: deps.clock, hash: deps.contentHash,
+    payment: deps.payment, ownership: deps.stripeWebhookOwnership, clock: deps.clock, hash: deps.contentHash, ids: deps.ids,
     rateLimit: limitCancellation(deps),
   });
   app.get(API_PATHS.subscriptionCancelPreview, async (c) => {
@@ -27,7 +27,7 @@ export const registerSubscriptionCancellationRoutes = (app: Hono<AppVars>, deps:
     if (!parsed.success) return answer(err(validation('Invalid cancellation preview query')));
     const dependencies = resolved();
     return answer(dependencies === null ? err(internal('Subscription cancellation is unavailable'))
-      : await previewSubscriptionCancellation(ctxOf(c), c.req.param('subscriptionId') ?? '', parsed.data.timing, dependencies));
+      : await previewSubscriptionCancellation(ctxOf(c), c.req.param('subscriptionId') ?? '', parsed.data, dependencies));
   });
   app.post(API_PATHS.subscriptionCancellationCreate, async (c) => {
     const dependencies = resolved();

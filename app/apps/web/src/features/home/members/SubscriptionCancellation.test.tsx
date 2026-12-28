@@ -41,9 +41,9 @@ describe('Studio single-subscription cancellation', () => {
     const h = handlers(); const user = userEvent.setup(); renderControl();
     await user.click(screen.getByRole('button', { name: cancellationEn.check }));
     expect(await screen.findByText(cancellationEn.activeNow)).toBeInTheDocument();
-    expect(screen.getByText(/Recorded period end:.*Europe\/Warsaw, UTC\+02:00/u)).toBeInTheDocument();
-    expect(screen.getByText(/Local state: active; Provider state: active/u)).toBeInTheDocument();
-    expect(screen.getByText('Payment mode: live')).toBeInTheDocument();
+    expect(screen.getByText(/Recorded access bound:.*Europe\/Warsaw, UTC\+02:00/u)).toBeInTheDocument();
+    expect(screen.getByText(/Local state: Active; Provider state: Active/u)).toBeInTheDocument();
+    expect(screen.getByText('Payment mode: Real payments')).toBeInTheDocument();
     expect(h.bodies).toEqual([]);
     await user.click(screen.getByRole('button', { name: cancellationEn.confirm }));
     await waitFor(() => expect(h.bodies).toHaveLength(1));
@@ -67,15 +67,40 @@ describe('Studio single-subscription cancellation', () => {
     const h = handlers(); const user = userEvent.setup(); const attempt = cancellationExamplePublicAttempt();
     attempt.state = 'already_ended'; attempt.result = { outcome: 'already_ended', confirmedTiming: 'now', diagnostic: 'provider_observed', providerWriteAttempted: false, observedAt: attempt.requestedAt };
     server.use(http.get('/api/subscriptions/:subscriptionId/cancellations', () => HttpResponse.json({ ok: true, data: { ...cancellationExampleHistory([cancellationExamplePublicAttempt()]), effectiveAttempt: attempt } })),
-      http.get('/api/subscriptions/:subscriptionId/cancel-preview', () => {
-        const preview = cancellationExamplePreview(); preview.eligible = false; preview.blocker = 'already_ended'; preview.expected.providerStatus = 'canceled';
-        return HttpResponse.json({ ok: true, data: preview });
+      http.get('/api/subscriptions/:subscriptionId/cancel-preview', ({ request }) => {
+        const preview = cancellationExamplePreview(); preview.blocker = 'already_ended'; preview.expected.providerStatus = 'canceled';
+        const observing = new URL(request.url).searchParams.get('kind') === 'observe';
+        if (observing) { preview.expected.kind = 'observe'; preview.expected.timing = null; preview.expected.priorAttemptReference = attempt.id; }
+        return HttpResponse.json({ ok: true, data: { ...preview, kind: observing ? 'observe' : 'cancel', timing: observing ? null : 'now', eligible: observing, expected: observing ? preview.expected : null } });
       }));
     renderControl(); expect(await screen.findByText(/Strongest recorded provider confirmation.*historical/u)).toBeInTheDocument();
-    expect(screen.getByText(/Current shared access record: grant-example \/ Active/u)).toBeInTheDocument();
+    expect(screen.getByText(/Product access shared with other purchases: grant-example \/ Active/u)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: cancellationEn.check }));
+    expect(await screen.findByText(cancellationEn.already_ended)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: cancellationEn.recordObservation })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: cancellationEn.observe }));
     const record = await screen.findByRole('button', { name: cancellationEn.recordObservation });
     expect(h.bodies).toHaveLength(0); await user.click(record); await waitFor(() => expect(h.bodies).toHaveLength(1));
+  });
+  it('retains observation kind on retry after resumption and never offers cancellation implicitly', async () => {
+    handlers(); const user = userEvent.setup(); const kinds: string[] = []; let resumed = false;
+    server.use(http.get('/api/subscriptions/:subscriptionId/cancel-preview', ({ request }) => {
+      const kind = new URL(request.url).searchParams.get('kind') ?? 'cancel'; kinds.push(kind);
+      const preview = cancellationExamplePreview();
+      if (kind === 'cancel') return HttpResponse.json({ ok: true, data: preview });
+      const expected = { ...preview.expected, kind: 'observe', timing: null, priorAttemptReference: cancellationExamplePublicAttempt().id, providerCancelAtPeriodEnd: true };
+      return HttpResponse.json({ ok: true, data: { ...preview, kind: 'observe', timing: null, observed: expected, expected: resumed ? null : expected, eligible: !resumed, blocker: resumed ? 'observation_unavailable' : 'already_scheduled' } });
+    }), http.post('/api/subscriptions/:subscriptionId/cancellations', () => {
+      resumed = true; const attempt = cancellationExamplePublicAttempt(); attempt.request.kind = 'observe'; attempt.request.timing = null; attempt.state = 'state_changed';
+      if (attempt.result !== null) { attempt.result.outcome = 'state_changed'; attempt.result.diagnostic = 'confirmation_changed'; attempt.result.providerWriteAttempted = false; }
+      return HttpResponse.json({ ok: true, data: { attempt, preview: null } });
+    }));
+    renderControl(); await user.click(screen.getByRole('button', { name: cancellationEn.check }));
+    await user.click(await screen.findByRole('button', { name: cancellationEn.observe }));
+    await user.click(await screen.findByRole('button', { name: cancellationEn.recordObservation }));
+    await user.click(await screen.findByRole('button', { name: cancellationEn.retry }));
+    expect(await screen.findByText(cancellationEn.observation_unavailable)).toBeInTheDocument();
+    expect(kinds).toEqual(['cancel', 'observe', 'observe']); expect(screen.queryByRole('button', { name: cancellationEn.confirm })).not.toBeInTheDocument();
   });
   it.each(['custom_schedule', 'ambiguous_period'] as const)('offers no confirmation for %s and explains why', async (blocker) => {
     handlers(); const user = userEvent.setup();
@@ -100,7 +125,7 @@ describe('Studio single-subscription cancellation', () => {
     await user.click(await screen.findByRole('button', { name: cancellationEn.confirm }));
     expect(await screen.findByText(cancellationEn.states.state_changed)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: cancellationEn.confirm })).not.toBeInTheDocument();
-    expect(screen.getByText(/Provider state: past_due/u)).toBeInTheDocument();
+    expect(screen.queryByText(/Provider state: Payment overdue/u)).not.toBeInTheDocument();
     expect(writes).toBe(1); expect(h.previews()).toBe(1);
   });
 });

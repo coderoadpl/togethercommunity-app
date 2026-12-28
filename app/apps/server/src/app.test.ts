@@ -836,9 +836,10 @@ const deps = (input: {
     }),
     emailOutbox: {
       enqueue: async (message) => ok({ id: message.id }),
+      deferTenant: async () => undefined,
       claimBatch: async () => ok([]),
       markSent: async () => ok(undefined),
-      markFailed: async () => ok({ redacted: false }),
+      markFailed: async () => ok({ applied: true, redacted: false }),
       correlateBySesMessageId: async () => null,
       markDelivery: async () => ok(undefined),
     },
@@ -878,9 +879,10 @@ const deps = (input: {
         emailOutbox: {
           hasPurchaseConfirmation: async () => false,
           enqueue: async (message) => ok({ id: message.id }),
+          deferTenant: async () => undefined,
           claimBatch: async () => ok([]),
           markSent: async () => ok(undefined),
-          markFailed: async () => ok({ redacted: false }),
+          markFailed: async () => ok({ applied: true, redacted: false }),
         },
       }),
     },

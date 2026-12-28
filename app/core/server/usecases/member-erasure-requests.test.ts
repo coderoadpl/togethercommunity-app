@@ -180,9 +180,10 @@ describe('member erasure requests', () => {
           queued.push({ to: input.to, payload: input.payload });
           return ok({ id: input.id });
         },
+        deferTenant: async () => undefined,
         claimBatch: async () => ok([]),
         markSent: async () => ok(undefined),
-        markFailed: async () => ok({ redacted: false }),
+        markFailed: async () => ok({ applied: true, redacted: false }),
       },
       surfaceOrigins: scenario.origins('tenant-1', { appBaseUrl: 'https://app.example.com', baseDomain: 'example.com', singleTenantMode: false }),
       dispatchEmail: () => {
@@ -245,9 +246,10 @@ describe('member erasure requests', () => {
       },
       emailOutbox: {
         enqueue: async () => err(integrationUnavailable('outbox unavailable')),
+        deferTenant: async () => undefined,
         claimBatch: async () => ok([]),
         markSent: async () => ok(undefined),
-        markFailed: async () => ok({ redacted: false }),
+        markFailed: async () => ok({ applied: true, redacted: false }),
       },
       surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: 'https://app.example.com', baseDomain: 'example.com', singleTenantMode: false }),
       dispatchEmail: () => undefined,

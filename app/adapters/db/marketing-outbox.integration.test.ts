@@ -7,6 +7,7 @@ import { applyVerifiedSesEvent, pauseCampaign, sendMarketingMessages } from '#co
 import { dispatchMarketingOutbox } from '#core/server/usecases/marketing-dispatch.js';
 import { markCampaignUncertainNotSent } from '#core/server/usecases/marketing-uncertain.js';
 
+import { createSesMarketingSender } from '../email/marketing-ses.js';
 import { createCronMarketingScheduler } from '../scheduler/marketing.js';
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
@@ -73,6 +74,58 @@ describe('durable marketing outbox', () => {
     expect(fixture.sent).toHaveLength(0);
     expect((await fixture.db.select().from(campaignSends))[0]?.skipReason).toBe('suppressed');
   }, 60000);
+
+  it('retries daily quota refusals hourly without failing or pausing a campaign, then accepts once', async () => {
+    const current = await createDeliveryFixture();
+    fixture = current;
+    await current.db.insert(campaigns).values({ id: 'quota-campaign', tenantId: 'delivery-a', name: 'Updates', subject: 'Updates', bodyHtml: '<p>Updates</p>', bodySource: 'Updates', consentDefinitionId: 'consent', status: 'running', toSend: 1, createdAt: DELIVERY_NOW });
+    await current.consent('recipient@example.test');
+    await sendMarketingMessages(deliveryCtx(), [message('recipient@example.test')], current.deps);
+    await current.db.update(campaignSends).set({ campaignId: 'quota-campaign' });
+    const originalCampaign = await current.db.select().from(campaigns);
+    const claim = vi.spyOn(current.deps.marketingOutbox, 'claim');
+    let calls = 0;
+    const sendRaw = vi.fn(async () => {
+      calls += 1;
+      if (calls <= 9) throw Object.assign(new Error('Daily message quota exceeded.'), { name: 'ThrottlingException', $fault: 'client', $metadata: { httpStatusCode: 400 } });
+      return { messageId: 'ses-after-quota' };
+    });
+    const ses = createSesMarketingSender(() => ({ sendRaw, getQuota: async () => ({ maxSendRate: 5, max24HourSend: 10_000, sentLast24Hours: 0 }) }));
+    const dispatch = () => dispatchMarketingOutbox(deliveryWorkerCtx(), {
+      workerId: 'quota-worker', deadlineAt: new Date(Date.parse(current.deps.clock.nowIso()) + 50_000).toISOString(), maxSends: 10,
+    }, { ...current.deps, ses });
+    let now = Date.parse(DELIVERY_NOW);
+    for (let attempt = 1; attempt <= 9; attempt += 1) {
+      claim.mockClear();
+      expect(await dispatch()).toMatchObject({ ok: true, value: { sent: 0, skipped: 0, failed: 0, uncertain: 0 } });
+      expect(claim).toHaveBeenCalledTimes(1);
+      expect(sendRaw).toHaveBeenCalledTimes(attempt);
+      const [row] = await current.db.select().from(marketingOutbox);
+      expect(row).toMatchObject({ status: 'retry', attempts: attempt, transientFailures: 0 });
+      expect(Date.parse(row?.nextAttemptAt ?? '')).toBe(now + 3_600_000);
+      expect(await current.db.select().from(campaignSends)).toEqual([
+        expect.objectContaining({ status: 'pending', sesMessageId: null, sentAt: null }),
+      ]);
+      expect(await current.db.select().from(campaigns)).toEqual(originalCampaign);
+      current.setNow(new Date(now + 3_599_999).toISOString());
+      expect(await dispatch()).toMatchObject({ ok: true, value: { sent: 0, failed: 0 } });
+      expect(sendRaw).toHaveBeenCalledTimes(attempt);
+      now += 3_600_000;
+      current.setNow(new Date(now).toISOString());
+    }
+    expect(await dispatch()).toMatchObject({ ok: true, value: { sent: 1, failed: 0 } });
+    expect(await current.db.select().from(marketingOutbox)).toEqual([
+      expect.objectContaining({ status: 'sent', attempts: 10, transientFailures: 0, sesMessageId: 'ses-after-quota' }),
+    ]);
+    expect(await current.db.select().from(campaignSends)).toEqual([
+      expect.objectContaining({ status: 'sent', sesMessageId: 'ses-after-quota' }),
+    ]);
+    expect(await current.db.select().from(campaigns)).toEqual([
+      expect.objectContaining({ status: 'running', sent: 1, failed: 0, skipped: 0, errorCount: 0 }),
+    ]);
+    await dispatch();
+    expect(sendRaw).toHaveBeenCalledTimes(10);
+  }, 60_000);
 
   it('rolls back sends and tokens when durable enqueue fails', async () => {
     fixture = await createDeliveryFixture();

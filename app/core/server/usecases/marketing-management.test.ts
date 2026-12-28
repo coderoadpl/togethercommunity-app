@@ -715,6 +715,7 @@ describe('marketing management use-cases', () => {
       findByTenant: (tenantId) => settings.findByTenant(tenantId),
       findByWebhookToken: (webhookToken) => settings.findByWebhookToken(webhookToken),
       upsert: (tenantId, value) => settings.upsert(tenantId, value),
+      updateQuotaIfSesStateMatches: (tenantId, quota, expected) => settings.updateQuotaIfSesStateMatches(tenantId, quota, expected),
       upsertIfSesStateMatches: async (_tenantId, _value, expected) => {
         capturedExpectations.push(expected);
         return null;

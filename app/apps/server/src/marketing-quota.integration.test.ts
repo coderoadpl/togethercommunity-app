@@ -23,10 +23,10 @@ const barrier = () => {
 beforeAll(async () => {
   database = await createTestDatabase('together_quota_refresh', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
   await database.db.insert(organizations).values({ id: 'organization', slug: 'organization', name: 'Organization', createdAt: NOW, updatedAt: NOW });
-  await database.db.insert(tenants).values(['sender', 'source', 'credentials', 'other', 'fresh'].map((id) => ({
+  await database.db.insert(tenants).values(['sender', 'source', 'credentials', 'other', 'fresh', 'contract', 'simultaneous'].map((id) => ({
     id, slug: id, name: id, createdAt: NOW, organizationId: 'organization',
   })));
-  await database.db.insert(tenantSesSettings).values(['sender', 'source', 'credentials', 'other', 'fresh'].map((tenantId) => ({
+  await database.db.insert(tenantSesSettings).values(['sender', 'source', 'credentials', 'other', 'fresh', 'contract', 'simultaneous'].map((tenantId) => ({
     tenantId, fromAddress: 'sender@example.test', fromName: 'Original name', identity: 'example.test',
     webhookToken: `example-webhook-token-${tenantId}`, quotaRefreshedAt: tenantId === 'fresh' ? NOW : null,
   })));
@@ -77,7 +77,36 @@ it.each(['source', 'credentials'])('skips quota persistence after the effective 
   expect(await deps().sesSettings.findByTenant(tenantId)).toMatchObject({ quotaRefreshedAt: null });
 });
 
-it('refreshes no more often than fifteen minutes and never reads a provider when disabled', async () => {
+it('returns a boolean and checks the sender snapshot before saving quotas', async () => {
+  const repositories = deps();
+  const bundle = await repositories.emailTransport.read('contract');
+  if (bundle.settings === null) throw new Error('Expected settings');
+  const expected = {
+    source: bundle.source, sesStateFingerprint: bundle.sesStateFingerprint,
+    identity: bundle.settings.identity, fromAddress: bundle.settings.fromAddress,
+    configurationSet: bundle.settings.configurationSet, snsTopicArn: bundle.settings.snsTopicArn,
+  };
+  const values = { quotaRatePerSec: 20, quotaDaily: 10000, quotaSentLast24Hours: 15, quotaRefreshedAt: NOW, inSandbox: false };
+  expect(await repositories.sesSettings.updateQuotaIfSesStateMatches('contract', values, { ...expected, identity: 'other.example.test' })).toBe(false);
+  expect(await repositories.sesSettings.findByTenant('contract')).toMatchObject({ quotaRefreshedAt: null });
+  expect(await repositories.sesSettings.updateQuotaIfSesStateMatches('contract', values, expected)).toBe(true);
+  expect(await repositories.sesSettings.findByTenant('contract')).toMatchObject(values);
+});
+
+it('allows simultaneous stale refreshes to call the provider', async () => {
+  const { promise: entered, resolve: enter } = barrier();
+  const { promise: released, resolve: release } = barrier();
+  let calls = 0;
+  const read = async () => { calls += 1; if (calls === 2) enter(); await released; return ok(quota); };
+  const refreshes = Promise.all([1, 2].map(() => refreshMarketingQuota('simultaneous', { ...deps(), quotaReader: { read } })));
+  await entered;
+  release();
+  await refreshes;
+  expect(calls).toBe(2);
+  expect(await deps().sesSettings.findByTenant('simultaneous')).toMatchObject({ quotaRefreshedAt: NOW });
+});
+
+it('uses a fifteen-minute freshness threshold and never reads a provider when disabled', async () => {
   const read = vi.fn(async () => ok(quota));
   await refreshMarketingQuota('fresh', { ...deps(), quotaReader: { read } });
   await refreshMarketingQuota('other', { ...deps(), quotaReader: undefined });

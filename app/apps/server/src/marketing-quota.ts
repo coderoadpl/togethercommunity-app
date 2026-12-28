@@ -18,11 +18,15 @@ export const refreshMarketingQuota = async (tenantId: string, deps: MarketingQuo
   if (!credentials.ok) return;
   const quota = await deps.quotaReader.read(credentials.value);
   if (!quota.ok) return;
-  await deps.sesSettings.updateQuotaIfSesStateMatches?.(tenantId, {
+  await deps.sesSettings.updateQuotaIfSesStateMatches(tenantId, {
     quotaRatePerSec: quota.value.ratePerSecond,
     quotaDaily: quota.value.daily,
     quotaSentLast24Hours: quota.value.sentLast24Hours,
     quotaRefreshedAt: deps.clock.nowIso(),
     inSandbox: quota.value.inSandbox,
-  }, { source: bundle.source, sesStateFingerprint: bundle.sesStateFingerprint });
+  }, {
+    source: bundle.source, sesStateFingerprint: bundle.sesStateFingerprint,
+    identity: settings.identity, fromAddress: settings.fromAddress,
+    configurationSet: settings.configurationSet, snsTopicArn: settings.snsTopicArn,
+  });
 };

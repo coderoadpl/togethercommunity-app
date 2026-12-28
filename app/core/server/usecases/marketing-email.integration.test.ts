@@ -532,6 +532,45 @@ describe('marketing e-mail use-case integration', () => {
     expect(await deps.sesSettings.findByTenant('tenant-1')).toMatchObject({ quotaDaily: 1972, quotaSentLast24Hours: 25, quotaRefreshedAt: NOW });
   });
 
+  it('preserves sender edits made after the API quota refresh snapshot', async () => {
+    const deps = await setup();
+    await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRefreshedAt: null });
+    const transport = deps.emailTransport;
+    let reads = 0;
+    deps.emailTransport = { ...transport, read: async (tenantId) => {
+      const snapshot = await transport.read(tenantId);
+      reads += 1;
+      if (reads === 2 && snapshot.settings !== null) {
+        await deps.sesSettings.upsert(tenantId, {
+          ...snapshot.settings, fromName: 'Updated sender', replyTo: 'reply@example.test', footerLegalName: 'Updated legal name',
+        });
+      }
+      return snapshot;
+    } };
+    deps.quotaReader = { read: async () => ok({ ratePerSecond: 20, daily: 1972, sentLast24Hours: 25, inSandbox: false }) };
+    expect((await enqueueMessages(ctx, [{
+      to: 'member@example.test', memberId: null, campaignId: null, source: 'api',
+      consentDefinitionId: definition.id, subject: 'News', bodyHtml: '<p>News</p>', data: {},
+    }], deps)).ok).toBe(true);
+    expect(await deps.sesSettings.findByTenant('tenant-1')).toMatchObject({
+      fromName: 'Updated sender', replyTo: 'reply@example.test', footerLegalName: 'Updated legal name',
+      quotaRatePerSec: 20, quotaDaily: 1972, quotaSentLast24Hours: 25, quotaRefreshedAt: NOW,
+    });
+  });
+
+  it('returns a conflict when the quota-only save refuses the API snapshot', async () => {
+    const deps = await setup();
+    await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRefreshedAt: null });
+    Object.assign(deps.sesSettings, { updateQuotaIfSesStateMatches: async () => false });
+    deps.quotaReader = { read: async () => ok({ ratePerSecond: 20, daily: 1972, sentLast24Hours: 25, inSandbox: false }) };
+    expect(await enqueueMessages(ctx, [{
+      to: 'member@example.test', memberId: null, campaignId: null, source: 'api',
+      consentDefinitionId: definition.id, subject: 'News', bodyHtml: '<p>News</p>', data: {},
+    }], deps)).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'configuration_changed' } } });
+    expect(await deps.sesSettings.findByTenant('tenant-1')).toMatchObject({ quotaRefreshedAt: null });
+    expect(await deps.sends.listAll('tenant-1')).toEqual([]);
+  });
+
   it('refreshes SES quota before the first API send and refuses a sandbox account', async () => {
     const deps = await setup();
     await deps.sesSettings.upsert('tenant-1', {

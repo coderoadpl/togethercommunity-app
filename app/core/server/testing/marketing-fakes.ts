@@ -64,10 +64,13 @@ import type {
   SuppressionRepository,
   SesMaintenanceBackoffRepository,
   TenantSesSettingsRepository,
+  TenantSesQuota,
+  TenantSesQuotaExpectation,
   TenantDocumentRepository,
   UnsubscribeTokenRepository,
   VerifiedSnsEnvelope,
 } from '../ports.js';
+import { WORKSPACE_SES_STATE } from './email-transport-fake.js';
 
 const sameTenant = <T extends { tenantId: string }>(tenantId: string, value: T): boolean =>
   value.tenantId === tenantId;
@@ -1145,7 +1148,10 @@ export class InMemorySnsWebhookDeliveryRepository implements SnsWebhookDeliveryR
 export class InMemoryTenantSesSettingsRepository implements TenantSesSettingsRepository {
   private readonly rows: TenantSesSettings[];
 
-  constructor(rows: TenantSesSettings[] = []) {
+  constructor(
+    rows: TenantSesSettings[] = [],
+    public sesState: Pick<TenantSesQuotaExpectation, 'source' | 'sesStateFingerprint'> = WORKSPACE_SES_STATE,
+  ) {
     this.rows = structuredClone(rows);
   }
 
@@ -1165,6 +1171,17 @@ export class InMemoryTenantSesSettingsRepository implements TenantSesSettingsRep
     if (index < 0) this.rows.push(structuredClone(settings));
     else this.rows[index] = structuredClone(settings);
     return structuredClone(settings);
+  }
+
+  async updateQuotaIfSesStateMatches(tenantId: string, quota: TenantSesQuota, expected: TenantSesQuotaExpectation): Promise<boolean> {
+    if (expected.sesStateFingerprint === undefined || expected.source !== this.sesState.source
+      || expected.sesStateFingerprint !== this.sesState.sesStateFingerprint) return false;
+    const stored = this.rows.find((row) => row.tenantId === tenantId);
+    if (stored === undefined || stored.identity !== expected.identity || stored.fromAddress !== expected.fromAddress
+      || (expected.configurationSet !== undefined && stored.configurationSet !== expected.configurationSet)
+      || (expected.snsTopicArn !== undefined && stored.snsTopicArn !== expected.snsTopicArn)) return false;
+    Object.assign(stored, quota);
+    return true;
   }
 }
 

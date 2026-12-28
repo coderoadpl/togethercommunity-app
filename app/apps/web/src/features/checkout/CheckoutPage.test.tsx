@@ -729,7 +729,6 @@ describe('CheckoutPage', () => {
       invoiceRequested: false,
       email: 'buyer@together.dev',
       productId: 'course-1',
-      priceId: 'price-configured',
       priceId: 'price-monthly',
       language: 'en',
     }]);

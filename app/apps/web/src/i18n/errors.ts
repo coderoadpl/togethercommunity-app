@@ -239,6 +239,7 @@ export const localizeError = (error: unknown, t: Messages): string => {
 
 export const localizePanelError = (error: unknown, t: Messages): string => {
   const code = errorCodeOf(error);
+  if (code === 'not_found' && serverMessageOf(error) === 'Product not found') return t.student.productNotFound;
   if (code === 'validation') {
     const reason = reasonOf(error);
     if (reason === 'checkout_consent_not_found') return t.errors.checkoutConsentNotFound;

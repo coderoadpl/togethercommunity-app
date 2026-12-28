@@ -28,6 +28,10 @@ describe.each([['en', en], ['pl', pl]] as const)('DNS messages in %s', (_languag
 });
 
 describe('localizeError', () => {
+  it.each([en, pl])('names an unavailable coupon product in the panel language', (t) => {
+    expect(localizePanelError({ appError: { code: 'not_found', message: 'Product not found' } }, t)).toBe(t.student.productNotFound);
+  });
+
   it.each([en, pl])('explains checkout consent refusals in the panel language', (t) => {
     expect(localizePanelError({ appError: { code: 'validation', details: { reason: 'checkout_consent_not_found' } } }, t)).toBe(t.errors.checkoutConsentNotFound);
   });

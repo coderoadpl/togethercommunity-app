@@ -572,7 +572,7 @@ describe('a coupon archive proposal over the database', () => {
 
   it('closes as stale once staff archived the coupon first, then refuses a new archive, and the code stays taken', async () => {
     const id = await submittedArchive();
-    const staff = { coupons: createCouponRepository(database.db), ids: { nextId: () => `staff-${String(++sequence)}` }, clock: { nowIso: () => NOW } };
+    const staff = { coupons: createCouponRepository(database.db), products: createProductRepository(database.db), ids: { nextId: () => `staff-${String(++sequence)}` }, clock: { nowIso: () => NOW } };
     expect(await archiveCoupon(ownerSession, { id: 'coupon-live' }, staff)).toMatchObject({ ok: true });
 
     expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'stale', appliedResourceId: null } });

@@ -177,6 +177,11 @@ while restricted whole-order and percentage coupons remain all-or-nothing. No
 coupon discounts delivery. The cart preview shows the computed discount for
 the actual cart in the buyer's language.
 
+Creating a product-restricted coupon requires every distinct product id to exist
+in the workspace. An unknown product returns `404 Product not found` before any
+coupon or event is stored. Coupons for all products and existing stored coupons
+keep their behavior.
+
 Staff can choose **Whole order** or **Every unit** when creating a fixed coupon.
 The Studio form explains the cap, mixed-cart behavior and one-time restriction.
 The same mode is preserved in internal reads, shop-key proposals, owner review

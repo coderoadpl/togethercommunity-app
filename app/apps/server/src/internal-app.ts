@@ -3544,7 +3544,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       await createCoupon(
         ctxOf(c),
         parsed.data,
-        { coupons: deps.coupons, ids: deps.ids, clock: deps.clock },
+        { coupons: deps.coupons, products: deps.products, ids: deps.ids, clock: deps.clock },
       ),
     );
   });

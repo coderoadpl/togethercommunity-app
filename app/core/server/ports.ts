@@ -2404,6 +2404,7 @@ export interface OrderRepository {
   completeTestCheckout(tenantId: string, order: Order): Promise<Order | null>;
   create(tenantId: string, order: Order): Promise<void>;
   list(tenantId: string, query: OrderListQuery): Promise<{ orders: OrderListItem[]; total: number; sources?: string[] }>;
+  listAll?(tenantId: string, query: Omit<OrderListQuery, 'page' | 'pageSize'>): Promise<OrderListItem[]>;
   listForMember?(tenantId: string, memberId: string): Promise<Array<Order & Pick<OrderListItem, 'billingCorrection'>>>;
   listBillingForMember?(
     tenantId: string,

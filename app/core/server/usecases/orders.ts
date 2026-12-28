@@ -249,25 +249,32 @@ export const exportOrders = async (
   const parsed = exportOrdersQuerySchema.safeParse(query);
   if (!parsed.success) return err(validation('Invalid orders export query', parsed.error.flatten()));
 
-  const pageSize = 100;
-  const first = await deps.orders.list(tenant.value, {
-    mode: 'live',
-    page: 1,
-    pageSize,
+  const exportFilters = {
+    mode: 'live' as const,
     ...orderListFilters(parsed.data),
-  });
-  const pageCount = Math.ceil(first.total / pageSize);
-  const remaining = await Promise.all(
-    Array.from({ length: Math.max(0, pageCount - 1) }, (_value, index) =>
-      deps.orders.list(tenant.value, {
-        mode: 'live',
-        page: index + 2,
-        pageSize,
-        ...orderListFilters(parsed.data),
-      }),
-    ),
-  );
-  const orders = [...first.orders, ...remaining.flatMap((page) => page.orders)];
+  };
+  let orders: OrderListItem[];
+  if (deps.orders.listAll !== undefined) {
+    orders = await deps.orders.listAll(tenant.value, exportFilters);
+  } else {
+    const pageSize = 100;
+    const first = await deps.orders.list(tenant.value, {
+      ...exportFilters,
+      page: 1,
+      pageSize,
+    });
+    const pageCount = Math.ceil(first.total / pageSize);
+    const remaining = await Promise.all(
+      Array.from({ length: Math.max(0, pageCount - 1) }, (_value, index) =>
+        deps.orders.list(tenant.value, {
+          ...exportFilters,
+          page: index + 2,
+          pageSize,
+        }),
+      ),
+    );
+    orders = [...first.orders, ...remaining.flatMap((page) => page.orders)];
+  }
   const refundedCents = deps.staffRefunds === undefined
     ? new Map<string, number>()
     : await deps.staffRefunds.refundedCentsByOrder(tenant.value, orders.map((order) => order.id));

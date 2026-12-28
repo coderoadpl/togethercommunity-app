@@ -88,4 +88,15 @@ describe('order list sort', () => {
     const second = await repository.list('workspace', { sortBy: 'amountCents', sortDirection: 'asc', page: 2, pageSize: 2 });
     expect([...ids(first), ...ids(second)]).toEqual(['company-pending', 'no-billing', 'company-invoiced', 'private-pending']);
   });
+
+  it('returns the same filtered and ordered rows from listAll as from list', async () => {
+    const repository = createOrderRepository(database.db);
+    const listAll = repository.listAll;
+    expect(listAll).toBeDefined();
+    if (listAll === undefined) return;
+    const all = await listAll('workspace', { billing: 'company', sortBy: 'createdAt', sortDirection: 'desc' });
+    const page = await repository.list('workspace', { billing: 'company', sortBy: 'createdAt', sortDirection: 'desc', page: 1, pageSize: 20 });
+    expect(all.map((order) => order.id)).toEqual(ids(page));
+    expect(all).toEqual(page.orders);
+  });
 });

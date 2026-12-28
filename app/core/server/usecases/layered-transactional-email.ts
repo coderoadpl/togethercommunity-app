@@ -7,6 +7,7 @@ export interface LayeredTransactionalEmailDeps {
   platform: EmailPort;
   pool: PlatformTransactionalPool;
   platformLimit: number;
+  /** Set on production only: swallows the smoke tenant's transactional mail. */
   smokeTenantSink?: EmailPort;
 }
 
@@ -26,7 +27,9 @@ const sendWith = async (transport: TransactionalEmailTransport, email: EmailPort
 export const createLayeredTransactionalEmailSender = (deps: LayeredTransactionalEmailDeps): TransactionalEmailSender => ({
   send: async (message) => {
     if (message.tenantId === null) return sendWith('platform', deps.platform, message);
+    // The sink is a platform-owned transport, so it reports as one; no tenant integration ran.
     if (deps.smokeTenantSink !== undefined && isSmokeTenant(message.tenantId)) return sendWith('platform', deps.smokeTenantSink, message);
+    // The starter pool is a lifetime allowance, so capping auth mail would lock a space out of sign-in for good.
     if (message.forcePlatformTransport === true) {
       const sent = await sendWith('platform', deps.platform, message);
       if (sent.ok && message.unmeteredPlatformSend !== true) await deps.pool.recordCapExemptSend(message.tenantId);
@@ -36,12 +39,13 @@ export const createLayeredTransactionalEmailSender = (deps: LayeredTransactional
     if (tenant.outcome === 'selected') return sendWith(tenant.transport, tenant.email, message);
     if (tenant.outcome === 'blocked' || message.tenantTransportRequired === true) return {
       ok: false,
-      error: emailSendError(appError('integration_not_configured', 'A tenant SES, SMTP or Resend transport is required for API-submitted e-mail'), { kind: 'blocked' }),
+      error: { ...emailSendError(appError('integration_not_configured', 'A tenant SES, SMTP or Resend transport is required for API-submitted e-mail'), { kind: 'blocked', scope: 'account' }),
+        deferralRoute: tenant.outcome === 'blocked' ? 'tenant' : 'required' },
     };
     const reserved = await deps.pool.reserve(message.tenantId, deps.platformLimit);
     if (!reserved) return {
       ok: false,
-      error: emailSendError(appError('transactional_platform_cap_reached', 'Transactional platform sending pool exhausted; configure tenant SES, SMTP or Resend'), { kind: 'blocked' }),
+      error: { ...emailSendError(appError('transactional_platform_cap_reached', 'Transactional platform sending pool exhausted; configure tenant SES, SMTP or Resend'), { kind: 'blocked', scope: 'account' }), deferralRoute: 'pool' },
     };
     const sent = await sendWith('platform', deps.platform, message);
     await deps.pool.settle(message.tenantId, sent.ok);

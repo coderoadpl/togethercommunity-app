@@ -1,48 +1,61 @@
 import { classifySesSendError, type EmailSendFailure } from '#core/domain/index.js';
 
 const field = (value: unknown, key: string): unknown => typeof value === 'object' && value !== null ? Reflect.get(value, key) : undefined;
-const codeOf = (value: unknown): unknown => ['ESOCKET', 'ECONNECTION'].includes(String(field(value, 'code')))
-  ? field(field(value, 'cause'), 'code') ?? field(value, 'code')
-  : field(value, 'code') ?? field(field(value, 'cause'), 'code');
-const failedBeforeSubmission = (value: unknown): boolean => ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'ERR_TLS_CERT_ALTNAME_INVALID'].includes(String(codeOf(value)));
+const codeOf = (value: unknown): unknown => field(value, 'originalCode') ?? field(field(value, 'cause'), 'code') ?? field(value, 'code');
+const failedBeforeSubmission = (value: unknown): boolean => {
+  const code = String(codeOf(value));
+  if (['EHOSTUNREACH', 'ENETUNREACH'].includes(code)) {
+    const command = field(value, 'command');
+    return command === undefined ? field(value, 'syscall') === 'connect' || field(field(value, 'cause'), 'syscall') === 'connect' : command === 'CONN';
+  }
+  return ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'ERR_TLS_CERT_ALTNAME_INVALID'].includes(code);
+};
 
 export const sesSendFailure = (value: unknown): EmailSendFailure => {
   const status = field(field(value, '$metadata'), 'httpStatusCode');
   if (typeof status === 'number' && status >= 500) return { kind: 'ambiguous' };
-  if (status === 401 || status === 403) return { kind: 'blocked' };
-  if (status === 429) return { kind: 'retry_later', reason: 'rate' };
-  if (['AuthFailure', 'InvalidSignatureException', 'EventDestinationDoesNotExistException'].includes(String(field(value, 'name')))) return { kind: 'blocked' };
+  if (status === 401) return { kind: 'blocked', scope: 'account' };
+  if (['AccessDenied', 'AccessDeniedException'].includes(String(field(value, 'name')))) return { kind: 'blocked', scope: 'message' };
+  if (status === 429) return { kind: 'retry_later', reason: 'rate', scope: 'account' };
+  if (['AuthFailure', 'InvalidSignatureException', 'EventDestinationDoesNotExistException'].includes(String(field(value, 'name')))) return { kind: 'blocked', scope: 'account' };
   const classified = classifySesSendError(value);
-  if (classified.kind === 'throttled') return { kind: 'retry_later', reason: classified.scope === 'daily_quota' ? 'daily_quota' : 'rate' };
-  if (classified.kind === 'blocked') return { kind: 'blocked' };
+  if (classified.kind === 'throttled') return { kind: 'retry_later', reason: classified.scope === 'daily_quota' ? 'daily_quota' : 'rate', scope: 'account' };
+  if (classified.kind === 'blocked') return { kind: 'blocked', scope: 'account' };
   if (classified.kind === 'rejected') return { kind: 'rejected' };
-  if (failedBeforeSubmission(value)) return { kind: 'retry_later', reason: 'connection' };
-  if (field(value, 'name') === 'CredentialsProviderError') return { kind: 'blocked' };
+  if (status === 403) return { kind: 'blocked', scope: 'message' };
+  if (failedBeforeSubmission(value)) return { kind: 'retry_later', reason: 'connection', scope: 'account' };
+  if (field(value, 'name') === 'CredentialsProviderError') return { kind: 'blocked', scope: 'account' };
   return { kind: 'ambiguous' };
 };
 
 export const smtpSendFailure = (value: unknown): EmailSendFailure => {
   const status = field(value, 'responseCode');
-  if (status === 535 || status === 534 || status === 538) return { kind: 'blocked' };
+  const response = field(value, 'response') ?? field(value, 'message');
+  const dailyQuota = typeof response === 'string' && (response.includes('Daily message quota exceeded')
+    || status === 550 && /\b5\.4\.5\b/.test(response) && /daily (?:user sending|SMTP relay) limit exceeded/i.test(response));
+  if (dailyQuota) return { kind: 'retry_later', reason: 'daily_quota', scope: 'account' };
+  if (status === 530 || status === 535 || status === 534 || status === 538) return { kind: 'blocked', scope: 'account' };
   if (typeof status === 'number' && status >= 400 && status < 500) {
-    const response = field(value, 'response') ?? field(value, 'message');
-    return { kind: 'retry_later', reason: typeof response === 'string' && response.includes('Daily message quota exceeded') ? 'daily_quota' : 'rate' };
+    const command = field(value, 'command');
+    return { kind: 'retry_later', reason: 'rate', scope: command === 'CONN' || command === 'EHLO' || command === 'HELO' || command === 'AUTH' ? 'account' : 'message' };
   }
-  if (field(value, 'code') === 'EAUTH') return { kind: 'blocked' };
+  if (field(value, 'code') === 'EAUTH') return { kind: 'blocked', scope: 'account' };
   if (typeof status === 'number' && status >= 500 && status < 600) return { kind: 'rejected' };
-  if (failedBeforeSubmission(value)) return { kind: 'retry_later', reason: 'connection' };
+  if (failedBeforeSubmission(value)) return { kind: 'retry_later', reason: 'connection', scope: 'account' };
   return { kind: 'ambiguous' };
 };
 
 export const resendSendFailure = (status: number, body: unknown): EmailSendFailure => {
   if (status >= 500) return { kind: 'ambiguous' };
   const name = field(body, 'name');
-  if (name === 'daily_quota_exceeded') return { kind: 'retry_later', reason: 'daily_quota' };
-  if (status === 429 || ['rate_limit_exceeded', 'concurrent_idempotent_requests', 'resource_locked', 'monthly_quota_exceeded'].includes(String(name))) return { kind: 'retry_later', reason: 'rate' };
-  if (status === 401 || status === 403 || ['missing_api_key', 'invalid_api_key', 'restricted_api_key'].includes(String(name))) return { kind: 'blocked' };
+  if (name === 'daily_quota_exceeded') return { kind: 'retry_later', reason: 'daily_quota', scope: 'account' };
+  if (['concurrent_idempotent_requests', 'resource_locked'].includes(String(name))) return { kind: 'retry_later', reason: 'rate', scope: 'message' };
+  if (status === 429 || ['rate_limit_exceeded', 'monthly_quota_exceeded'].includes(String(name))) return { kind: 'retry_later', reason: 'rate', scope: 'account' };
+  if (status === 401 || ['missing_api_key', 'invalid_api_key', 'restricted_api_key'].includes(String(name))) return { kind: 'blocked', scope: 'account' };
+  if (status === 403) return { kind: 'blocked', scope: 'message' };
   return { kind: 'rejected' };
 };
 
 export const httpConnectionSendFailure = (value: unknown): EmailSendFailure => failedBeforeSubmission(value)
-  ? { kind: 'retry_later', reason: 'connection' }
+  ? { kind: 'retry_later', reason: 'connection', scope: 'account' }
   : { kind: 'ambiguous' };

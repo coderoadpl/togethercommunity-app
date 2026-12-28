@@ -186,7 +186,9 @@ refusal waits in `queued`, not finally `failed`; Studio can therefore show it
 as waiting without new product text. Each failed attempt still has its history
 event. Daily quota waits one hour. Other safe refusals and blocked configuration
 use exponential waits from one minute to 15 minutes; configuration is resolved
-again on each send, and blocked responses are logged. Missing SES configuration
+again on each send. Only the first block of a workspace row and its terminal
+failure are logged, not every blocked attempt. Redacted rows never log the
+recipient address; cap finalization logs contain only the row ID and attempt count. Missing SES configuration
 still requests the existing repair. Refusal by the lifetime platform starter
 pool is also a clean `blocked` admission result: no provider was called. It
 waits by message age while an operator configures a workspace-owned transport;
@@ -195,7 +197,7 @@ the pool allowance and its accounting do not reset or change.
 | Transport | Safe refusal (`retry_later`) | Repairable (`blocked`) | Definite rejection | Ambiguous result |
 |---|---|---|---|---|
 | Tenant and platform SES | Throttling, daily quota, proven pre-send connection failure | Credentials, paused account, missing configuration or MAIL FROM identity | `MessageRejected`, invalid message | Every HTTP 5xx, timeout, lost connection, missing message ID |
-| SMTP | Explicit SMTP 4xx, proven pre-send connection failure | Invalid credentials, including 535 | Permanent SMTP message rejection | Timeout or disconnect without an explicit rejection |
+| SMTP | Explicit SMTP 4xx; documented daily quota (including Gmail 550 5.4.5); proven pre-send connection failure | Authentication required (530), invalid credentials including 535 | Other permanent SMTP message rejection | Timeout or disconnect without an explicit rejection |
 | Resend | HTTP 429, named quota or concurrency refusal, proven pre-send connection failure | Missing, invalid or restricted credentials | Other definite client refusal | Every HTTP 5xx, lost connection, timeout, invalid success response |
 | Sink | None | None | None | A thrown infrastructure failure follows normal lease recovery |
 
@@ -213,40 +215,89 @@ button and validity promise and reuses the existing localized sign-in-page text.
 It remains one message, with no regenerated token or additional delivery.
 
 `attempts` always increases, preserving lifecycle IDs and late-failure fencing.
-Migration `0218_email_outbox_ambiguous_send` adds nullable
-`had_ambiguous_send`, without a default or backfill. NULL with previous attempts
-is conservatively ambiguous; NULL with zero attempts is clean. A claim stores
-a conservative in-flight guard, which only the same claim
-may clear after acceptance or a proven clean failure. Once an outcome or expired lease is ambiguous,
-`EMAIL_DISPATCH_ATTEMPTS_CAP` (default five) permanently limits **total** attempts,
-including later safe refusals. Ambiguous waits retain the configured
-`EMAIL_DISPATCH_BACKOFF_BASE_MS` and `EMAIL_DISPATCH_BACKOFF_CAP_MS`.
+Migration `0218_email_outbox_clean_attempt` adds one nullable integer,
+`clean_through_attempt`, without a default, backfill, index or status change.
+A row with previous attempts is clean only when that value equals `attempts`;
+NULL, a lower value or any other mismatch is ambiguous. Zero attempts retain
+the existing clean initial state. A claim clears the proof before submission;
+only its matching settlement can record the new proven-clean attempt number.
+An ambiguous outcome or expired lease never gains a clean proof. If an old
+worker claims a clean row, accepts the message and dies, its lease recovery
+increments `attempts` without changing the new column: the mismatch prevents
+new workers from mistaking that acceptance for another clean refusal.
+
+From the first ambiguity, `EMAIL_DISPATCH_ATTEMPTS_CAP` (default five) limits
+**total** attempts, including later safe refusals. Ambiguous waits retain the
+configured `EMAIL_DISPATCH_BACKOFF_BASE_MS` and `EMAIL_DISPATCH_BACKOFF_CAP_MS`.
 Without ambiguity, safe refusals and blocked configuration are limited by age
 only. Definite rejection and age expiry fail immediately; terminal rows use a
 far-future due time so an old worker cannot revive an early terminal failure.
-The member-erasure attempt marker is never dispatchable.
+Pending lookups exclude those ended rows even below the attempt cap; they do
+not reduce a workspace's marketing campaign budget. Claims also finalize
+uncertain queued rows already at or above the current cap, even before their
+next due time, with a normal `failed` history entry and no provider call or
+attempt increment. This sweep is bounded by the claim limit and uses row locks
+with `SKIP LOCKED`. The member-erasure attempt marker is never dispatchable.
 
-The worker claims one row at a time. A workspace-owned provider's safe refusal
-or blocked response defers its other due, unclaimed ordinary rows together
-without incrementing their attempts or calling their provider. An exhausted
-platform starter pool similarly defers only that workspace's ordinary work.
+The worker claims one row at a time. Typed clean-refusal evidence distinguishes
+`account` from `message` scope. Only an account-scoped refusal can group other
+waiting work. SMTP `RCPT TO` and `DATA` refusals are message-scoped unless a
+documented account quota is present; a bad recipient cannot defer another
+buyer or consent confirmation. SES account throttles and credential failures
+are account-scoped, but potentially recipient-constrained access denials are
+message-scoped. Resend account quotas/rates are account-scoped; request or
+resource locks are message-scoped. Unknown permission denials are not assumed
+to affect an entire account.
+
+Grouping also matches the refused route: a workspace-owned transport groups
+ordinary rows using it; missing required integration groups only rows with
+`tenantTransportRequired`; exhausted starter-pool admission groups only ordinary
+rows permitted to use the pool. Required-transport rows and pool-eligible rows
+therefore do not postpone one another when no workspace transport is available.
 Both bulk deferral and same-pass claim exclusion exempt auth-bearing kinds:
 link-only sign-in/reset/verification mail and purchase confirmations always use
-the platform transport and bypass pool admission. They remain eligible in the
-same pass or, with batch size one, in consecutive immediate passes. Routing and
-both repositories derive this exemption from one shared kind classification.
-A workspace's waiting ordinary backlog cannot hold back a healthy workspace
-beyond the next pass, including batch size one. This is not a general fair
-scheduler for continuously successful, rejecting or ambiguous providers, or
-already-expired backlogs; no persistent cursor or new index is added. If N such
-rows precede a healthy row and the batch size is B, the healthy row can wait
-floor(N/B) passes.
+the platform transport and bypass pool admission. Routing and both repositories
+use one shared exhaustive kind classification.
+
+For a grouped account refusal on a workspace route, a larger-than-batch matching
+backlog cannot hold back another route beyond the next pass, including batch
+size one. **Platform-provider refusals are not grouped**, and neither are
+message-scoped refusals, successful/rejecting/ambiguous providers or expired
+backlogs. There is no general next-pass fairness guarantee for these cases. If
+N initially due rows precede a healthy row and batch size is B, that row can
+wait floor(N/B) additional passes (for example 200 preceding rows with B = 5
+can consume 40 passes). With interval T between passes this contributes
+floor(N/B) × T plus processing time; continuous earlier arrivals have no fixed
+bound. No never-tried-first priority was added: without a persistent fair cursor,
+that rule could starve waiting rows under continuous arrivals.
+
+The clean wait schedule remains 1, 2, 4, 8, then 15 minutes between attempts;
+daily quota waits one hour. Retaining those opportunities matters for short-lived
+auth links after operator repair. With immediate first dispatch and punctual
+workers, a non-quota refusal lasting the full 24 hours makes at most **99 provider
+calls**, followed by a 100th attempt that closes expiry without calling the
+provider. This produces at most **400 dispatch history entries**, counting the
+initial `queued` event, each `claimed`/`rendered`/`failed` and 99 `retried` events;
+provider feedback adds separate events. Delayed workers and shorter useful ages
+reduce those counts. A full-day daily-quota wait instead makes at most 24
+provider calls, one expiry attempt and 100 dispatch history entries. No attempts
+or history entries are reset or reused to hide that operational cost.
+
+SMTP connection evidence reads nodemailer's `originalCode`. Unreachable-network
+or host errors count as pre-send only with `CONN`/connect-syscall evidence;
+a drop after DATA remains ambiguous. The local-socket tests exercise the real
+installed nodemailer, a closed port, a reserved `.invalid` name and a server
+that drops after receiving DATA. Gmail's quota and authentication classifications
+follow [Google's SMTP error reference](https://knowledge.workspace.google.com/admin/support/troubleshooting/gmail-smtp-errors-and-codes):
+`550 5.4.5 Daily user sending limit exceeded` (including the SMTP-relay variant)
+is daily quota; `530 5.7.0 Authentication required` is blocked, not final rejection.
+Resend scopes follow its [API error reference](https://resend.com/docs/api-reference/errors).
 
 Old binaries can still parse all rows and claim a waiting row below their own
 cap under the old rules. Above-cap waiting rows remain untouched by old binaries;
 rollback therefore leaves that backlog waiting for the new worker. Operators
 should inspect `queued` rows with `attempts >=` the rollback worker's cap,
-`had_ambiguous_send`, `created_at`, `next_attempt_at`, and blocked-send logs,
+`clean_through_attempt` compared with `attempts`, `created_at`, `next_attempt_at`, and blocked-send logs,
 then restore a compatible worker before the message-age deadline. Do not reset
 attempts or manually requeue terminal or erased rows. `FOR UPDATE SKIP LOCKED`
 prevents simultaneous claims by old and new SQL. Old workers can still exhaust

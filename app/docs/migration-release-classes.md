@@ -212,11 +212,13 @@ class.
   in between. The column marks the campaign runs described in
   [Data atomicity](data-atomicity.md).
 
-- `0218_email_outbox_ambiguous_send.sql` is declared `additive-safe`, the detected
-  minimum: it adds one nullable boolean to `email_outbox`, without a default,
+- `0218_email_outbox_clean_attempt.sql` is declared `additive-safe`, the detected
+  minimum: it adds one nullable integer to `email_outbox`, without a default,
   backfill, index or constraint change. Old projections ignore the column and
-  old writes leave it unchanged. NULL with previous attempts is conservative
-  ambiguity; a new worker's in-flight guard also survives an old lease recovery.
+  old writes leave it unchanged. With previous attempts, only equality between
+  `clean_through_attempt` and `attempts` proves a clean history; NULL or a mismatch
+  is conservative ambiguity. Claims clear the proof. An old lease recovery
+  increments `attempts`, so it cannot leave a matching clean proof behind.
   Old workers retain their old retry cap and can leave above-cap queued work
   waiting after rollback. The behaviour and operator checks are documented in
   [Transactional provider failures](deliverability.md#transactional-provider-failures).

@@ -129,7 +129,7 @@ export const createSesEmailPort = (
           && typeof cause === 'object' && cause !== null && 'name' in cause
           && (cause.name === 'ConfigurationSetDoesNotExistException' || cause.name === 'EventDestinationDoesNotExistException')) {
           await settings.configurationRecovery.repair(settings.configurationRecovery.tenantId);
-          return err(emailSendError(integrationUnavailable('SES transactional configuration was missing; retry this message through the outbox'), { kind: 'blocked' }));
+          return err(emailSendError(integrationUnavailable('SES transactional configuration was missing; retry this message through the outbox'), { kind: 'blocked', scope: 'account' }));
         }
         return err(emailSendError(internal(`Could not send SES email: ${String(cause)}`), failure));
       }

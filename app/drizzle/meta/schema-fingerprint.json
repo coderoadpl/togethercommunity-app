@@ -1,6 +1,6 @@
 {
-  "hash": "76e51f894863c51ebbb91d9034a246f34b1a4d630db686a97676ae051875f60b",
-  "shortId": "76e51f894863",
+  "hash": "3cba1dc6360099c919d8252bc50ed17252931c074442c47ea08c40b20c2a5f8b",
+  "shortId": "3cba1dc63600",
   "schema": {
     "constraints": [
       {
@@ -9246,6 +9246,14 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "clean_through_attempt",
+            "notNull": false,
+            "type": "integer"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "created_at",
             "notNull": true,
             "type": "timestamp with time zone"
@@ -9265,14 +9273,6 @@
             "name": "delivery_status",
             "notNull": false,
             "type": "text"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "had_ambiguous_send",
-            "notNull": false,
-            "type": "boolean"
           },
           {
             "default": null,

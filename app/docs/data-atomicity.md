@@ -514,24 +514,36 @@ transaction's level.
   still `sending` at the attempt count of its claim; a late failure from a
   worker whose lease was recovered writes no state and no event. Every lease
   recovery in `claimBatch` raises the attempt count by one, also above the
-  attempt limit of the calling process; the limit decides only whether the row
-  becomes `queued` or `failed`. A recovered row of an erased owner that can
+  attempt limit of the calling process; the recovered row becomes `queued`, then the bounded claim sweep closes an
+  exhausted ambiguous row as `failed` with a failure event in the same transaction. A recovered row of an erased owner that can
   still be cancelled is cancelled in the same transaction instead and is not
   claimed again. Two claims of one row therefore never share an attempt count,
   even when processes run with different limits. Waiting provider refusals use
   `queued`; definite rejection, age expiry and exhausted ambiguous attempts use
-  `failed`. The nullable ambiguity marker settles with the fenced failure write;
-  claims set a conservative in-flight guard and expired leases preserve it.
+  `failed`. The nullable integer `clean_through_attempt` settles with the fenced failure
+  write. A prior attempt is clean only when this proof equals `attempts`; claims
+  clear it and expired leases leave it NULL. An old worker that increments
+  `attempts` cannot leave a matching proof behind. Zero attempts remain clean.
   Clean refusals may exceed the cap only while no ambiguity is known. A terminal
   failure keeps its real attempt number and a far-future due time, preventing
   older workers from reviving it below their cap. `deferTenant` moves only due,
-  unclaimed ordinary waiting rows of that workspace after its provider refuses
-  safely or its lifetime platform starter pool refuses admission. It does not
+  unclaimed ordinary waiting rows sharing that workspace route after an
+  account-scoped refusal. Missing required integration matches only required
+  rows; exhausted lifetime starter-pool admission matches only pool-eligible
+  rows; workspace-provider refusal matches both ordinary kinds. Message-scoped
+  refusals never group siblings. It does not
   increment their attempts or restore erased rows. Both this update and the
   same-pass claim exclusion exempt auth-bearing kinds from the shared routing
   classification: those messages always use the platform transport and bypass
   pool admission. Pool refusal is a clean `blocked` result without provider
-  submission; pool limits and accounting stay unchanged.
+  submission; pool limits and accounting stay unchanged. Pending lookups exclude
+  terminal failures identified by the far-future due time, including those
+  below the cap; lists retain their `failed` status. Erasure still cancels and
+  scrubs failed owned sends, including legacy failures, so raising a cap cannot
+  restore an erased message. Claims end uncertain queued rows already at or
+  above a lowered cap without another send or attempt increment. Blocked-history
+  metadata retains only a validated non-personal failure kind and retryable
+  flag after erasure, allowing first-block logging without retaining an address.
   See [Provider-aware dispatch](deliverability.md#transactional-provider-failures).
 - Hosted document drafts: `TenantDocumentRepository.saveDraft` and
   `TenantDocumentRepository.publishDraft` lock the document row before they

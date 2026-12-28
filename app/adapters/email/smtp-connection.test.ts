@@ -77,10 +77,13 @@ describe('real SMTP failure evidence', () => {
     expect(resendSendFailure(429, { name: 'rate_limit_exceeded' })).toMatchObject({ scope: 'account' });
     expect(sesSendFailure({ name: 'ThrottlingException' })).toMatchObject({ scope: 'account' });
     expect(sesSendFailure({ name: 'MessageRejected' })).toEqual({ kind: 'rejected' });
+    expect(sesSendFailure({ name: 'AccessDeniedException', $metadata: { httpStatusCode: 403 } })).toMatchObject({ scope: 'message' });
+    expect(resendSendFailure(403, { name: 'validation_error' })).toMatchObject({ scope: 'message' });
   });
 
   it('recognizes Gmail daily quota and authentication required', () => {
     expect(smtpSendFailure({ responseCode: 550, command: 'DATA', response: '550 5.4.5 Daily user sending limit exceeded' })).toMatchObject({ kind: 'retry_later', reason: 'daily_quota', scope: 'account' });
+    expect(smtpSendFailure({ responseCode: 550, command: 'DATA', response: '550 5.4.5 Daily SMTP relay limit exceeded for user' })).toMatchObject({ kind: 'retry_later', reason: 'daily_quota', scope: 'account' });
     expect(smtpSendFailure({ responseCode: 530, response: '530 5.7.0 Authentication Required' })).toMatchObject({ kind: 'blocked', scope: 'account' });
   });
 });

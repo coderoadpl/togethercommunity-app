@@ -32,7 +32,7 @@ beforeAll(async () => {
 afterAll(async () => { await database.close(); });
 beforeEach(async () => { await database.db.delete(emailOutbox); await database.db.delete(emailEvents); });
 
-type StoredState = { transport: TransactionalEmailTransport | null; status: 'queued' | 'sending' | 'sent' | 'failed'; attempts: number; hadAmbiguousSend: boolean | null; nextAttemptAt: string };
+type StoredState = { transport: TransactionalEmailTransport | null; status: 'queued' | 'sending' | 'sent' | 'failed'; attempts: number; cleanThroughAttempt: number | null; nextAttemptAt: string };
 const harness = async (repository: 'memory' | 'postgres', options: { payload?: EmailOutboxPayload; failures?: EmailSendFailure[]; attemptsCap?: number } = {}) => {
   const id = `retry-${String(++sequence)}`;
   const memoryEvents = new InMemoryEmailEventRepository();
@@ -57,7 +57,7 @@ const harness = async (repository: 'memory' | 'postgres', options: { payload?: E
     if (repository === 'memory') {
       const row = memory.items.find((item) => item.id === rowId);
       if (row === undefined) throw new Error('Missing outbox row');
-      return { ...row, hadAmbiguousSend: row.hadAmbiguousSend ?? null };
+      return { ...row, cleanThroughAttempt: row.cleanThroughAttempt ?? null };
     }
     const [row] = await database.db.select().from(emailOutbox).where(eq(emailOutbox.id, rowId));
     if (row === undefined) throw new Error('Missing outbox row');
@@ -83,7 +83,7 @@ const enqueueSibling = async (run: Awaited<ReturnType<typeof harness>>, input: {
   return id;
 };
 
-const rate: EmailSendFailure = { kind: 'retry_later', reason: 'rate' };
+const rate: EmailSendFailure = { kind: 'retry_later', reason: 'rate', scope: 'account' };
 const platformPort = () => ({
   send: vi.fn<EmailPort['send']>(async () => ok({ messageId: crypto.randomUUID() })),
   healthcheck: async () => ok({ healthy: true as const }),
@@ -113,6 +113,48 @@ const enqueueTransportSiblings = async (run: Awaited<ReturnType<typeof harness>>
 
 
 describe.each(['memory', 'postgres'] as const)('service provider retry policy (%s)', (repository) => {
+  it('documents the finite platform backlog delay without claiming next-pass fairness', async () => {
+    const run = await harness(repository);
+    for (let index = 0; index < 12; index += 1) await run.outbox.enqueue({ id: `${run.id}-backlog-${String(index)}`,
+      tenantId: 'retry-a', owner: { memberId: null, contactId: null }, to: 'recipient@example.test', payload, now: NOW });
+    const healthy = `${run.id}-healthy`;
+    await run.outbox.enqueue({ id: healthy, tenantId: 'retry-b', owner: { memberId: null, contactId: null }, to: 'healthy@example.test', payload,
+      now: new Date(Date.parse(NOW) + 1).toISOString() });
+    run.setNow(Date.parse(NOW) + 2);
+    run.send.mockImplementation(async (message) => message.tenantId === 'retry-a'
+      ? err({ ...emailSendError(internal('Platform refusal'), rate), details: { transport: 'platform' } })
+      : ok({ messageId: 'healthy', transport: 'platform' }));
+    for (let pass = 0; pass <= Math.floor(13 / 5); pass += 1) {
+      await dispatchEmailBatch({ ...run.deps, batchSize: 5 });
+      expect(await run.stateOf(healthy)).toMatchObject({ status: pass < Math.floor(13 / 5) ? 'queued' : 'sent' });
+    }
+  });
+
+  it('bounds a full-day clean wait to 99 provider calls and 400 history entries', async () => {
+    const run = await harness(repository, { failures: Array.from({ length: 100 }, () => rate) });
+    for (let attempt = 0; attempt < 100; attempt += 1) { await run.dispatch(); await run.due(); }
+    expect(run.send).toHaveBeenCalledTimes(99);
+    expect(await run.state()).toMatchObject({ status: 'failed', attempts: 100 });
+    expect(await run.events.listByRef('retry-a', 'transactional', run.id)).toHaveLength(400);
+    expect(run.logger.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs a first block after a rate refusal and its lowered-cap end without the address', async () => {
+    const run = await harness(repository, { failures: [rate, { kind: 'blocked', scope: 'account' }] });
+    if (repository === 'postgres') await database.db.update(emailOutbox).set({ redactedAt: NOW }).where(eq(emailOutbox.id, run.id));
+    const markFailed = run.outbox.markFailed.bind(run.outbox);
+    vi.spyOn(run.outbox, 'markFailed').mockImplementation(async (input) => {
+      const result = await markFailed(input);
+      return result.ok ? ok({ ...result.value, redacted: true }) : result;
+    });
+    await run.dispatch(); await run.due(); await run.dispatch();
+    expect(run.logger.error).toHaveBeenCalledTimes(1);
+    await run.mutate({ cleanThroughAttempt: null }); run.deps.attemptsCap = 1; await run.dispatch();
+    expect(run.logger.error).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(run.logger.error.mock.calls)).not.toContain('recipient@example.test');
+    expect(JSON.stringify(run.logger.error.mock.calls)).not.toContain('to=');
+  });
+
   it.each([1, 8])('isolates removed required transport from pool delivery (batch %i)', async (batchSize) => {
     const run = await harness(repository);
     if (repository === 'memory') {
@@ -120,6 +162,7 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
       if (row === undefined) throw new Error('Missing fixture');
       row.tenantTransportRequired = true;
     } else await database.db.update(emailOutbox).set({ tenantTransportRequired: true }).where(eq(emailOutbox.id, run.id));
+    await run.mutate({ transport: 'tenant-ses' });
     const sibling = await enqueueSibling(run, { required: false });
     const platform = platformPort();
     const email = createLayeredTransactionalEmailSender({ platform, pool: poolFixture(), platformLimit: 1000,
@@ -167,15 +210,20 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
     const run = await harness(repository, { failures: [rate], attemptsCap: 2 });
     await run.dispatch(); await run.due();
     const at = (await run.state()).nextAttemptAt;
+    const accepted = ['old-worker-accepted'];
+    run.send.mockImplementation(async () => { accepted.push('new-worker-accepted'); return ok({ messageId: 'new', transport: 'tenant-ses' }); });
+    const recoveredAt = new Date(Date.parse(at) + 960_000).toISOString();
+    const staleBefore = new Date(Date.parse(recoveredAt) - 900_000).toISOString();
     if (repository === 'postgres') {
       await database.db.execute(sql`update email_outbox set status = 'sending', next_attempt_at = ${at}::timestamptz where id = ${run.id} and status = 'queued' and attempts < 5`);
-      await database.db.execute(sql`update email_outbox set status = 'queued', attempts = attempts + 1 where id = ${run.id} and status = 'sending'`);
+      await database.db.execute(sql`update email_outbox set status = case when attempts + 1 >= 5 then 'failed' else 'queued' end, attempts = attempts + 1, next_attempt_at = ${recoveredAt}::timestamptz where id = ${run.id} and status = 'sending' and next_attempt_at < ${staleBefore}::timestamptz`);
     } else {
       await run.mutate({ status: 'sending' });
       await run.mutate({ status: 'queued', attempts: 2 });
     }
-    await run.dispatch();
+    run.setNow(Date.parse(recoveredAt)); await run.dispatch();
     expect(run.send).toHaveBeenCalledTimes(1);
+    expect(accepted).toEqual(['old-worker-accepted']);
     expect(await run.state()).toMatchObject({ status: 'failed', attempts: 2 });
   });
 
@@ -191,7 +239,7 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
   });
 
   it('logs the first block and terminal end but not repeated blocked attempts', async () => {
-    const run = await harness(repository, { failures: Array.from({ length: 10 }, () => ({ kind: 'blocked' })) });
+    const run = await harness(repository, { failures: Array.from({ length: 10 }, () => ({ kind: 'blocked', scope: 'account' })) });
     for (let attempt = 0; attempt < 4; attempt += 1) { await run.dispatch(); await run.due(); }
     expect(run.logger.error).toHaveBeenCalledTimes(1);
     run.setNow(Date.parse(NOW) + 86_400_000); await run.dispatch();
@@ -200,7 +248,7 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
   });
 
   it.each((['ses', 'smtp', 'resend'] as const).flatMap((transport) =>
-    [rate, { kind: 'retry_later', reason: 'daily_quota' } as const, { kind: 'blocked' } as const].flatMap((failure) =>
+    [rate, { kind: 'retry_later', reason: 'daily_quota', scope: 'account' } as const, { kind: 'blocked', scope: 'account' } as const].flatMap((failure) =>
       [1, 8].map((batchSize) => ({ transport, failure, batchSize })))))('keeps platform auth mail outside $transport deferral for $failure with batch $batchSize', async ({ transport, failure, batchSize }) => {
     const run = await harness(repository);
     const { ordinaryId, authIds } = await enqueueTransportSiblings(run);
@@ -216,7 +264,7 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
     expect(own.send).toHaveBeenCalledTimes(1);
     expect(pool.reserve).not.toHaveBeenCalled();
     expect(pool.recordCapExemptSend).toHaveBeenCalledTimes(authIds.length);
-    expect(await run.state()).toMatchObject({ status: 'queued', attempts: 1, hadAmbiguousSend: false });
+    expect(await run.state()).toMatchObject({ status: 'queued', attempts: 1, cleanThroughAttempt: 1 });
     const ordinary = await run.stateOf(ordinaryId);
     expect(ordinary).toMatchObject({ status: 'queued', attempts: 0 });
     expect(ordinary.nextAttemptAt).toBe((await run.state()).nextAttemptAt);
@@ -236,13 +284,13 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
       transports: orderedEmailTransports({ resolve: async (_tenantId, selected) => configured && selected === 'ses' ? own : null }) });
     const dispatch = () => dispatchEmailBatch({ ...run.deps, email, batchSize });
     await dispatch();
-    expect(await run.state()).toMatchObject({ status: 'queued', attempts: 1, hadAmbiguousSend: false });
+    expect(await run.state()).toMatchObject({ status: 'queued', attempts: 1, cleanThroughAttempt: 1 });
     for (let pass = 0; pass < (batchSize === 1 ? authIds.length : 0); pass += 1) await dispatch();
     expect(platform.send).toHaveBeenCalledTimes(authIds.length);
     expect(pool.recordCapExemptSend).toHaveBeenCalledTimes(authIds.length);
     for (let attempt = 2; attempt <= 9; attempt += 1) {
       await run.due(); await dispatch();
-      expect(await run.state()).toMatchObject({ status: 'queued', attempts: attempt, hadAmbiguousSend: false });
+      expect(await run.state()).toMatchObject({ status: 'queued', attempts: attempt, cleanThroughAttempt: attempt });
     }
     expect(pool.reserve).toHaveBeenCalledTimes(9);
     expect(pool.settle).not.toHaveBeenCalled();
@@ -251,7 +299,7 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
     for (const id of authIds) expect(await run.stateOf(id)).toMatchObject({ status: 'sent', transport: 'platform' });
     configured = true;
     await run.due(); await dispatch(); await dispatch();
-    expect(await run.state()).toMatchObject({ status: 'sent', attempts: 9, hadAmbiguousSend: false });
+    expect(await run.state()).toMatchObject({ status: 'sent', attempts: 9, cleanThroughAttempt: 9 });
     expect(await run.stateOf(ordinaryId)).toMatchObject({ status: 'sent', attempts: 0 });
     expect(own.send).toHaveBeenCalledTimes(2);
     expect(platform.send).toHaveBeenCalledTimes(authIds.length);
@@ -262,7 +310,7 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
     const run = await harness(repository, { failures: Array.from({ length: 10 }, () => rate) });
     for (let attempt = 1; attempt <= 10; attempt += 1) {
       expect((await run.dispatch()).ok).toBe(true);
-      expect(await run.state()).toMatchObject({ status: 'queued', attempts: attempt, hadAmbiguousSend: false });
+      expect(await run.state()).toMatchObject({ status: 'queued', attempts: attempt, cleanThroughAttempt: attempt });
       expect(await run.outbox.hasPendingForTenant?.('retry-a')).toBe(true);
       await run.due();
     }
@@ -274,35 +322,35 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
     expect(new Set(events.map((event) => event.id)).size).toBe(events.length);
   });
 
-  it.each([rate, { kind: 'blocked' } as const, { kind: 'retry_later', reason: 'daily_quota' } as const].flatMap((clean) =>
+  it.each([rate, { kind: 'blocked', scope: 'account' } as const, { kind: 'retry_later', reason: 'daily_quota', scope: 'account' } as const].flatMap((clean) =>
     [0, 1, 2, 3, 4, 5, 6].map((position) => ({ clean, position }))))('permanently bounds attempts after ambiguity at $position mixed with $clean', async ({ position, clean }) => {
     const failures: EmailSendFailure[] = Array.from({ length: 12 }, (_, index) => index === position ? { kind: 'ambiguous' } : clean);
     const run = await harness(repository, { failures });
     const maximum = Math.max(5, position + 1);
     for (let index = 0; index < maximum; index += 1) { await run.dispatch(); await run.due(); }
-    expect(await run.state()).toMatchObject({ status: 'failed', attempts: maximum, hadAmbiguousSend: true });
+    expect(await run.state()).toMatchObject({ status: 'failed', attempts: maximum, cleanThroughAttempt: null });
     run.deps.attemptsCap = 20;
     run.setNow(Date.parse(NOW) + 10 * 3_600_000);
     await run.dispatch();
     expect(run.send).toHaveBeenCalledTimes(maximum);
   });
 
-  it('re-reads repaired credentials after minutes and logs each blocked response', async () => {
-    const run = await harness(repository, { failures: [{ kind: 'blocked' }, { kind: 'blocked' }] });
+  it('re-reads repaired credentials after minutes and logs the first blocked response', async () => {
+    const run = await harness(repository, { failures: [{ kind: 'blocked', scope: 'account' }, { kind: 'blocked', scope: 'account' }] });
     await run.dispatch();
     expect(Date.parse((await run.state()).nextAttemptAt)).toBe(Date.parse(NOW) + 60_000);
     await run.due(); await run.dispatch();
     expect(Date.parse((await run.state()).nextAttemptAt)).toBe(Date.parse(NOW) + 180_000);
     await run.due(); await run.dispatch();
     expect(run.send).toHaveBeenCalledTimes(3);
-    expect(run.logger.error).toHaveBeenCalledTimes(2);
-    expect(await run.state()).toMatchObject({ status: 'sent', hadAmbiguousSend: false });
+    expect(run.logger.error).toHaveBeenCalledTimes(1);
+    expect(await run.state()).toMatchObject({ status: 'sent', cleanThroughAttempt: 2 });
   });
 
   it('terminates definite rejection without resetting or inflating its attempt number', async () => {
     const run = await harness(repository, { failures: [{ kind: 'rejected' }] });
     await run.dispatch();
-    expect(await run.state()).toMatchObject({ status: 'failed', attempts: 1, hadAmbiguousSend: false });
+    expect(await run.state()).toMatchObject({ status: 'failed', attempts: 1, cleanThroughAttempt: 1 });
     run.setNow(Date.parse(NOW) + 86_400_000); await run.dispatch();
     expect(run.send).toHaveBeenCalledTimes(1);
   });
@@ -350,7 +398,7 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
     expect(first).toMatchObject({ ok: true, value: [{ id: run.id, attempts: 0 }] });
     const later = new Date(Date.parse(NOW) + 960_000).toISOString();
     const second = await run.outbox.claimBatch({ now: later, limit: 1, attemptsCap: 3, runId: 'worker-b' });
-    expect(second).toMatchObject({ ok: true, value: [{ id: run.id, attempts: 1, hadAmbiguousSend: true }] });
+    expect(second).toMatchObject({ ok: true, value: [{ id: run.id, attempts: 1, cleanThroughAttempt: null }] });
     const fail = (attempts: number) => run.outbox.markFailed({ id: run.id, attempts, failedAt: later, nextAttemptAt: later,
       error: 'Lost answer', errorCode: 'internal', transport: 'tenant-ses', runId: 'worker-a' });
     await fail(1);
@@ -358,7 +406,7 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
     await fail(2);
     expect(await run.state()).toMatchObject({ attempts: 2, status: 'failed' });
     expect(await run.outbox.claimBatch({ now: later, limit: 1, attemptsCap: 2, runId: 'lower-cap' })).toEqual(ok([]));
-    expect(await run.outbox.claimBatch({ now: later, limit: 1, attemptsCap: 5, runId: 'higher-cap' })).toMatchObject({ ok: true, value: [{ attempts: 2, hadAmbiguousSend: true }] });
+    expect(await run.outbox.claimBatch({ now: later, limit: 1, attemptsCap: 5, runId: 'higher-cap' })).toMatchObject({ ok: true, value: [{ attempts: 2, cleanThroughAttempt: null }] });
   });
 
   it('checks age again after an awaited rendered event, immediately before sending', async () => {
@@ -390,11 +438,11 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
     await run.due(); await run.dispatch();
     expect(Date.parse((await run.state()).nextAttemptAt)).toBe(Date.parse(NOW) + 4000);
     await run.due(); await run.dispatch();
-    expect(await run.state()).toMatchObject({ status: 'sent', hadAmbiguousSend: true });
+    expect(await run.state()).toMatchObject({ status: 'sent', cleanThroughAttempt: null });
   });
 
   it('closes a quota wait at the age deadline without one last provider call', async () => {
-    const run = await harness(repository, { failures: [{ kind: 'retry_later', reason: 'daily_quota' }] });
+    const run = await harness(repository, { failures: [{ kind: 'retry_later', reason: 'daily_quota', scope: 'account' }] });
     run.setNow(Date.parse(NOW) + 24 * 3_600_000 - 60_000);
     await run.dispatch();
     expect(Date.parse((await run.state()).nextAttemptAt)).toBe(Date.parse(NOW) + 24 * 3_600_000);
@@ -408,15 +456,15 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
     await run.outbox.claimBatch({ now: NOW, limit: 1, attemptsCap: 5, runId: 'old-claim' });
     const later = new Date(Date.parse(NOW) + 960_000).toISOString();
     await run.outbox.claimBatch({ now: later, limit: 1, attemptsCap: 5, runId: 'new-claim' });
-    await run.outbox.markSent({ id: run.id, sentAt: later, sesMessageId: 'late-acceptance', transport: 'tenant-ses', runId: 'old-claim', claimedAttempts: 0, hadAmbiguousSend: false });
-    expect(await run.state()).toMatchObject({ status: 'sent', attempts: 1, hadAmbiguousSend: true });
+    await run.outbox.markSent({ id: run.id, sentAt: later, sesMessageId: 'late-acceptance', transport: 'tenant-ses', runId: 'old-claim', claimedAttempts: 0, cleanThroughAttempt: 0 });
+    expect(await run.state()).toMatchObject({ status: 'sent', attempts: 1, cleanThroughAttempt: null });
   });
 
-  it('treats a NULL legacy flag with previous attempts as permanently ambiguous', async () => {
+  it('treats a NULL legacy proof with previous attempts as permanently ambiguous', async () => {
     const run = await harness(repository, { failures: [rate] });
-    await run.mutate({ attempts: 4, hadAmbiguousSend: null });
+    await run.mutate({ attempts: 4, cleanThroughAttempt: null });
     await run.dispatch();
-    expect(await run.state()).toMatchObject({ status: 'failed', attempts: 5, hadAmbiguousSend: true });
+    expect(await run.state()).toMatchObject({ status: 'failed', attempts: 5, cleanThroughAttempt: null });
     await run.dispatch(); expect(run.send).toHaveBeenCalledTimes(1);
   });
 
@@ -448,7 +496,7 @@ it('old claim SQL skips a new claim and above-cap waiting rows, but can still cl
   });
   await run.outbox.claimBatch({ now: NOW, limit: 1, attemptsCap: 5, runId: 'new-worker' });
   expect(await oldClaim()).toEqual([]);
-  await run.mutate({ status: 'queued', attempts: 6, hadAmbiguousSend: false, nextAttemptAt: NOW });
+  await run.mutate({ status: 'queued', attempts: 6, cleanThroughAttempt: 6, nextAttemptAt: NOW });
   expect(await oldClaim()).toEqual([]);
   await run.mutate({ attempts: 1 });
   expect(await oldClaim()).toEqual([expect.objectContaining({ id: run.id, attempts: 1, payload })]);

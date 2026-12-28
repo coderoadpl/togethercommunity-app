@@ -1,7 +1,7 @@
-import { and, eq, inArray, isNotNull, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
+import { and, eq, gte, ne, inArray, isNotNull, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
 
 import { scrubErasedEmailEvent } from '#core/domain/email-event-erasure.js';
-import { appError, emailEventSchema, err, emailOutboxPayloadSchema, internal, isTransactionalSuppressionReason, ok, AUTH_BEARING_EMAIL_KINDS, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
+import { appError, emailEventSchema, err, emailOutboxPayloadSchema, internal, isTransactionalSuppressionReason, ok, EMAIL_TERMINAL_NEXT_ATTEMPT, AUTH_BEARING_EMAIL_KINDS, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
 import type { EmailOutboxItem, EnrollmentEmailOutboxRepository, EnrollmentTransactionPort, PlatformAuthSendLog, PlatformTransactionalPool } from '#core/server/index.js';
 import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.js';
 
@@ -157,12 +157,13 @@ export const createEmailOutboxRepository = (
 ): EnrollmentEmailOutboxRepository => ({
   deferTenant: async (tenantId, input) => {
     await db.update(emailOutbox).set({ nextAttemptAt: input.nextAttemptAt, status: 'queued',
-      hadAmbiguousSend: sql`case when ${emailOutbox.status} = 'failed' then true else ${emailOutbox.hadAmbiguousSend} end`,
+      cleanThroughAttempt: sql`case when ${emailOutbox.status} = 'failed' then null else ${emailOutbox.cleanThroughAttempt} end`,
     }).where(and(
       eq(emailOutbox.tenantId, tenantId), lte(emailOutbox.nextAttemptAt, input.now),
       lt(emailOutbox.attempts, 2_147_483_647), dispatchableKinds,
       notInArray(emailOutbox.kind, AUTH_BEARING_EMAIL_KINDS),
-      or(eq(emailOutbox.status, 'queued'), and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, input.attemptsCap))),
+      input.tenantTransportRequired === undefined ? undefined : eq(emailOutbox.tenantTransportRequired, input.tenantTransportRequired),
+      or(eq(emailOutbox.status, 'queued'), and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, input.attemptsCap), lt(emailOutbox.nextAttemptAt, EMAIL_TERMINAL_NEXT_ATTEMPT))),
     ));
   },
   hasPurchaseConfirmation: async (tenantId, { orderId, outboxId }) => {
@@ -246,14 +247,14 @@ export const createEmailOutboxRepository = (
   },
   claimBatch: async (input) => {
     try {
-      const rows = await db.transaction(async (tx) => {
+      const outcome = await db.transaction(async (tx) => {
         const staleBefore = new Date(Date.parse(input.now) - 15 * 60 * 1000).toISOString();
         const recovered = await tx
           .update(emailOutbox)
           .set({
-            status: sql`case when ${emailOutbox.attempts} + 1 >= ${input.attemptsCap} then 'failed' else 'queued' end`,
+            status: 'queued',
             attempts: sql`${emailOutbox.attempts} + 1`,
-            hadAmbiguousSend: true,
+            cleanThroughAttempt: null,
             nextAttemptAt: input.now,
           })
           .where(and(
@@ -262,6 +263,25 @@ export const createEmailOutboxRepository = (
           ))
           .returning({ id: emailOutbox.id });
         await cancelErasedOwnerOutboxSends(tx, recovered.map((row) => row.id), input.now);
+        const capped = await tx.select({ id: emailOutbox.id, tenantId: emailOutbox.tenantId, attempts: emailOutbox.attempts })
+          .from(emailOutbox).where(and(eq(emailOutbox.status, 'queued'), dispatchableKinds,
+            lt(emailOutbox.attempts, 2_147_483_647),
+            or(gte(emailOutbox.attempts, 2_147_483_646), and(gte(emailOutbox.attempts, input.attemptsCap),
+              sql`${emailOutbox.cleanThroughAttempt} is distinct from ${emailOutbox.attempts}`)),
+          )).orderBy(emailOutbox.id).limit(input.limit).for('update', { skipLocked: true });
+        const erasedCapped = await cancelErasedOwnerOutboxSends(tx, capped.map((row) => row.id), input.now);
+        for (const row of capped) {
+          if (erasedCapped.has(row.id)) continue;
+          await tx.update(emailOutbox).set({ status: 'failed', nextAttemptAt: EMAIL_TERMINAL_NEXT_ATTEMPT,
+            lastError: 'Email outbox ambiguous attempt budget exhausted', lastErrorCode: 'internal', cleanThroughAttempt: null,
+          }).where(eq(emailOutbox.id, row.id));
+          if (row.tenantId !== null) await tx.insert(emailEvents).values(emailEventSchema.parse({
+            id: `${row.id}:failed:${String(row.attempts)}:cap`, tenantId: row.tenantId, mailKind: 'transactional', refId: row.id,
+            type: 'failed', occurredAt: input.now, createdAt: input.now,
+            meta: { error: 'Email outbox ambiguous attempt budget exhausted', errorCode: 'internal', attempt: row.attempts,
+              reason: 'attempts_cap', retryable: false, runId: input.runId },
+          })).onConflictDoNothing();
+        }
         const candidates = await tx
           .select({
             id: emailOutbox.id,
@@ -270,7 +290,7 @@ export const createEmailOutboxRepository = (
             payload: emailOutbox.payload,
             attempts: emailOutbox.attempts,
             createdAt: emailOutbox.createdAt,
-            hadAmbiguousSend: emailOutbox.hadAmbiguousSend,
+            cleanThroughAttempt: emailOutbox.cleanThroughAttempt,
             status: emailOutbox.status,
             sesMessageId: emailOutbox.sesMessageId,
             transport: emailOutbox.transport,
@@ -283,13 +303,14 @@ export const createEmailOutboxRepository = (
           .where(
             and(
               or(
-                and(eq(emailOutbox.status, 'queued'), or(eq(emailOutbox.hadAmbiguousSend, false), lt(emailOutbox.attempts, input.attemptsCap))),
-                and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, input.attemptsCap)),
+                and(eq(emailOutbox.status, 'queued'), or(eq(emailOutbox.cleanThroughAttempt, emailOutbox.attempts), lt(emailOutbox.attempts, input.attemptsCap))),
+                and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, input.attemptsCap), lt(emailOutbox.nextAttemptAt, EMAIL_TERMINAL_NEXT_ATTEMPT)),
               ),
               lt(emailOutbox.attempts, 2_147_483_646),
               lte(emailOutbox.nextAttemptAt, input.now),
               dispatchableKinds,
-              input.excludedTenantIds?.length ? or(inArray(emailOutbox.kind, AUTH_BEARING_EMAIL_KINDS), isNull(emailOutbox.tenantId), notInArray(emailOutbox.tenantId, input.excludedTenantIds)) : undefined,
+              ...(input.excludedRoutes ?? []).map((route) => or(inArray(emailOutbox.kind, AUTH_BEARING_EMAIL_KINDS), isNull(emailOutbox.tenantId),
+                ne(emailOutbox.tenantId, route.tenantId), route.tenantTransportRequired === undefined ? undefined : ne(emailOutbox.tenantTransportRequired, route.tenantTransportRequired))),
               input.excludedIds?.length ? notInArray(emailOutbox.id, input.excludedIds) : undefined,
             ),
           )
@@ -302,7 +323,7 @@ export const createEmailOutboxRepository = (
         if (ids.length > 0) {
           await tx
             .update(emailOutbox)
-            .set({ status: 'sending', nextAttemptAt: input.now, hadAmbiguousSend: true })
+            .set({ status: 'sending', nextAttemptAt: input.now, cleanThroughAttempt: null })
             .where(inArray(emailOutbox.id, ids));
           const lifecycle = claimed.flatMap((row) => row.tenantId === null
             ? []
@@ -330,12 +351,13 @@ export const createEmailOutboxRepository = (
               ]);
           if (lifecycle.length > 0) await tx.insert(emailEvents).values(lifecycle);
         }
-        return claimed;
+        return { claimed, ended: capped.filter((row) => !erasedCapped.has(row.id)) };
       }, { isolationLevel: 'read committed' });
-      const items: EmailOutboxItem[] = rows.map((row) => ({
+      for (const row of outcome.ended) input.onTerminal?.({ id: row.id, attempts: row.attempts });
+      const items: EmailOutboxItem[] = outcome.claimed.map((row) => ({
         ...row,
         createdAt: new Date(row.createdAt).toISOString(),
-        hadAmbiguousSend: row.status === 'failed' || (row.hadAmbiguousSend ?? row.attempts > 0),
+        cleanThroughAttempt: row.status === 'failed' ? null : row.cleanThroughAttempt,
         deliveryOccurredAt: row.deliveryOccurredAt === null
           ? null
           : new Date(row.deliveryOccurredAt).toISOString(),
@@ -352,8 +374,8 @@ export const createEmailOutboxRepository = (
         if (scope?.tenantId != null) await lockEmailEventErasure(tx, scope.tenantId);
         const [row] = await tx.update(emailOutbox).set({
           status: 'sent',
-          ...(input.claimedAttempts === undefined || input.hadAmbiguousSend === undefined ? {} : {
-            hadAmbiguousSend: sql`case when ${emailOutbox.status} = 'sending' and ${emailOutbox.attempts} = ${input.claimedAttempts} then ${input.hadAmbiguousSend} else ${emailOutbox.hadAmbiguousSend} end`,
+          ...(input.claimedAttempts === undefined || input.cleanThroughAttempt === undefined ? {} : {
+            cleanThroughAttempt: sql`case when ${emailOutbox.status} = 'sending' and ${emailOutbox.attempts} = ${input.claimedAttempts} then ${input.cleanThroughAttempt} else ${emailOutbox.cleanThroughAttempt} end`,
           }),
           sentAt: input.sentAt,
           sesMessageId: input.sesMessageId,
@@ -401,14 +423,14 @@ export const createEmailOutboxRepository = (
   },
   markFailed: async (input) => {
     try {
-      const redacted = await db.transaction(async (tx) => {
+      const outcome = await db.transaction(async (tx) => {
         const [scope] = await tx.select({ tenantId: emailOutbox.tenantId }).from(emailOutbox).where(eq(emailOutbox.id, input.id));
         if (scope?.tenantId != null) await lockEmailEventErasure(tx, scope.tenantId);
         const claimedAttempts = input.attempts - 1;
         const [row] = await tx.update(emailOutbox).set({
           status: input.retryable === true ? 'queued' : 'failed',
           attempts: input.attempts,
-          ...(input.hadAmbiguousSend === undefined ? {} : { hadAmbiguousSend: input.hadAmbiguousSend }),
+          ...(input.cleanThroughAttempt === undefined ? {} : { cleanThroughAttempt: input.cleanThroughAttempt }),
           nextAttemptAt: input.nextAttemptAt,
           lastError: sql`case when ${ownedSendRedaction(tx, emailOutbox)} then null else ${input.error}::text end`,
           lastErrorCode: input.errorCode,
@@ -419,7 +441,13 @@ export const createEmailOutboxRepository = (
           tenantId: emailOutbox.tenantId,
           redacted: ownedSendRedaction(tx, emailOutbox),
         });
-        if (row === undefined) return true;
+        if (row === undefined) return { redacted: true };
+        const priorBlocks = input.failureKind === 'blocked' && row.tenantId !== null
+          ? await tx.select({ id: emailEvents.id }).from(emailEvents).where(and(eq(emailEvents.tenantId, row.tenantId),
+              eq(emailEvents.mailKind, 'transactional'), eq(emailEvents.refId, input.id), eq(emailEvents.type, 'failed'),
+              sql`${emailEvents.meta}->>'failureKind' = 'blocked'`,
+            )).limit(1) : [];
+        const firstBlocked = input.failureKind === 'blocked' && (row.tenantId === null ? input.attempts === 1 : priorBlocks.length === 0);
         const cancelledNow = row.tenantId === null
           ? new Set<string>()
           : await cancelErasedOwnerOutboxSends(tx, [input.id], input.failedAt);
@@ -435,6 +463,8 @@ export const createEmailOutboxRepository = (
             meta: {
               error: input.error,
               errorCode: input.errorCode,
+              ...(input.failureKind === undefined ? {} : { failureKind: input.failureKind }),
+              retryable: input.retryable === true,
               attempt: input.attempts,
               ...(input.transport === null ? {} : { transport: input.transport }),
               runId: input.runId,
@@ -443,9 +473,9 @@ export const createEmailOutboxRepository = (
           });
           await tx.insert(emailEvents).values(scrubbed ? scrubErasedEmailEvent(event) : event);
         }
-        return scrubbed;
+        return { redacted: scrubbed, firstBlocked };
       }, { isolationLevel: 'read committed' });
-      return ok({ redacted });
+      return ok(outcome);
     } catch (cause) {
       return { ok: false, error: internal(`Could not mark email failed: ${safeErrorMessage(cause)}`) };
     }
@@ -505,7 +535,7 @@ export const createEmailOutboxRepository = (
         or(
           eq(emailOutbox.status, 'queued'),
           eq(emailOutbox.status, 'sending'),
-          and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, attemptsCap)),
+          and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, attemptsCap), lt(emailOutbox.nextAttemptAt, EMAIL_TERMINAL_NEXT_ATTEMPT)),
         ),
         dispatchableKinds,
       ))

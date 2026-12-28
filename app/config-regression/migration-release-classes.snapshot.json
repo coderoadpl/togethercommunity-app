@@ -217,5 +217,5 @@
   "0215_studio_reachability.sql": "additive-safe",
   "0216_free_checkout_fulfilments.sql": "alone",
   "0217_campaign_run_number.sql": "additive-safe",
-  "0218_email_outbox_ambiguous_send.sql": "additive-safe"
+  "0218_email_outbox_clean_attempt.sql": "additive-safe"
 }

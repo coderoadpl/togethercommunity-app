@@ -337,13 +337,13 @@ it('keeps the cancellation when a recovered send settles late with a failure', a
 
 it('cancels a provider-deferred queued send above the attempt cap without restoring it', async () => {
   const { tenantId, memberId, row } = await setup('provider-deferred');
-  await database.db.insert(emailOutbox).values({ ...row, attempts: 8, hadAmbiguousSend: false });
+  await database.db.insert(emailOutbox).values({ ...row, attempts: 8, cleanThroughAttempt: 8 });
   const repo = createEmailOutboxRepository(database.db);
   expect(await repo.claimBatch({ now: queuedAt, limit: 100, attemptsCap: 5, runId: 'provider-worker' }))
     .toMatchObject({ ok: true, value: expect.arrayContaining([expect.objectContaining({ id: row.id, attempts: 8 })]) });
   expect((await repo.markFailed({ id: row.id, attempts: 9, nextAttemptAt: '2026-11-28T02:00:00.000Z', failedAt: queuedAt,
-    error: 'Daily message quota exceeded.', errorCode: 'rate_limited', transport: 'tenant-ses', runId: 'provider-worker', retryable: true, hadAmbiguousSend: false })).ok).toBe(true);
-  expect(await send(row.id)).toMatchObject({ status: 'queued', attempts: 9, hadAmbiguousSend: false });
+    error: 'Daily message quota exceeded.', errorCode: 'rate_limited', transport: 'tenant-ses', runId: 'provider-worker', retryable: true, cleanThroughAttempt: 9 })).ok).toBe(true);
+  expect(await send(row.id)).toMatchObject({ status: 'queued', attempts: 9, cleanThroughAttempt: 9 });
   expect(await erase(tenantId, memberId)).toMatchObject({ alreadyDeleted: false });
   expect(await send(row.id)).toMatchObject(terminal);
   expect(await repo.hasPendingForTenant?.(tenantId)).toBe(false);

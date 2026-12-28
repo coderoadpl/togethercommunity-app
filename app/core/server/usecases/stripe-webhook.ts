@@ -67,6 +67,7 @@ import { ensureMember } from './ensure-member.js';
 import { fulfillEnrollment, queueCheckoutConfirmation, type FulfillEnrollmentDeps } from './fulfill-enrollment.js';
 import { tenantStaffRecipients } from './tenant-staff-recipients.js';
 import { validateCouponForCheckout } from './coupon-checkout.js';
+import { verifyCheckoutPriceEvidence } from './checkout-price-evidence.js';
 import { commitCheckoutStock } from './stock.js';
 import {
   appendOrder,
@@ -628,6 +629,23 @@ const applyCheckoutCompleted = async (
       ? nextPeriodEnd(deps.clock.nowIso(), price.interval ?? 'month')
       : null;
   const couponContext = event.mode === 'test' ? null : await couponPaymentContext(tenant, event, deps);
+  if (event.checkoutSession.amountTotalCents === 0 || event.checkoutSession.paymentStatus === 'no_payment_required') {
+    if (event.checkoutSession.amountTotalCents !== 0) return err(validation('A payment-free checkout must have a zero total'));
+    const lines = snapshot === null ? [{
+      productId: metadata.productId,
+      ...(price === null ? {} : { priceId: price.id }),
+      grossCents: couponContext?.session.originalCents ?? event.checkoutSession.discountTotalCents ?? 0,
+    }] : productLines(snapshot.lines);
+    const currency = snapshot?.currency ?? price?.currency ?? '';
+    const evidence = await verifyCheckoutPriceEvidence(tenant.id, lines, currency, deps.prices);
+    if (!evidence.ok) return evidence;
+    const grossCents = lines.reduce((sum, line) => sum + line.grossCents, 0);
+    if (grossCents > 0 && (couponContext === null || couponContext.session.finalCents !== 0 ||
+      couponContext.session.originalCents !== grossCents || couponContext.session.discountCents !== grossCents ||
+      event.checkoutSession.discountTotalCents !== grossCents || !await couponStillAttributable(tenant, couponContext, snapshot, deps))) {
+      return err(validation('A payment-free checkout requires a full validated discount or zero configured prices'));
+    }
+  }
   const choice = await checkoutInvoiceChoice(tenant.id, event, deps);
   const { billing } = choice;
   const invoiceRequestedField = choice.invoiceRequested === null ? {} : { invoiceRequested: choice.invoiceRequested };
@@ -718,9 +736,7 @@ const applyCheckoutCompleted = async (
         amountCents:
           event.checkoutSession.amountTotalCents ??
           couponContext?.session.finalCents ??
-          price?.amountCents ??
-          product?.priceCents ??
-          0,
+          (snapshot === null ? price?.amountCents ?? 0 : snapshot.lines.reduce((sum, line) => sum + line.grossCents, 0) - (event.checkoutSession.discountTotalCents ?? 0)),
         currency:
           snapshot?.currency ??
           couponContext?.session.currency ??

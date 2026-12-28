@@ -91,6 +91,8 @@ const recurringPrice: ProductPrice = {
   createdAt: '2026-07-01T00:00:00.000Z',
 };
 
+const oneTimePrice: ProductPrice = { ...recurringPrice, id: 'price-one-time', kind: 'one_time', interval: null };
+
 const checkoutDeps = (): CheckoutDeps => ({
   paymentSource: workspaceOnlyPaymentSource,
   products: {
@@ -104,7 +106,7 @@ const checkoutDeps = (): CheckoutDeps => ({
   },
   prices: {
     listByProduct: async () => [],
-    listActiveByProducts: async () => [],
+    listActiveByProducts: async () => [oneTimePrice],
     findById: async () => null,
     create: async () => undefined,
     setActive: async () => null,
@@ -394,7 +396,7 @@ describe('createCheckoutSession', () => {
       },
       prices: {
         listByProduct: async () => [],
-        listActiveByProducts: async () => [],
+        listActiveByProducts: async () => [oneTimePrice],
         findById: async () => null,
         create: async () => undefined,
         setActive: async () => null,
@@ -526,7 +528,7 @@ it.each([false, true])('starts an unlisted zero-price checkout without Stripe (e
     {
       ...base,
       products: { ...base.products, findById: async () => freeProduct },
-      prices: { ...base.prices, findById: async () => price },
+      prices: { ...base.prices, listActiveByProducts: async () => [price], findById: async () => price },
       tenantSecrets: { ...base.tenantSecrets, findByKey: async () => null },
       payment: { ...base.payment, createCheckoutSession: createSession },
     },
@@ -541,7 +543,8 @@ it('requires an email for a free checkout', async () => {
   const base = checkoutDeps();
   const result = await (await import('./checkout.js')).createCheckoutSession(
     tenant, 'https://alpha.example.com', { productId: product.id },
-    { ...base, products: { ...base.products, findById: async () => ({ ...product, priceCents: 0 }) } },
+    { ...base, products: { ...base.products, findById: async () => ({ ...product, priceCents: 0 }) },
+      prices: { ...base.prices, listActiveByProducts: async () => [{ ...oneTimePrice, amountCents: 0 }] } },
   );
   expect(result).toMatchObject({ ok: false, error: { code: 'validation' } });
 });
@@ -567,7 +570,7 @@ it('records the sandbox session as a pending test order before returning its URL
   const create = vi.fn(base.payment.createCheckoutSession);
   const { startCheckoutSession } = await import('./checkout.js');
   const result = await startCheckoutSession(tenant, 'https://alpha.example.com',
-    { productId: product.id, invoiceRequested: false, email: 'staff@example.test', attribution: { utmSource: 'meta', fbclid: 'X' } }, { product, price: null }, {
+    { productId: product.id, invoiceRequested: false, email: 'staff@example.test', attribution: { utmSource: 'meta', fbclid: 'X' } }, { product, price: oneTimePrice }, {
       ...base, payment: { ...base.payment, createCheckoutSession: create },
       ids: { nextId: () => 'order-test' }, clock: { nowIso: () => '2026-09-12T12:00:00.000Z' },
       orders: { create: async (_tenantId, order) => { recorded.push(order); }, completeTestCheckout: async () => null,
@@ -712,7 +715,7 @@ it('rejects a single explicit price in a different requested currency', async ()
   }, deps)).toEqual(err(validation(`Price "${recurringPrice.id}" uses PLN, but EUR was requested`)));
 });
 
-it('keeps the product price for a single checkout without a currency or price id', async () => {
+it('requires a selection when configured prices are ambiguous', async () => {
   const h = await directCheckout();
   const basePrices = await h.deps.prices.listActiveByProducts(tenant.id, [product.id]);
   h.deps.prices.listActiveByProducts = async () => basePrices.flatMap((price) => [
@@ -721,13 +724,13 @@ it('keeps the product price for a single checkout without a currency or price id
     { ...price, id: `${price.id}-eur`, currency: 'EUR', amountCents: 1500 },
   ]);
   const { createCheckoutSession } = await import('./checkout.js');
-  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id }, h.deps)).toMatchObject({ ok: true });
-  expect(h.calls[0]).toMatchObject({ currency: 'PLN', priceCents: product.priceCents });
-  expect(h.calls[0]?.priceId).toBeUndefined();
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id }, h.deps))
+    .toMatchObject({ ok: false, error: { code: 'validation' } });
+  expect(h.calls).toHaveLength(0);
   expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, currency: 'EUR' }, h.deps)).toMatchObject({ ok: true });
-  expect(h.calls[1]).toMatchObject({ currency: 'EUR', priceCents: 1500 });
+  expect(h.calls[0]).toMatchObject({ currency: 'EUR', priceCents: 1500 });
   expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, currency: 'PLN' }, h.deps))
-    .toEqual(err(validation('Product requires an explicit active one-time price')));
+    .toEqual(err(validation('Product requires an active price; send priceId, or currency for an unambiguous one-time price')));
 });
 
 it('creates one checkout with ordered product lines and freezes their VAT amounts', async () => {
@@ -1832,7 +1835,7 @@ describe('checkout personalisation', () => {
     const h = bundleCheckout();
     const single = { ...product, id: 'single-book', type: 'physical' as const, personalization: { ...setting, condition: null } };
     h.deps.products = { ...h.deps.products, findById: async (_tenantId, id) => id === single.id ? single : null };
-    h.deps.prices = { ...h.deps.prices, findById: async () => null };
+    h.deps.prices = { ...h.deps.prices, listActiveByProducts: async () => [{ ...oneTimePrice, productId: single.id }], findById: async () => null };
     const { createCheckoutSession } = await import('./checkout.js');
     expect(await createCheckoutSession(tenant, 'https://workspace.example.com', {
       productId: single.id, personalizations: [{ productId: single.id, text: 'For Alex', conditionAccepted: false }],

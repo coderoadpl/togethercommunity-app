@@ -1,0 +1,19 @@
+import { err, ok, orderLineQuantity, validation, type AppError, type OrderLine, type Result } from '#core/domain/index.js';
+import type { ProductPriceRepository } from '../ports.js';
+
+export const verifyCheckoutPriceEvidence = async (
+  tenantId: string,
+  lines: readonly Pick<OrderLine, 'productId' | 'priceId' | 'grossCents' | 'quantity'>[],
+  currency: string,
+  prices: Pick<ProductPriceRepository, 'findById'>,
+): Promise<Result<null, AppError>> => {
+  if (lines.length === 0) return err(validation('Checkout requires configured price evidence'));
+  for (const line of lines) {
+    const price = line.priceId === undefined ? null : await prices.findById(tenantId, line.priceId);
+    if (price === null || price.tenantId !== tenantId || price.productId !== line.productId || !price.active || price.imported === true ||
+      price.currency !== currency || price.amountCents * orderLineQuantity(line) !== line.grossCents) {
+      return err(validation('Checkout does not match its configured prices'));
+    }
+  }
+  return ok(null);
+};

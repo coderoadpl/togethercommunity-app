@@ -4,6 +4,7 @@ import {
   normalizeEmail,
   ok,
   orderShippingFrom,
+  productLines,
   simulatedShippingDetails,
   stockQuantitiesFromLines,
   tenantNotFound,
@@ -23,6 +24,7 @@ import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import { resolveCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import type { StockRepository } from '../stock-ports.js';
 import { buildCheckoutLines } from './checkout-lines.js';
+import { verifyCheckoutPriceEvidence } from './checkout-price-evidence.js';
 import { validateCheckoutSelection } from './checkout.js';
 import { checkCheckoutHandoff, checkSelectedShippingCoupon, type CheckoutSelection } from './checkout-selection.js';
 import { createOrRenewGrant } from './grant-window.js';
@@ -95,6 +97,8 @@ export const simulateValidatedPurchase = async (
   const { product, price } = selection;
   const built = await buildCheckoutLines(tenantId, selection, deps);
   if (!built.ok) return built;
+  const evidence = await verifyCheckoutPriceEvidence(tenantId, productLines(built.value.lines), built.value.currency, deps.prices);
+  if (!evidence.ok) return evidence;
   const shipping = selection.shipping === undefined ? null : orderShippingFrom(selection.shipping, simulatedShippingDetails(selection.shipping.allowedCountries));
   if (shipping !== null && !shipping.ok) return shipping;
   const selectedProducts = selection.products ?? [product];

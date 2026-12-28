@@ -189,7 +189,11 @@ export const checkoutProductPricing = (selection: CheckoutSelection): Result<{
   totalCents: number;
 }, AppError> => {
   if (selection.products === undefined) {
-    return ok({ productPrices: undefined, totalCents: selection.price?.amountCents ?? selection.product.priceCents });
+    if (selection.price === null || !selection.price.active || selection.price.imported === true ||
+      selection.price.tenantId !== selection.product.tenantId || selection.price.productId !== selection.product.id) {
+      return err(validation('Checkout requires an active configured price'));
+    }
+    return ok({ productPrices: undefined, totalCents: selection.price.amountCents });
   }
   const prices = resolveSalesLinkPrices(selection.products, selection.productPrices ?? []);
   if (!prices.ok) return prices;

@@ -216,26 +216,30 @@ const toPublicPrice = (price: ProductPrice): PublicOfferPrice => ({
   currency: price.currency,
 });
 
-const toPublicProduct = (product: Product, prices: PublicOfferPrice[]): PublicOfferProduct => ({
-  id: product.id,
-  type: product.type,
-  deliveryMethod: product.deliveryMethod,
-  compliance: toPublicCompliance(product.compliance),
-  personalization: toPublicPersonalization(product.personalization),
-  variants: [],
-  slug: product.slug,
-  title: product.title,
-  description: product.description,
-  coverUrl: product.coverUrl,
-  images: product.images ?? [],
-  priceCents: product.priceCents,
-  currency: product.currency,
-  currencies: SUPPORTED_CURRENCIES.filter((currency) => resolveSellableOneTimePrice(prices, currency).kind === 'selected'),
-  prices,
-  stock: publicProductStock(null),
-  maxQuantity: cartLineMaxQuantity(product.type),
-  marketingConsents: [],
-});
+const toPublicProduct = (product: Product, prices: PublicOfferPrice[]): PublicOfferProduct => {
+  const resolved = resolveSellableOneTimePrice(prices, undefined, product.currency);
+  const defaultPrice = resolved.kind === 'selected' ? resolved.price : null;
+  return {
+    id: product.id,
+    type: product.type,
+    deliveryMethod: product.deliveryMethod,
+    compliance: toPublicCompliance(product.compliance),
+    personalization: toPublicPersonalization(product.personalization),
+    variants: [],
+    slug: product.slug,
+    title: product.title,
+    description: product.description,
+    coverUrl: product.coverUrl,
+    images: product.images ?? [],
+    priceCents: defaultPrice?.amountCents ?? product.priceCents,
+    currency: defaultPrice?.currency ?? product.currency,
+    currencies: SUPPORTED_CURRENCIES.filter((currency) => resolveSellableOneTimePrice(prices, currency).kind === 'selected'),
+    prices,
+    stock: publicProductStock(null),
+    maxQuantity: cartLineMaxQuantity(product.type),
+    marketingConsents: [],
+  };
+};
 
 const checkoutConsents = async (
   tenantId: string,

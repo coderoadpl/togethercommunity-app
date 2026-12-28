@@ -177,7 +177,8 @@ confirmed decision; neither is proof that current access has changed. Readers
 without write permission see local history and grants, not provider preview or
 the cancellation control.
 
-The commerce overview retains locally canceled subscriptions. Keep those rows for history and mismatch checks: local cancellation must not hide
+The commerce overview retains locally canceled subscriptions for history and
+mismatch checks: local cancellation must not hide
 **Check current state** or fresh cancellation if Stripe still shows an eligible
 status. For a retained erased member, permit only the same narrowly authorized
 billing cancellation/history without restoring the member, grants or personal

@@ -227,15 +227,16 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
     expect(await run.state()).toMatchObject({ status: 'failed', attempts: 2 });
   });
 
-  it('ends an uncertain queued row at a lowered cap with a failure event', async () => {
+  it.each([1, 2])('ends an uncertain queued row at attempt %i with a lowered cap and failure event', async (attempts) => {
     const run = await harness(repository, { failures: [{ kind: 'ambiguous' }] });
-    await run.dispatch();
+    await run.dispatch(); await run.mutate({ attempts });
     run.deps.attemptsCap = 1;
-    await run.dispatch();
-    expect(await run.state()).toMatchObject({ status: 'failed', attempts: 1 });
+    expect(await run.dispatch()).toMatchObject({ ok: true, value: { attemptsMade: 0, failedCount: 1 } });
+    expect(await run.state()).toMatchObject({ status: 'failed', attempts });
     const events = await run.events.listByRef('retry-a', 'transactional', run.id);
-    expect(events).toContainEqual(expect.objectContaining({ type: 'failed', meta: expect.objectContaining({ reason: 'attempts_cap', attempt: 1 }) }));
+    expect(events).toContainEqual(expect.objectContaining({ type: 'failed', meta: expect.objectContaining({ reason: 'attempts_cap', attempt: attempts }) }));
     expect(run.send).toHaveBeenCalledTimes(1);
+    expect(await run.dispatch()).toMatchObject({ ok: true, value: { attemptsMade: 0, failedCount: 0 } });
   });
 
   it('logs the first block and terminal end but not repeated blocked attempts', async () => {

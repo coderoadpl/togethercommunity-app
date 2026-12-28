@@ -31,7 +31,7 @@ describe('typed transactional provider failures', () => {
     { error: { responseCode: 535, code: 'EAUTH' }, expected: { kind: 'blocked' } },
     { error: { responseCode: 550 }, expected: { kind: 'rejected' } },
     { error: { code: 'ECONNREFUSED' }, expected: { kind: 'retry_later' } },
-    { error: { code: 'ESOCKET', command: 'CONN', cause: { code: 'ECONNREFUSED' } }, expected: { kind: 'retry_later' } },
+    { error: { code: 'ESOCKET', command: 'CONN', originalCode: 'ECONNREFUSED' }, expected: { kind: 'retry_later', reason: 'connection', scope: 'account' } },
     { error: { code: 'ETIMEDOUT', command: 'DATA' }, expected: { kind: 'ambiguous' } },
     { error: { code: 'ECONNRESET' }, expected: { kind: 'ambiguous' } },
   ])('classifies SMTP $error as $expected', async ({ error, expected }) => {

@@ -47,7 +47,10 @@ export const dispatchEmailBatch = async (deps: DispatchEmailBatchDeps): Promise<
   try {
     for (let index = 0; index < deps.batchSize; index += 1) {
       const claimed = await deps.emailOutbox.claimBatch({ now: deps.clock.nowIso(), limit: 1, attemptsCap: deps.attemptsCap, runId, excludedRoutes: deferredRoutes, excludedIds: claimedIds,
-        onTerminal: (row) => deps.logger.error(`[email-outbox] terminal failure id=${row.id} attempts=${String(row.attempts)} code=internal`) });
+        onTerminal: (row) => {
+          failedCount += 1;
+          deps.logger.error(`[email-outbox] terminal failure id=${row.id} attempts=${String(row.attempts)} code=internal`);
+        } });
       if (!claimed.ok) { result = claimed; break; }
       const item = claimed.value[0];
       if (item === undefined) break;

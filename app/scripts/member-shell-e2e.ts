@@ -5,8 +5,11 @@ import { join } from 'node:path';
 import pg from 'pg';
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright-core';
 
+import { API_PATHS } from '#core/contract/index.js';
+
 import { assertSafeE2eDatabaseReset, resolveE2eDatabaseUrl } from './e2e-config.js';
 import { requestMagicLink } from './login-flow.js';
+import { restrictBrowserToLocalRequests } from './purchase-welcome-e2e.js';
 import {
   bootServer,
   ephemeralPort,
@@ -72,13 +75,13 @@ const buildWeb = async (): Promise<void> => {
 
 const setEnglish = async (context: BrowserContext): Promise<void> => {
   await context.addInitScript(() => {
-    window.localStorage.setItem('together-language', 'en');
+    if (window.location.hostname.endsWith('.localhost')) window.localStorage.setItem('together-language', 'en');
   });
 };
 
-const signInMember = async (page: Page, baseUrl: string): Promise<void> => {
+const signInMember = async (page: Page, baseUrl: string, email = 'student.active@together.dev'): Promise<void> => {
   await page.goto(`${baseUrl}/login`, { waitUntil: 'domcontentloaded' });
-  await requestMagicLink(page, 'student.active@together.dev');
+  await requestMagicLink(page, email);
   const sent = page.getByTestId('magic-link-sent');
   await sent.waitFor(visible);
   const link = sent.locator('a[href]').first();
@@ -263,6 +266,63 @@ const runDesktopSwapJourney = async (page: Page): Promise<void> => {
   console.log('member-shell-e2e: desktop sidebar swap and return journey OK');
 };
 
+const runCourseCompletion = async (page: Page, baseUrl: string): Promise<void> => {
+  const course = '/my/courses/course-js';
+  const waitForLesson = async (id: string) => {
+    await page.waitForURL(`${baseUrl}${course}/lessons/lesson-js-${id}`);
+    await page.getByTestId('course-sidebar').getByTestId(`lesson-button-lesson-js-${id}`).waitFor(visible);
+  };
+  const advance = async (button: string, id: string) => {
+    await page.getByTestId(button).click();
+    await waitForLesson(id);
+  };
+  await page.goto(`${baseUrl}${course}`);
+  await page.getByTestId('course-tree-inline').getByTestId('module-toggle-module-js-basics').waitFor(visible);
+  await assertText(page.getByTestId('progress-percent'), '25%', 'Seeded course progress');
+  await advance('first-lesson-link', 'demo-video');
+  await advance('complete-continue', 'variables-1');
+  await advance('next-lesson', 'variables-2');
+  await advance('next-lesson', 'functions-1');
+  await page.getByTestId('lesson-html').getByText(/first-class values/u).waitFor(visible);
+  const [saved] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === API_PATHS.studentLastViewed
+      && response.request().postData()?.includes('lesson-js-functions-2') === true),
+    advance('complete-continue', 'functions-2'),
+  ]);
+  assert(saved.ok(), 'Last viewed lesson was not saved');
+  console.log('member-shell-e2e: lesson list, reading and completion through Functions OK');
+
+  await page.getByTestId('member-account-menu').click();
+  await page.getByTestId('member-sign-out').click();
+  await page.getByTestId('login-email').waitFor(visible);
+  await signInMember(page, baseUrl);
+  await page.goto(`${baseUrl}/start`);
+  await assertText(page.getByTestId('course-progress-course-js'), '50%', 'Saved course progress');
+  await advance('start-continue-cta', 'functions-2');
+  await page.getByTestId('lesson-html').getByText(/A closure lets a function/u).waitFor(visible);
+  console.log('member-shell-e2e: fresh sign-in restores 50% and resumes Closures OK');
+
+  for (const id of ['dom-1', 'dom-2', 'project-1']) await advance('complete-continue', id);
+  await page.getByTestId('mark-complete').click();
+  await page.getByTestId('lesson-completed-status').waitFor(visible);
+  await page.goto(`${baseUrl}${course}`);
+  await assertText(page.getByTestId('progress-percent'), '100%', 'Completed course after reload');
+  console.log('member-shell-e2e: course complete at 100% after reload OK');
+};
+
+const runUnenrolledMember = async (page: Page, baseUrl: string): Promise<void> => {
+  await signInMember(page, baseUrl, 'student.module@together.dev');
+  const lesson = 'lesson-react-jsx-1';
+  const [response] = await Promise.all([
+    page.waitForResponse((answer) => new URL(answer.url()).pathname === API_PATHS.studentLesson.replace(':lessonId', lesson)),
+    page.goto(`${baseUrl}/my/courses/course-react/lessons/${lesson}`),
+  ]);
+  assert(response.status() === 403, 'Expected a locked React lesson for a JavaScript-only member');
+  await page.getByTestId('locked-lesson-upsell').waitFor(visible);
+  assert(await page.getByTestId('lesson-html').count() === 0, 'Locked lesson rendered reading content');
+  console.log('member-shell-e2e: unenrolled member sees the locked lesson offer (403) OK');
+};
+
 const startedAt = Date.now();
 let server: ChildProcess | null = null;
 let browser: Browser | null = null;
@@ -298,6 +358,7 @@ try {
       : { channel: 'chrome', headless: true },
   );
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await restrictBrowserToLocalRequests(context);
   await setEnglish(context);
   const page = await context.newPage();
   page.on('pageerror', (error) => console.log(`  [browser:pageerror] ${error.message}`));
@@ -308,7 +369,13 @@ try {
   await runAccountMenuJourney(page);
   await runCourseSidebarJourney(page);
   await runDesktopSwapJourney(page);
+  await runCourseCompletion(page, studioBaseUrl);
   await context.close();
+  const unenrolled = await browser.newContext();
+  await restrictBrowserToLocalRequests(unenrolled);
+  await setEnglish(unenrolled);
+  await runUnenrolledMember(await unenrolled.newPage(), studioBaseUrl);
+  await unenrolled.close();
   console.log(`\nmember-shell-e2e: PASS (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`);
 } catch (error) {
   const message = error instanceof E2eFailure ? error.message : String(error);

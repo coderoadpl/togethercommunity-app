@@ -38,6 +38,8 @@ import {
   run,
   tsxBin,
 } from './server-harness.js';
+import { runBuyerJourney } from './buyer-journey-e2e.js';
+import { withCheckoutPage } from './checkout-e2e-helpers.js';
 import { assertSafeE2eDatabaseReset, resolveE2eDatabaseUrl } from './e2e-config.js';
 import { GOOGLE_FAKE_SERVER_ENTRY, createGoogleSigner, googleFakeEnv } from './google-fake.js';
 import { requestMagicLink, signInWithPassword } from './login-flow.js';
@@ -373,6 +375,9 @@ const runCrossTenantVisitor = async (tenantBaseUrl: string): Promise<void> => {
       const identity = z.object({ data: z.object({ tenantAccess: z.literal('none'), tenant: z.null() }) }).safeParse(await me.json());
       assert(identity.success, 'foreign-host identity did not resolve as a visitor');
     }
+    const foreignLesson = await page.request.get(new URL(API_PATHS.studentLesson.replace(':lessonId', 'lesson-js-functions-1'), foreignOrigin).href);
+    assert(foreignLesson.status() === 401, 'Expected a locked lesson for the visiting member');
+    console.log('custom-domain-e2e: foreign community member refused a locked lesson (401) OK');
     await page.getByRole('link', { name: en.tenant.visitorOwnCommunity }).click();
     await page.getByRole('link', { name: /Acme Courses/u }).waitFor({ state: 'visible', timeout: 20000 });
     await page.goto(foreignOrigin.href, { waitUntil: 'networkidle' });
@@ -1740,6 +1745,25 @@ const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; 
     console.log('custom-domain-e2e: the sitemap and robots answers of the Storefront and Studio hosts OK');
 
     await runSeparateHostTestPurchase({ context, page, connectUrl: input.connectUrl, port: input.port });
+    const secret = `whsec_${crypto.randomUUID()}`;
+    for (const [key, value] of [['stripe.restrictedKey', 'rk_live_smoke_restricted'], ['stripe.webhookSecret', secret]] as const) {
+      const saved = await fetchInPage(page, API_ROUTES.tenantSecretSet.path, { key, value });
+      assert(saved.status === 200, `Could not configure fake ${key} (HTTP ${saved.status})`);
+    }
+    await withCheckoutPage(browser, async (buyer) => {
+      const checkout = `http://${SURFACE_HOSTS.checkout}:${input.port}`;
+      await serveStorefrontOverHttps(buyer.context(), input.port);
+      const link = await runBuyerJourney(buyer, { ...input, storefront: STOREFRONT_ORIGIN, checkout, secret });
+      assert(link.origin === CUSTOM_ORIGIN, `Receipt does not point to the custom member host: ${link.origin}`);
+      assert(link.searchParams.get('callbackURL') === `${CUSTOM_ORIGIN}/start`, 'Receipt does not return to Start');
+      const verified = await followMagicLinkWithHost(input.connectUrl, link.href);
+      assert(verified.status === 302 && verified.headers.location === link.searchParams.get('callbackURL'), 'Receipt sign-in failed');
+      const member = `http://${CUSTOM_HOST}:${input.port}`;
+      await addSessionCookie(buyer.context(), member, sessionCookiePair(verified.headers));
+      await buyer.goto(`${member}${PROTECTED_LESSON_PATH}`);
+      await buyer.getByTestId('lesson-html').getByText('A sample lesson from the Acme course.').waitFor({ state: 'visible' });
+      console.log('buyer-journey-e2e: receipt sign-in opens the purchased lesson OK');
+    });
 
     for (const role of Object.keys(SURFACE_HOSTS)) {
       const cleared = await fetchInPage(page, API_PATHS.surfaceAssignmentClear, { role });
@@ -1963,6 +1987,7 @@ try {
       AUTH_DEV_EXPOSE_MAGIC_LINKS: 'true',
       EMAIL_PROVIDER: 'dev',
       SIMULATED_PAYMENTS: 'true',
+      PAYMENT_PROVIDER: 'fake',
       BUILTIN_STOREFRONT: 'enabled',
     },
   });

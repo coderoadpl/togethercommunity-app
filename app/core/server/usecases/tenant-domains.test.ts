@@ -113,7 +113,7 @@ class FakeProvisioner implements DomainProvisioner {
     this.calls.push(`add:${domain}`);
     if (this.states.failure !== undefined) return err(integrationUnavailable(this.states.failure));
     const state = this.states.add ?? { verification: [TXT_RECORD], verified: false };
-    return ok({ ...state, records: state.verification.map((record) => ({ ...record, purpose: 'ownership' as const })) });
+    return ok({ ...state, attachmentCreated: this.provider !== 'dns', records: state.verification.map((record) => ({ ...record, purpose: 'ownership' as const })) });
   }
 
   async status(domain: string, options?: { signal?: AbortSignal | undefined }) {
@@ -1674,7 +1674,7 @@ describe('pending domain expiry', () => {
     expect(rows).toHaveLength(3);
     expect(events).toHaveLength(25);
     expect(events.every((event) => event.detail === 'pending_expired')).toBe(true);
-    expect(provisioner.calls).toHaveLength(provider === 'manual' ? 0 : 25);
+    expect(provisioner.calls).toHaveLength(provider === 'manual' ? 0 : provider === 'vercel' ? 50 : 25);
   });
 
   it('re-adding an expired DNS reservation starts with a new token and new instructions', async () => {
@@ -1770,6 +1770,99 @@ describe('pending domain expiry', () => {
     expect(rows).toMatchObject([{ id: 'expired', tenantId: 't-globex', ownershipVerifiedAt: null }]);
     expect(events).toEqual([]);
     expect(add).not.toHaveBeenCalled();
+  });
+
+  it('finishes pooled budget and routing reads outside the host operation', async () => {
+    const { deps } = harness();
+    const repository = deps.tenantDomains;
+    let locked = false;
+    deps.tenantDomains = { ...repository, withHostLock: async (name, operation) => {
+      locked = true;
+      try { return await repository.withHostLock(name, operation); } finally { locked = false; }
+    } };
+    deps.rateLimit = { claim: async () => { expect(locked).toBe(false); return true; }, purgeExpired: async () => 0 };
+    if (deps.storageCorsCache === undefined) throw new Error('Missing cache fixture');
+    deps.storageCorsCache.read = async () => { expect(locked).toBe(false); return null; };
+    expect(await addTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+  });
+
+  it('keeps one eligibility instant when an add crosses the reservation deadline', async () => {
+    let now = new Date(Date.parse(boundary) - 1).toISOString();
+    const provisioner = new FakeProvisioner({ provider: 'dns', verify: { verified: false, misconfigured: true,
+      verification: [], dnsProof: { ownership: true, routing: false, pendingMessage: null } } });
+    const { deps, rows } = harness({ clock: { nowIso: () => now }, provisioner,
+      rows: [pending({ provider: 'dns', ownershipToken: 'existing-token' })] });
+    const find = deps.tenantDomains.findAnyByDomain;
+    let reads = 0;
+    deps.tenantDomains.findAnyByDomain = async (name) => {
+      if (++reads === 2) now = boundary;
+      return find(name);
+    };
+    expect(await addTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(rows[0]?.tenantId).toBe('t-globex');
+  });
+
+  it('keeps one eligibility instant when an owner check crosses the reservation deadline', async () => {
+    let decisionReads: number | null = null;
+    const provisioner = new FakeProvisioner({ provider: 'dns', verify: { verified: false, misconfigured: true,
+      verification: [], dnsProof: { ownership: true, routing: false, pendingMessage: null } } });
+    const { deps, rows } = harness({ provisioner, rows: [pending({ tenantId: 't-acme', provider: 'dns', ownershipToken: 'existing-token' })],
+      clock: { nowIso: () => decisionReads !== null && decisionReads++ === 0 ? new Date(Date.parse(boundary) - 1).toISOString() : boundary },
+      rateLimit: { claim: async () => { decisionReads = 0; return true; }, purgeExpired: async () => 0 } });
+    expect(await checkTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.ownershipVerifiedAt).not.toBeNull();
+  });
+
+  it('finishes a successful overdue proof without entering the expiry lock path', async () => {
+    const provisioner = new FakeProvisioner({ provider: 'dns', verify: { verified: false, misconfigured: true,
+      verification: [], dnsProof: { ownership: true, routing: false, pendingMessage: null } } });
+    const { deps } = harness({ now: boundary, provisioner,
+      rows: [pending({ provider: 'dns', ownershipToken: 'existing-token' })] });
+    const expire = vi.spyOn(deps.tenantDomains, 'expirePending');
+    expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true });
+    expect(expire).not.toHaveBeenCalled();
+  });
+
+  it('keeps a separate live-check budget after deferred expiry observations', async () => {
+    let now = Date.parse(boundary);
+    const provisioner = new FakeProvisioner({ provider: 'dns' });
+    vi.spyOn(provisioner, 'verify').mockImplementation(async (name) => {
+      if (name !== 'fresh.example.net') { now += 5000; return err(integrationUnavailable('Observation unavailable')); }
+      return ok({ verified: true, misconfigured: false, verification: [], records: [],
+        dnsProof: { ownership: true, routing: true, pendingMessage: null } });
+    });
+    const { deps, rows } = harness({ provisioner, clock: { nowIso: () => new Date(now).toISOString() }, rows: [
+      pending({ provider: 'dns', ownershipToken: 'old-token' }),
+      pending({ id: 'second', domain: 'second.example.net', provider: 'dns', ownershipToken: 'second-token' }),
+      pending({ id: 'fresh', domain: 'fresh.example.net', provider: 'dns', ownershipToken: 'fresh-token', createdAt: boundary }),
+    ] });
+    expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { verified: 1 } });
+    expect(rows.find((row) => row.id === 'fresh')?.verified).toBe(true);
+    expect(rows.find((row) => row.id === 'expired')?.lastCheckedAt).not.toBeNull();
+  });
+
+  it('rotates deferred expiry observations across the bounded batch', async () => {
+    let now = Date.parse(boundary);
+    const visited = new Set<string>();
+    const provisioner = new FakeProvisioner({ provider: 'dns' });
+    vi.spyOn(provisioner, 'verify').mockImplementation(async (name) => {
+      visited.add(name); now += 1;
+      return err(integrationUnavailable('Observation unavailable'));
+    });
+    const { deps } = harness({ provisioner, clock: { nowIso: () => new Date(now).toISOString() }, rows: Array.from({ length: 28 }, (_, index) =>
+      pending({ id: `deferred-${String(index)}`, domain: `deferred-${String(index)}.example.net`, provider: 'dns', ownershipToken: `token-${String(index)}` })) });
+    await runTenantDomainChecks(deps);
+    await runTenantDomainChecks(deps);
+    expect(visited.size).toBe(28);
+  });
+
+  it('does not compensate an attachment the provider did not create', async () => {
+    const provisioner = new FakeProvisioner();
+    vi.spyOn(provisioner, 'add').mockResolvedValue(ok({ verified: false, verification: [], records: [], attachmentCreated: false }));
+    const { deps } = harness({ provisioner, tenantDomains: tenantDomainRepositoryStub({ insert: async () => { throw new Error('Store unavailable'); } }) });
+    await expect(addTenantDomain(ctx, { domain }, deps)).rejects.toThrow('Store unavailable');
+    expect(provisioner.calls.some((call) => call.startsWith('remove:'))).toBe(false);
   });
 
   it('hides an old expiry notice after re-add, verification and hand removal', async () => {

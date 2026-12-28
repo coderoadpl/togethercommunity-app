@@ -71,7 +71,10 @@ transaction's level.
   members, outbox messages, or ownerless tenants.
 - Host attachment operations: `TenantDomainRepository.withHostLock` takes a
   transaction-scoped advisory lock for one normalized hostname and supplies its
-  transaction-bound domain and audit repositories at `READ COMMITTED`. Add,
+  transaction-bound domain and audit repositories at `READ COMMITTED`, using a
+  dedicated connection rather than occupying the application pool. At most two
+  such sessions per pool are active; capacity waiters hold no connection.
+  Rate-limit claims precede it and response reads follow commit. Add,
   reclamation and manual detach share it. A manual detach rechecks the expected
   attachment id and workspace under the lock before its provider call. Verification
   and partial proof writes still serialize against deletion through the domain
@@ -82,7 +85,12 @@ transaction's level.
   deadline and all ownership evidence. Expiry deletion, assignment reconciliation,
   append-only removal events and the replacement insert are one `READ COMMITTED`
   transaction. `TenantDomainRepository.expirePending` uses the same protocol
-  without an insert. `TenantDomainRepository.patch` records a successful partial
+  without an insert. Standalone Vercel expiry stages deletion while holding those
+  locks, then retires the external attachment; an expected retirement failure
+  rolls back database state through the host operation's commit predicate.
+  External deletion cannot be rolled back if the later database commit fails.
+  A successful ownership observation ends the expiry path before deletion locks
+  are requested. `TenantDomainRepository.patch` records a successful partial
   ownership proof with its append-only evidence in one `READ COMMITTED`
   transaction, so expiry waits for the proof or removes the row first; the proof
   cannot be written onto a replacement. Evidence is re-read after the row lock,

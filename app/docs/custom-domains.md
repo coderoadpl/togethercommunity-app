@@ -443,9 +443,16 @@ event with `detail = 'pending_expired'`, and replacement insertion commit togeth
 A losing verification cannot update the replacement attachment.
 
 The scheduled check removes at most 25 reservations per run, including manual
-mode, within its time budget. Expired rows are excluded before ranking live
-pending checks; crossing a deadline during a live check causes no extra deletion.
-A failure on one row does not stop the remaining work. An owner check can also
+mode, within an eight-second cleanup budget and a shared four-second deadline
+for each cleanup observation and provider retirement. Deferred attempts update
+`lastCheckedAt`; unobserved rows run first, followed by the least recently
+observed, so unavailable names rotate through the bounded batch. Live pending
+checks retain their separate twenty-second budget. Expired rows are excluded
+before ranking live pending checks; crossing a deadline during a live check
+causes no extra deletion. Each locked expiry decision uses one timestamp for
+both its final proof check and deletion eligibility. A successful proof ends
+that expiry path without requesting deletion locks. A failure on one row does
+not stop the remaining work. An owner check can also
 expire its requested row. Until cleanup, an overdue row may remain listed; a new
 add can reclaim it subject to the final ownership check above. Addresses shows
 up to six names only while expiry is their latest lifecycle event in this
@@ -467,13 +474,33 @@ Storage CORS and certificate caches never admit a pending reservation.
 Independent sign-in clients retain their separate host proof.
 
 Attachment add, reclamation and manual detach use one transaction-scoped host
-lock. A detach re-reads the attachment id and workspace under that lock before
-calling the provider, so it cannot detach a replacement. A Vercel attachment is
-installation-scoped and is not detached by expiry. On the documented HTTP 409
-from [Add a domain to a project](https://vercel.com/docs/rest-api/projects/add-a-domain-to-a-project),
-the adapter uses [Get a project domain](https://vercel.com/docs/rest-api/projects/get-a-project-domain)
+lock. It uses a dedicated connection outside the application pool, with at most
+two such sessions per pool; callers waiting for that capacity hold no connection.
+Rate-limit claims run before the host operation and response routing reads after
+it commits. A detach re-reads the attachment id and workspace under that lock
+before calling the provider, so it cannot detach a replacement.
+Standalone Vercel expiry retires its attachment after staging the eligible row's
+deletion under workspace and domain locks. If retirement fails, database deletion,
+assignment changes and audit events roll back; a separate attempt stamp allows
+retry. A crash or commit failure after successful external retirement cannot undo
+that external action, but leaves the unproved reservation available for retry.
+Inline reclamation instead reuses the attachment without detaching it.
+Reuse is disabled by default:
+only an add directly reclaiming a still-recorded expired Vercel reservation
+explicitly enables it. A fresh add or a reservation recorded with another provider
+retains the original conflict without reading the existing project attachment.
+On the documented HTTP 409 from
+[Add a domain to a project](https://vercel.com/docs/rest-api/projects/add-a-domain-to-a-project),
+an explicitly authorized reuse uses
+[Get a project domain](https://vercel.com/docs/rest-api/projects/get-a-project-domain)
 with the same token, project and team. Reuse requires HTTP success, an exact
-hostname and `projectId`, and a boolean `verified` in that read. A missing,
+hostname and `projectId`, the requested `gitBranch` (including no branch), and
+a boolean `verified` in that read. Malformed ownership responses defer expiry;
+they are not evidence of an absent proof. A documented project-domain HTTP 404
+during an ownership observation means no attachment remains and carries no proof;
+it does not authorize reuse. Compensation after a failed insert
+can remove only an attachment reported as created by that add, never one reused.
+A missing,
 foreign, mismatched or malformed read retains the original conflict; other
 HTTP errors never enter reuse. The reference documents HTTP status codes but
 no stable conflict-body code schema, so the adapter does not infer ownership

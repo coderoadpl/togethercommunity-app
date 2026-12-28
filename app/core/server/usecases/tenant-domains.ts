@@ -79,6 +79,8 @@ const HOUR_MS = 60 * 60 * 1000;
 const DOMAIN_UNAVAILABLE = 'This domain cannot be connected. An unverified reservation may become available later.';
 const MISCONFIGURED_ALERT_AFTER_MS = 24 * HOUR_MS;
 const TENANT_DOMAIN_CHECK_BATCH = 25;
+const TENANT_DOMAIN_EXPIRY_BUDGET_MS = 8_000;
+const TENANT_DOMAIN_EXPIRY_REFRESH_BUDGET_MS = 4_000;
 /**
  * A refresh spends up to five provider calls, so only one deadline for the whole
  * operation keeps it under the serverless `maxDuration` of 30 s.
@@ -309,11 +311,13 @@ const claimHourlyBudget = async (
   });
 };
 
-const preserveOverdueOwnership = async (row: TenantDomain, deps: TenantDomainDeps): Promise<Result<void, AppError>> => {
+const preserveOverdueOwnership = async (
+  row: TenantDomain, deps: TenantDomainDeps, at: string,
+  deadline = AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS),
+): Promise<Result<boolean, AppError>> => {
   const heldUntil = pendingCustomDomainExpiresAt(row);
-  if (heldUntil === null || Date.parse(heldUntil) > Date.parse(deps.clock.nowIso()) ||
-    row.provider === 'manual' || row.provider !== deps.provisioner.provider) return ok(undefined);
-  const deadline = AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS);
+  if (heldUntil === null) return ok(true);
+  if (Date.parse(heldUntil) > Date.parse(at) || row.provider === 'manual' || row.provider !== deps.provisioner.provider) return ok(false);
   const observed = row.provider === 'dns'
     ? await deps.provisioner.verify(row.domain, { ownershipToken: row.ownershipToken ?? '', signal: deadline })
     : await deps.provisioner.status(row.domain, { signal: deadline });
@@ -329,26 +333,47 @@ const preserveOverdueOwnership = async (row: TenantDomain, deps: TenantDomainDep
     await deps.tenantDomains.patch(row.tenantId, row.id, { ownershipVerifiedAt: now, lastCheckedAt: now },
       row.provider === 'dns' && row.ownershipToken !== null ? { provider: 'dns', ownershipToken: row.ownershipToken } : undefined);
   }
-  return ok(undefined);
+  return ok(proved);
 };
 
-const expireRequestedDomain = async (row: TenantDomain, deps: TenantDomainDeps): Promise<Result<boolean, AppError>> =>
-  deps.tenantDomains.withHostLock(row.domain, async (tenantDomains, domainEvents) => {
+const expireRequestedDomain = async (
+  row: TenantDomain, deps: TenantDomainDeps, budgetMs = TENANT_DOMAIN_REFRESH_BUDGET_MS,
+): Promise<Result<boolean, AppError>> => {
+  const result = await deps.tenantDomains.withHostLock(row.domain, async (tenantDomains, domainEvents) => {
+    const current = await tenantDomains.findAnyByDomain(row.domain);
+    if (current === null || current.id !== row.id || current.tenantId !== row.tenantId) return ok(false);
+    const at = deps.clock.nowIso();
+    const heldUntil = pendingCustomDomainExpiresAt(current);
+    if (heldUntil === null || Date.parse(heldUntil) > Date.parse(at)) return ok(false);
     const locked = { ...deps, tenantDomains, domainEvents };
-    const proof = await preserveOverdueOwnership(row, locked);
+    const deadline = AbortSignal.timeout(budgetMs);
+    const proof = await preserveOverdueOwnership(current, locked, at, deadline);
     if (!proof.ok) return proof;
-    return ok(await tenantDomains.expirePending(row.tenantId, row.id, { at: deps.clock.nowIso(), eventId: deps.ids.nextId() }));
-  });
+    if (proof.value) return ok(false);
+    const removed = await tenantDomains.expirePending(row.tenantId, row.id, { at, eventId: deps.ids.nextId() });
+    if (removed && current.provider === 'vercel' && deps.provisioner.provider === 'vercel') {
+      const detached = await deps.provisioner.remove(row.domain, { signal: deadline });
+      if (!detached.ok) return detached;
+    }
+    return ok(removed);
+  }, (outcome) => outcome.ok);
+  if (!result.ok) {
+    await deps.tenantDomains.patch(row.tenantId, row.id, { lastCheckedAt: deps.clock.nowIso() },
+      row.provider === 'dns' && row.ownershipToken !== null ? { provider: 'dns', ownershipToken: row.ownershipToken } : undefined);
+  }
+  return result;
+};
 
 const insertOrDetach = async (
   deps: TenantDomainDeps,
   row: TenantDomain,
-  replacing: boolean,
+  attachmentCreated: boolean,
+  at: string,
 ): Promise<TenantDomain | null> => {
   try {
-    return await deps.tenantDomains.insert(row.tenantId, row, { at: deps.clock.nowIso(), eventId: `pending-expired:${row.id}` });
+    return await deps.tenantDomains.insert(row.tenantId, row, { at, eventId: `pending-expired:${row.id}` });
   } catch (cause) {
-    if (!replacing && row.provider !== 'dns') await deps.provisioner.remove(row.domain);
+    if (attachmentCreated) await deps.provisioner.remove(row.domain);
     throw cause;
   }
 };
@@ -357,7 +382,7 @@ const addTenantDomainUnderLock = async (
   ctx: Ctx,
   input: { domain: string },
   deps: TenantDomainDeps,
-): Promise<Result<{ routing: TenantRouting; previousTenantId: string | null }, AppError>> => {
+): Promise<Result<{ previousTenantId: string | null }, AppError>> => {
   const tenant = authorizeTenant(ctx, 'tenant:settings:write');
   if (!tenant.ok) return tenant;
   const dns = deps.provisioner.provider === 'dns';
@@ -383,27 +408,22 @@ const addTenantDomainUnderLock = async (
       `A workspace can hold at most ${String(MAX_CUSTOM_DOMAINS_PER_TENANT)} custom domains`,
     ));
   }
-  // Claimed before the cross-tenant lookup so a caller cannot probe an unbounded
-  // number of names for the ones other workspaces hold.
-  const budget = await claimHourlyBudget(
-    { scope: 'tenant-domain-add', tenantId: tenant.value, limit: CUSTOM_DOMAIN_ADDS_PER_HOUR },
-    deps,
-  );
-  if (!budget) {
-    return err(rateLimited('Too many domains added in the last hour. Try again later.'));
-  }
   const previous = await deps.tenantDomains.findAnyByDomain(domain);
+  const at = deps.clock.nowIso();
   if (previous !== null) {
-    const proof = await preserveOverdueOwnership(previous, deps);
+    const proof = await preserveOverdueOwnership(previous, deps, at);
     if (!proof.ok) return proof;
   }
   const current = previous === null ? null : await deps.tenantDomains.findAnyByDomain(domain);
   const heldUntil = current === null ? null : pendingCustomDomainExpiresAt(current);
-  if (current !== null && (heldUntil === null || Date.parse(heldUntil) > Date.parse(deps.clock.nowIso()))) {
+  if (current !== null && (heldUntil === null || Date.parse(heldUntil) > Date.parse(at))) {
     return err(appError('conflict', DOMAIN_UNAVAILABLE));
   }
+  const reuseExpiredAttachment = current?.provider === 'vercel' && deps.provisioner.provider === 'vercel' &&
+    heldUntil !== null && Date.parse(heldUntil) <= Date.parse(at);
   const added = await deps.provisioner.add(domain, {
     signal: AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS),
+    ...(reuseExpiredAttachment ? { reuseExpiredAttachment: true } : {}),
   });
   if (!added.ok) return added;
   if (dns && added.value.ownershipToken === undefined) {
@@ -435,7 +455,7 @@ const addTenantDomainUnderLock = async (
     verifiedAt: null,
     lastCheckedAt: null,
     lastError: null,
-  }, previous !== null);
+  }, added.value.attachmentCreated === true, at);
   if (inserted === null) {
     return err(appError('conflict', DOMAIN_UNAVAILABLE));
   }
@@ -446,7 +466,7 @@ const addTenantDomainUnderLock = async (
     actorUserId: ctx.identity.userId,
     detail: deps.provisioner.provider,
   });
-  return ok({ routing: await readRouting(tenant.value, ctx.identity.tenantSlug, deps), previousTenantId: previous?.tenantId ?? null });
+  return ok({ previousTenantId: previous?.tenantId ?? null });
 };
 
 export const addTenantDomain = async (
@@ -458,11 +478,15 @@ export const addTenantDomain = async (
     ? normalizeDnsCustomDomain(input.domain, deps.routing.baseDomain)
     : normalizeCustomDomain(input.domain, deps.routing.baseDomain, deps.customDomainApexARecord);
   if (!normalized.ok) return normalized;
+  const budget = await claimHourlyBudget(
+    { scope: 'tenant-domain-add', tenantId: tenant.value, limit: CUSTOM_DOMAIN_ADDS_PER_HOUR }, deps,
+  );
+  if (!budget) return err(rateLimited('Too many domains added in the last hour. Try again later.'));
   const added = await deps.tenantDomains.withHostLock(normalized.value, (tenantDomains, domainEvents) =>
     addTenantDomainUnderLock(ctx, { domain: normalized.value }, { ...deps, tenantDomains, domainEvents }));
   if (!added.ok) return added;
   if (added.value.previousTenantId !== null) invalidateSurfaceOrigins(added.value.previousTenantId, deps.surfaceOrigins);
-  return ok(added.value.routing);
+  return ok(await readRouting(tenant.value, ctx.identity.tenantSlug, deps));
 };
 
 const afterDomainVerified = async (row: TenantDomain, deps: TenantDomainDeps): Promise<void> => {
@@ -764,12 +788,12 @@ export const runTenantDomainChecks = async (
   deps: TenantDomainDeps,
 ): Promise<Result<TenantDomainCheckResult, AppError>> => {
   const result: TenantDomainCheckResult = { checked: 0, verified: 0, failed: 0, alerted: 0 };
-  const startedAt = Date.parse(deps.clock.nowIso());
+  const expiryStartedAt = Date.parse(deps.clock.nowIso());
   const expired = await deps.tenantDomains.listExpiredPending(deps.clock.nowIso(), TENANT_DOMAIN_CHECK_BATCH);
   for (const row of expired) {
-    if (Date.parse(deps.clock.nowIso()) - startedAt + TENANT_DOMAIN_REFRESH_BUDGET_MS > TENANT_DOMAIN_CHECK_TIME_BUDGET_MS) break;
+    if (Date.parse(deps.clock.nowIso()) - expiryStartedAt + TENANT_DOMAIN_EXPIRY_REFRESH_BUDGET_MS > TENANT_DOMAIN_EXPIRY_BUDGET_MS) break;
     try {
-      const removed = await expireRequestedDomain(row, deps);
+      const removed = await expireRequestedDomain(row, deps, TENANT_DOMAIN_EXPIRY_REFRESH_BUDGET_MS);
       if (!removed.ok) {
         result.failed += 1;
         continue;
@@ -783,6 +807,7 @@ export const runTenantDomainChecks = async (
   // Manual mode reports no verification at all, so a tick could only learn nothing and
   // then blame correct DNS for the operator flip that is actually missing.
   if (deps.provisioner.provider === 'manual') return ok(result);
+  const startedAt = Date.parse(deps.clock.nowIso());
   const pending = await deps.tenantDomains.listOldestPendingPerTenant(
     TENANT_DOMAIN_CHECK_BATCH, deps.provisioner.provider === 'dns' ? ['dns'] : ['manual', 'vercel'], deps.clock.nowIso(),
   );

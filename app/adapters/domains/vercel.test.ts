@@ -65,6 +65,7 @@ describe('vercel domain provisioner', () => {
       ok: true,
       value: {
         verified: false,
+        attachmentCreated: true,
         verification: [{
           type: 'TXT',
           name: '_vercel.course.acme.example',
@@ -81,13 +82,25 @@ describe('vercel domain provisioner', () => {
     }]);
   });
 
+  it('refuses a same-project 409 by default without attempting reuse', async () => {
+    const host = 'courses.example.net';
+    const { subject, recorded } = provisioner({
+      'POST /v10/projects/prj_1/domains': { status: 409, payload: { error: { message: 'Domain already exists' } } },
+      [`GET /v9/projects/prj_1/domains/${host}`]: { status: 200,
+        payload: { name: host, projectId: 'prj_1', verified: true, verification: [] } },
+    });
+    expect(await subject.add(host)).toMatchObject({ ok: false,
+      error: { code: 'integration_unavailable', message: 'Vercel: Domain already exists' } });
+    expect(recorded).toHaveLength(1);
+  });
+
   it.each([false, true])('reuses a 409 only after reading the same project and hostname (verified=%s)', async (verified) => {
     const host = 'courses.example.net';
     const { subject, recorded } = provisioner({
       'POST /v10/projects/prj_1/domains': { status: 409, payload: { error: { message: 'Domain already exists' } } },
       [`GET /v9/projects/prj_1/domains/${host}`]: { status: 200, payload: { name: host, projectId: 'prj_1', verified, verification: [] } },
     }, [], { teamId: 'team_1' });
-    expect(await subject.add(host)).toEqual({ ok: true, value: { verified, verification: [], records: [] } });
+    expect(await subject.add(host, { reuseExpiredAttachment: true })).toEqual({ ok: true, value: { verified, verification: [], records: [], attachmentCreated: false } });
     expect(recorded.map(({ method, url }) => `${method} ${url}`)).toEqual([
       'POST https://api.vercel.com/v10/projects/prj_1/domains?teamId=team_1',
       `GET https://api.vercel.com/v9/projects/prj_1/domains/${host}?teamId=team_1`,
@@ -104,7 +117,7 @@ describe('vercel domain provisioner', () => {
       'POST /v10/projects/prj_1/domains': { status: 409, payload: { error: { message: 'Domain is unavailable' } } },
       'GET /v9/projects/prj_1/domains/courses.example.net': { status: 200, payload },
     });
-    expect(await subject.add('courses.example.net')).toEqual({ ok: false,
+    expect(await subject.add('courses.example.net', { reuseExpiredAttachment: true })).toEqual({ ok: false,
       error: { code: 'integration_unavailable', message: 'Vercel: Domain is unavailable' } });
   });
 
@@ -113,7 +126,7 @@ describe('vercel domain provisioner', () => {
       'POST /v10/projects/prj_1/domains': { status: 409, payload: { error: { message: 'Domain belongs to another project or account' } } },
       'GET /v9/projects/prj_1/domains/courses.example.net': { status },
     });
-    expect(await subject.add('courses.example.net')).toEqual({ ok: false,
+    expect(await subject.add('courses.example.net', { reuseExpiredAttachment: true })).toEqual({ ok: false,
       error: { code: 'integration_unavailable', message: 'Vercel: Domain belongs to another project or account' } });
   });
 
@@ -123,6 +136,45 @@ describe('vercel domain provisioner', () => {
     });
     expect(await subject.add('courses.example.net')).toMatchObject({ ok: false });
     expect(recorded).toHaveLength(1);
+  });
+
+  it('reuses an explicitly requested attachment on the matching branch', async () => {
+    const { subject } = provisioner({
+      'POST /v10/projects/prj_1/domains': { status: 409, payload: { error: { message: 'Domain already exists' } } },
+      'GET /v9/projects/prj_1/domains/courses.example.net': { status: 200,
+        payload: { name: 'courses.example.net', projectId: 'prj_1', verified: false, gitBranch: 'staging' } },
+    }, [], { gitBranch: 'staging' });
+    expect(await subject.add('courses.example.net', { reuseExpiredAttachment: true })).toMatchObject({ ok: true,
+      value: { attachmentCreated: false } });
+  });
+
+  it.each([
+    { configured: 'staging', returned: 'main' },
+    { configured: undefined, returned: 'staging' },
+    { configured: 'staging', returned: null },
+    { configured: 'staging', returned: undefined },
+  ])('requires the requested branch when reusing an attachment: %j', async ({ configured, returned }) => {
+    const { subject } = provisioner({
+      'POST /v10/projects/prj_1/domains': { status: 409, payload: { error: { message: 'Domain already exists' } } },
+      'GET /v9/projects/prj_1/domains/courses.example.net': { status: 200,
+        payload: { name: 'courses.example.net', projectId: 'prj_1', verified: true, gitBranch: returned } },
+    }, [], configured === undefined ? {} : { gitBranch: configured });
+    expect(await subject.add('courses.example.net', { reuseExpiredAttachment: true })).toMatchObject({ ok: false });
+  });
+
+  it('distinguishes an absent attachment from an unavailable ownership observation', async () => {
+    const { subject, recorded } = provisioner({
+      'GET /v9/projects/prj_1/domains/courses.example.net': { status: 404 },
+    });
+    expect(await subject.status('courses.example.net')).toEqual({ ok: true,
+      value: { verified: false, misconfigured: true, verification: [], records: [] } });
+    expect(recorded).toHaveLength(1);
+  });
+
+  it.each([{}, null, { verified: 'false' }])('refuses incomplete ownership state: %j', async (payload) => {
+    const { subject } = provisioner({ 'GET /v9/projects/prj_1/domains/courses.example.net': { status: 200, payload },
+      'GET /v6/domains/courses.example.net/config': { status: 200, payload: { misconfigured: true } } });
+    expect(await subject.status('courses.example.net')).toMatchObject({ ok: false });
   });
 
   it('lets the caller override the git branch of a single add', async () => {

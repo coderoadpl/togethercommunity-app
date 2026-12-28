@@ -2794,7 +2794,7 @@ interface DnsPendingDomain {
 }
 
 export interface TenantDomainRepository {
-  withHostLock<T>(domain: string, operation: (repository: TenantDomainRepository, events: TenantDomainEventRepository) => Promise<T>): Promise<T>;
+  withHostLock<T>(domain: string, operation: (repository: TenantDomainRepository, events: TenantDomainEventRepository) => Promise<T>, commit?: (result: T) => boolean): Promise<T>;
   findByDomain(domain: string): Promise<TenantDomain | null>;
   findAnyByDomain(domain: string): Promise<TenantDomain | null>;
   listVerifiedDomains(): Promise<TenantDomain[]>;
@@ -2887,8 +2887,8 @@ export interface DomainProvisioner {
   readonly provider: TenantDomainProvider;
   add(
     domain: string,
-    options?: DomainProvisionerCall & { gitBranch?: string },
-  ): Promise<Result<{ verification: DnsRecord[]; records: DomainDnsRecord[]; verified: boolean; ownershipToken?: string }, AppError>>;
+    options?: DomainProvisionerCall & { gitBranch?: string; reuseExpiredAttachment?: boolean },
+  ): Promise<Result<{ verification: DnsRecord[]; records: DomainDnsRecord[]; verified: boolean; ownershipToken?: string; attachmentCreated?: boolean }, AppError>>;
   status(
     domain: string,
     options?: DomainProvisionerCall,

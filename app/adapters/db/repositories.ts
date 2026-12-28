@@ -193,7 +193,7 @@ import type {
 
 import { oweKeyFileDeletions } from './key-download-files.js';
 import { busyAfterRollback } from './change-proposal-bounds.js';
-import type { Db } from './client.js';
+import { withIndependentConnection, type Db } from './client.js';
 import { insertEntityVersion } from './entity-versions.js';
 import { undefinedRelation, uniqueViolation } from './pg-errors.js';
 import { appendGrantMemberEvent, appendMemberEvent } from './member-events.js';
@@ -4760,10 +4760,24 @@ const domainWriteCondition = (expected: Parameters<TenantDomainRepository['patch
 const tenantDomainColumns = () => ({ ...getTableColumns(tenantDomains), ownershipVerifiedAt: domainOwnershipVerifiedAt });
 
 export const createTenantDomainRepository = (db: Db): TenantDomainRepository => ({
-  withHostLock: (domain, operation) => db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${domain}, 900))`);
-    return operation(createTenantDomainRepository(tx), createTenantDomainEventRepository(tx));
-  }, { isolationLevel: 'read committed' }),
+  withHostLock: (domain, operation, commit) => withIndependentConnection(db, async (connection) => {
+    const rollback = new Error('Domain operation did not commit');
+    let rejected: { value: Awaited<ReturnType<typeof operation>> } | undefined;
+    try {
+      return await connection.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${domain}, 900))`);
+        const result = await operation(createTenantDomainRepository(tx), createTenantDomainEventRepository(tx));
+        if (commit !== undefined && !commit(result)) {
+          rejected = { value: result };
+          throw rollback;
+        }
+        return result;
+      }, { isolationLevel: 'read committed' });
+    } catch (cause) {
+      if (cause === rollback && rejected !== undefined) return rejected.value;
+      throw cause;
+    }
+  }),
   findByDomain: async (domain) => {
     const rows = await db
       .select(tenantDomainColumns())
@@ -4805,7 +4819,7 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
   expirePending: (tenantId, id, change) => db.transaction(
     (tx) => expirePendingDomain(tx, tenantId, id, change), { isolationLevel: 'read committed' }),
   listExpiredPending: async (at, limit) => (await db.select(tenantDomainColumns()).from(tenantDomains)
-    .where(expiredPendingDomainCondition(at)).orderBy(tenantDomains.createdAt, tenantDomains.id).limit(limit)).map(toTenantDomain),
+    .where(expiredPendingDomainCondition(at)).orderBy(sql`${tenantDomains.lastCheckedAt} asc nulls first`, tenantDomains.createdAt, tenantDomains.id).limit(limit)).map(toTenantDomain),
   listExpiredDomains: async (tenantId, limit) => {
     const rows = await db.select({ domain: tenantDomainEvents.domain, at: sql<string>`max(${tenantDomainEvents.at})`.as('at') })
       .from(tenantDomainEvents).where(and(eq(tenantDomainEvents.tenantId, tenantId),

@@ -299,6 +299,34 @@ describe('pending custom domain expiry in PostgreSQL', () => {
     expect(await repository.listExpiredDomains(oldTenant, 6)).toEqual([]);
   });
 
+  it('leaves the application pool available during a host operation', async () => {
+    const single = new pg.Pool({ connectionString: database.url, max: 1 });
+    try {
+      await single.query('select 1');
+      await createTenantDomainRepository(drizzle(single, { schema })).withHostLock(hostname, async (repository) => {
+        expect(single.idleCount).toBe(1);
+        expect(await repository.findAnyByDomain(hostname)).toMatchObject({ id: 'old' });
+      });
+    } finally { await single.end(); }
+  });
+
+  it('restores reservation and audit state when a host operation defers commit', async () => {
+    const repository = createTenantDomainRepository(db);
+    expect(await repository.withHostLock(hostname, async (locked) => {
+      expect(await locked.expirePending(oldTenant, 'old', change)).toBe(true);
+      return false;
+    }, (commit) => commit)).toBe(false);
+    expect(await repository.findAnyByDomain(hostname)).toMatchObject({ id: 'old' });
+    expect(await db.select().from(tenantDomainEvents)).toEqual([]);
+  });
+
+  it('orders deferred expiry rows after unobserved reservations', async () => {
+    const repository = createTenantDomainRepository(db);
+    await repository.insert(oldTenant, { ...pending('unobserved'), domain: 'unobserved.example.net' });
+    await repository.patch(oldTenant, 'old', { lastCheckedAt: boundary }, { provider: 'dns', ownershipToken: 'token-old' });
+    expect((await repository.listExpiredPending(boundary, 1)).map((row) => row.id)).toEqual(['unobserved']);
+  });
+
   it('holds the host advisory lock before any row is changed or locked', async () => {
     const [existing, entered] = await raceInOrder((tx) => createTenantDomainRepository(tx).withHostLock(hostname,
       (repository) => repository.findAnyByDomain(hostname)),

@@ -87,6 +87,20 @@ afterAll(async () => {
 });
 
 describe('DNS domain lifecycle at the server boundary', () => {
+  it('offers renewal through GET routing with six expired reservations', async () => {
+    await database.db.insert(tenants).values({ id: 'capacity', slug: 'capacity', name: 'Capacity workspace', createdAt: fixedTime });
+    const bearer = await createSession('capacity', '192.0.2.3');
+    for (let index = 0; index < 6; index += 1) {
+      await deps.tenantDomains.insert('capacity', tenantDomainFixture({ id: `capacity-${String(index)}`, tenantId: 'capacity',
+        domain: `capacity-${String(index)}.example.net`, createdAt: '2026-08-01T00:00:00.000Z' }));
+    }
+    const response = await app.request(`http://capacity.localhost:48730${API_PATHS.tenantRouting}`, {
+      headers: { host: 'capacity.localhost:48730', authorization: `Bearer ${bearer}` },
+    });
+    expect((await getRouting(response)).canAddCustomDomain).toBe(true);
+    await database.db.execute("delete from tenants where id = 'capacity'");
+  });
+
   it('keeps the public signer independent of tenant, session and scheduler state', async () => {
     expect(deps.domainRoutingCheckSecret).toBe(routingKey);
     expect(deps.domainCheckSecret).toBe(cronKey);

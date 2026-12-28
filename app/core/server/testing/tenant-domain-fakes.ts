@@ -49,7 +49,7 @@ export const createInMemoryTenantDomainRepository = (
     return true;
   };
   const repository: TenantDomainRepository = {
-    withHostLock: async (domain, operation) => {
+    withHostLock: async (domain, operation, commit) => {
       const locks = hostLocks.get(rows) ?? new Map<string, Promise<void>>();
       hostLocks.set(rows, locks);
       const previous = locks.get(domain) ?? Promise.resolve();
@@ -57,10 +57,28 @@ export const createInMemoryTenantDomainRepository = (
       const held = new Promise<void>((resolve) => { release = resolve; });
       locks.set(domain, previous.then(() => held));
       await previous;
+      const savedRows = [...rows];
+      const savedEvents = [...events];
+      const savedSurfaces = surfaces === undefined ? undefined : new Map(surfaces.store);
+      const savedSurfaceEvents = surfaces === undefined ? [] : [...surfaces.events];
+      const restore = () => {
+        rows.splice(0, rows.length, ...savedRows);
+        events.splice(0, events.length, ...savedEvents);
+        if (surfaces !== undefined && savedSurfaces !== undefined) {
+          surfaces.store.clear();
+          for (const [tenantId, assignments] of savedSurfaces) surfaces.store.set(tenantId, assignments);
+          surfaces.events.splice(0, surfaces.events.length, ...savedSurfaceEvents);
+        }
+      };
       try {
-        return await operation(repository, {
+        const result = await operation(repository, {
           append: async (_tenantId, event) => { events.push(event); },
         });
+        if (commit !== undefined && !commit(result)) restore();
+        return result;
+      } catch (cause) {
+        restore();
+        throw cause;
       } finally {
         release();
       }
@@ -76,7 +94,7 @@ export const createInMemoryTenantDomainRepository = (
     listExpiredPending: async (at, limit) => rows.filter((row) => {
       const expiresAt = pendingCustomDomainExpiresAt(row);
       return expiresAt !== null && Date.parse(expiresAt) <= Date.parse(at);
-    }).toSorted((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id)).slice(0, limit),
+    }).toSorted((left, right) => (left.lastCheckedAt ?? '').localeCompare(right.lastCheckedAt ?? '') || left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id)).slice(0, limit),
     listExpiredDomains: async (tenantId, limit) => [...new Set(events.filter((event) =>
       event.tenantId === tenantId && event.kind === 'domain_removed' && event.detail === 'pending_expired' &&
       !events.some((later, index) => later.tenantId === tenantId && later.domain === event.domain &&
@@ -148,7 +166,7 @@ export const tenantDomainRepositoryStub = (
 ): TenantDomainRepository => {
   const base = createInMemoryTenantDomainRepository();
   const repository = { ...base, ...overrides };
-  repository.withHostLock = overrides.withHostLock ?? ((domain, operation) => base.withHostLock(domain,
-    (_locked, events) => operation(repository, events)));
+  repository.withHostLock = overrides.withHostLock ?? ((domain, operation, commit) => base.withHostLock(domain,
+    (_locked, events) => operation(repository, events), commit));
   return repository;
 };

@@ -369,6 +369,20 @@ describe('hosted cart checkout', () => {
     expect(bodies[0]).not.toHaveProperty('currency');
   });
 
+  it.each([0, 4900])('blocks an unpriced standalone product despite its base amount of %i', async (priceCents) => {
+    const requests: string[] = [];
+    serve({ requests, overrides: { [ebook]: { prices: [], priceCents } } });
+    renderCheckoutRoutes('/checkout/ebook?code=CART');
+    await screen.findByRole('heading', { name: 'E-book' });
+    expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+    expect(screen.getByText('No price is available in the requested currency. Choose another currency.')).toBeVisible();
+    expect(screen.queryByText(en.common.free)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('checkout-breakdown-total')).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(requests.some((request) => request.startsWith('POST'))).toBe(false);
+  });
+
   it('blocks payment and coupon previews when the requested currency has no price', async () => {
     const requests: string[] = [];
     serve({ requests });

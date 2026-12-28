@@ -1291,6 +1291,21 @@ describe('fulfillStripeWebhook', () => {
     expect(h.warnings).toEqual([expect.stringContaining('evt_async_failed')]);
   });
 
+  it('refuses a paid checkout without an amount or captured price evidence', async () => {
+    const h = harness();
+    const event = completedEvent();
+    if (event.checkoutSession === null) throw new Error('Missing checkout session fixture');
+    event.checkoutSession.amountTotalCents = null;
+
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual({
+      ok: false, error: { code: 'validation', message: 'Checkout total is missing' },
+    });
+    expect(h.orders).toEqual([]);
+    expect(h.grants.size).toBe(0);
+    expect(h.sent).toEqual([]);
+    expect(h.autoInvoiceJobs).toEqual([]);
+  });
+
   it('fulfills a session that required no payment', async () => {
     const h = harness({ prices: [{ ...monthlyPrice(tenantA.id), kind: 'one_time', interval: null, amountCents: 0 }] });
 

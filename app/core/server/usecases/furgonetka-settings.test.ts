@@ -13,7 +13,7 @@ import { acceptFurgonetkaRegulations, buyFurgonetkaShipment, getFurgonetkaSendin
 import { confirmFurgonetkaQuote, quoteFurgonetkaShipment } from './furgonetka-fulfilment.js';
 import { shipOrder } from './order-fulfilment.js';
 import { dispatchFurgonetkaTracking, readFurgonetkaWebhook, receiveFurgonetkaWebhook, rotateFurgonetkaWebhook } from './furgonetka-webhook.js';
-import type { FurgonetkaTrackingBinding, FurgonetkaTrackingRepository } from '../furgonetka-tracking-ports.js';
+import type { FurgonetkaTrackingRepository } from '../furgonetka-tracking-ports.js';
 
 const identity: Identity = {
   userId: 'owner', email: 'owner@example.test', name: 'Owner', emailVerified: true, image: null,
@@ -628,7 +628,8 @@ it('rotates the owner-only webhook URL and uses notification content only to sch
   const settle = vi.fn(async () => undefined);
   const repository: FurgonetkaTrackingRepository = {
     readWebhook: async () => ({ ...binding, nonce: capability?.nonce ?? null, hash: capability?.hash ?? null }),
-    rotateWebhook: async (_tenant: string, _binding: FurgonetkaTrackingBinding, nonce: string, hash: string) => {
+    rotateWebhook: async (_tenant, current, nonce, hash) => {
+      if (current.nonce !== (capability?.nonce ?? null)) return 'conflict' as const;
       capability = { hash, nonce };
       return 'rotated' as const;
     },
@@ -648,7 +649,13 @@ it('rotates the owner-only webhook URL and uses notification content only to sch
   expect(value(await readFurgonetkaWebhook(ctx, browser, sandbox, prefix, deps))).toEqual(first);
   expect(await readFurgonetkaWebhook({ identity: { ...identity, staffRole: 'admin' } }, browser, sandbox, prefix, deps))
     .toMatchObject({ ok: false, error: { code: 'forbidden' } });
-  const next = value(await rotateFurgonetkaWebhook(ctx, browser, sandbox, prefix, deps));
+  const [rotated, refused] = await Promise.all([
+    rotateFurgonetkaWebhook(ctx, browser, sandbox, prefix, deps),
+    rotateFurgonetkaWebhook(ctx, browser, sandbox, prefix, deps),
+  ]);
+  const next = value(rotated);
+  expect(refused).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  expect(value(await readFurgonetkaWebhook(ctx, browser, sandbox, prefix, deps))).toEqual(next);
   expect(next.url).not.toBe(first.url);
   const body = vi.fn(async () => ({ package_id: 47001, state: 'shipped', trackingNumber: 'UNTRUSTED', orderId: 'untrusted', companyId: 7 }));
   expect(value(await receiveFurgonetkaWebhook(getToken(first.url), 'example-client', body, deps))).toBe(false);

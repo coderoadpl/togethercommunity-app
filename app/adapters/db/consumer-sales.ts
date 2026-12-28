@@ -5,7 +5,7 @@ import type { ConsumerSalesRefund, ConsumerSalesRepository } from '#core/server/
 
 import type { Db } from './client.js';
 import { invoices, orders } from './schema.js';
-import { normalizeOrderDates } from './order-dates.js';
+import { normalizeOrderDates, orderSoldAtSql } from './order-dates.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
 import { orderStaffRefunds } from './order-staff-refund-schema.js';
 
@@ -49,10 +49,10 @@ export const createConsumerSalesRepository = (db: Db): ConsumerSalesRepository =
             OR ${invoices.ksef}->>'ksefNumber' IS NOT NULL
             OR ${invoices.ksef}->>'originalKsefNumber' IS NOT NULL))`,
       or(
-        dayInRange(sql`coalesce(${orders.paidAt}, ${orders.createdAt}::timestamptz)`, query),
+        dayInRange(orderSoldAtSql, query),
         refundInRange,
       ),
-    )).orderBy(asc(orders.createdAt), asc(orders.id));
+    )).orderBy(asc(orderSoldAtSql), asc(orders.id));
     const orderIds = rows.map((row) => row.id);
     if (orderIds.length === 0) return [];
     const [staffRefunds, soldOutRefunds] = await Promise.all([

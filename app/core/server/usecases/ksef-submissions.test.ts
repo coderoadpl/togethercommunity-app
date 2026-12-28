@@ -105,9 +105,11 @@ const harness = (initial = invoice()) => {
   let upoAvailable = true;
   const deps: KsefSubmissionDeps = {
     invoices: {
-      findById: async () => structuredClone(current),
-      checkpointKsef: async (_tenantId, next, event) => {
-        if ((current.ksef?.version ?? -1) !== (next.ksef?.version ?? 0) - 1) return null;
+      findById: async (tenantId, invoiceId) =>
+        tenantId === current.tenantId && invoiceId === current.id ? structuredClone(current) : null,
+      checkpointKsef: async (tenantId, next, event) => {
+        if (tenantId !== current.tenantId || next.id !== current.id
+          || (current.ksef?.version ?? -1) !== (next.ksef?.version ?? 0) - 1) return null;
         current = structuredClone(next);
         events.push(event.type);
         return structuredClone(current);
@@ -276,7 +278,7 @@ describe('KSeF durable submission state machine', () => {
     expect(h.calls).toEqual(['list', 'status']);
     expect(h.current()).toMatchObject({
       status: 'processing',
-      ksef: { invoiceReference: 'recovered-ref', correlationChecks: 1 },
+      ksef: { invoiceReference: 'recovered-ref', correlationChecks: 0 },
     });
   });
 
@@ -308,6 +310,84 @@ describe('KSeF durable submission state machine', () => {
       status: 'issued',
       ksef: { state: 'succeeded' },
     });
+  });
+
+  const run = async (h: ReturnType<typeof harness>, times: number): Promise<void> => {
+    for (let index = 0; index < times; index += 1) await runKsefSubmission('tenant-1', 'invoice-1', h.deps);
+  };
+  const lostAnswer = { ok: false as const, error: appError('integration_unavailable', 'Synthetic lost answer') };
+
+  it('requeues the first and every later submission only after three checks without a match', async () => {
+    const h = harness();
+    h.setSubmitOutcome(lostAnswer);
+    const submission = ['open', 'submit', 'list', 'list', 'list', 'close'];
+
+    await run(h, 12);
+
+    expect(h.calls).toEqual([...submission, ...submission, ...submission]);
+    expect(h.current()).toMatchObject({ status: 'queued', ksef: { state: 'queued', attempt: 3 } });
+    expect(h.events.filter((event) => event === 'correlated')).toHaveLength(3);
+  });
+
+  it('starts a submission without checks from an earlier one, also when its session was already open', async () => {
+    const h = harness(invoice(ksefData({
+      state: 'session_opened',
+      sessionReference: 'session-ref-1',
+      attempt: 1,
+      correlationChecks: 3,
+    })));
+    h.setSubmitOutcome(lostAnswer);
+
+    await run(h, 1);
+
+    expect(h.current().ksef).toMatchObject({ state: 'submitting', attempt: 2, correlationChecks: 0 });
+  });
+
+  it('keeps lengthening the wait between checks across submissions', async () => {
+    const h = harness();
+    h.setSubmitOutcome(lostAnswer);
+    const waits: number[][] = [];
+
+    for (let submission = 0; submission < 3; submission += 1) {
+      await run(h, 1);
+      const submissionWaits: number[] = [];
+      for (let check = 0; check < 3; check += 1) {
+        await run(h, 1);
+        submissionWaits.push(Date.parse(h.current().ksef?.retryAt ?? '') - Date.parse(now));
+      }
+      waits.push(submissionWaits);
+    }
+
+    expect(waits).toEqual([[1000, 2000, 4000], [2000, 4000, 8000], [4000, 8000, 16_000]]);
+  });
+
+  it('does not count a check that finds the invoice towards the checks without a match', async () => {
+    const h = harness(invoice(ksefData({ state: 'submitting', sessionReference: 'session-ref-1', attempt: 1 })));
+    h.setListed([{
+      invoiceReference: 'recovered-ref',
+      invoiceHash: Buffer.from(hash, 'hex').toString('base64'),
+      status: { code: 150, description: 'processing', details: [], extensions: {} },
+    }]);
+    h.setStatuses([{
+      code: 550,
+      description: 'Retryable KSeF failure',
+      details: [],
+      extensions: {},
+      ksefNumber: null,
+      acquisitionAt: null,
+      invoicingAt: null,
+      permanentStorageAt: null,
+    }]);
+    await run(h, 1);
+    expect(h.events).toEqual(['correlated', 'send_started']);
+    h.setListed([]);
+
+    await run(h, 2);
+    expect(h.current().ksef).toMatchObject({ state: 'submitting', correlationChecks: 2 });
+    await run(h, 1);
+
+    expect(h.calls).toEqual(['list', 'status', 'list', 'list', 'list', 'close']);
+    expect(h.current().ksef).toMatchObject({ state: 'queued', sessionReference: null });
   });
 
   it('honors Retry-After when a send is rate limited', async () => {
@@ -441,36 +521,6 @@ describe('KSeF durable submission state machine', () => {
     expect(tampered.calls).toEqual([]);
   });
 
-  it('does not send when another worker wins the send-started checkpoint', async () => {
-    const h = harness(invoice(ksefData({
-      state: 'session_opened',
-      sessionReference: 'session-ref-1',
-    })));
-    h.deps.invoices.checkpointKsef = async (_tenantId, next) =>
-      next.ksef?.state === 'submitting'
-        ? invoice(ksefData({
-            state: 'processing',
-            sessionReference: 'other-session',
-            invoiceReference: 'other-invoice',
-            version: next.ksef.version,
-          }))
-        : next;
-
-    const result = await runKsefSubmission('tenant-1', 'invoice-1', h.deps);
-
-    expect(result).toMatchObject({
-      ok: true,
-      value: {
-        ksef: {
-          state: 'processing',
-          sessionReference: 'other-session',
-          invoiceReference: 'other-invoice',
-        },
-      },
-    });
-    expect(h.calls).toEqual([]);
-  });
-
   it('adopts a provably matching 440 original', async () => {
     const h = harness(invoice(ksefData({
       state: 'processing',
@@ -535,6 +585,154 @@ describe('KSeF durable submission state machine', () => {
   });
 });
 
+const signal = () => {
+  let resolve = (): void => undefined;
+  const promise = new Promise<void>((settle) => { resolve = settle; });
+  return { promise, resolve: () => resolve() };
+};
+
+describe('KSeF submission after a refused invoice checkpoint', () => {
+  const refused = {
+    ok: false,
+    error: { code: 'conflict', details: { reason: 'ksef_checkpoint_refused' } },
+  };
+  const sessionOpened = invoice(ksefData({ state: 'session_opened', sessionReference: 'session-ref-1', version: 1 }));
+
+  const worker = (
+    deps: KsefSubmissionDeps,
+    overrides: { [Port in 'credentials' | 'invoices' | 'ksef']?: Partial<KsefSubmissionDeps[Port]> },
+  ) => runKsefSubmission('tenant-1', 'invoice-1', {
+    ...deps,
+    credentials: { ...deps.credentials, ...overrides.credentials },
+    invoices: { ...deps.invoices, ...overrides.invoices },
+    ksef: { ...deps.ksef, ...overrides.ksef },
+  });
+
+  it('submits once when a stalled worker resumes while another worker is submitting', async () => {
+    const h = harness(sessionOpened);
+    const submittedBy: string[] = [];
+    const secondSubmitting = signal();
+    const first = worker(h.deps, {
+      credentials: {
+        resolve: async (tenantId, mode) => {
+          await secondSubmitting.promise;
+          return h.deps.credentials.resolve(tenantId, mode);
+        },
+      },
+      ksef: {
+        submitInvoice: async () => {
+          submittedBy.push('first');
+          return ok({ invoiceReference: 'reference-first' });
+        },
+      },
+    });
+    const second = worker(h.deps, {
+      ksef: {
+        submitInvoice: async () => {
+          submittedBy.push('second');
+          secondSubmitting.resolve();
+          await first;
+          return ok({ invoiceReference: 'reference-second' });
+        },
+      },
+    });
+
+    const results = await Promise.all([first, second]);
+
+    expect(submittedBy).toEqual(['second']);
+    expect(results).toMatchObject([refused, { ok: true, value: { status: 'issued' } }]);
+    expect(h.current().ksef).toMatchObject({ state: 'succeeded', invoiceReference: 'reference-second', attempt: 1 });
+  });
+
+  it('submits once when two workers open a session for the same queued invoice', async () => {
+    const h = harness();
+    const submittedBy: string[] = [];
+    const secondOpened = signal();
+    const firstSubmitting = signal();
+    const first = worker(h.deps, {
+      ksef: {
+        openSession: async () => {
+          await secondOpened.promise;
+          return ok({ sessionReference: 'session-first' });
+        },
+        submitInvoice: async () => {
+          submittedBy.push('first');
+          firstSubmitting.resolve();
+          await second;
+          return ok({ invoiceReference: 'reference-first' });
+        },
+      },
+    });
+    const second = worker(h.deps, {
+      invoices: {
+        checkpointKsef: async (tenantId, next, event) => {
+          if (event.type === 'send_started') await Promise.race([first, firstSubmitting.promise]);
+          const persisted = await h.deps.invoices.checkpointKsef(tenantId, next, event);
+          if (event.type === 'session_opened') secondOpened.resolve();
+          return persisted;
+        },
+      },
+      ksef: {
+        openSession: async () => ok({ sessionReference: 'session-second' }),
+        submitInvoice: async () => {
+          submittedBy.push('second');
+          return ok({ invoiceReference: 'reference-second' });
+        },
+      },
+    });
+
+    const results = await Promise.all([first, second]);
+
+    expect(submittedBy).toEqual(['second']);
+    expect(results).toMatchObject([refused, { ok: true, value: { status: 'issued' } }]);
+    expect(h.current().ksef).toMatchObject({ state: 'succeeded', sessionReference: 'session-second' });
+  });
+
+  it.each([
+    { step: 'session_opened', code: 200, initial: invoice(), calls: ['open'] },
+    { step: 'send_started', code: 200, initial: sessionOpened, calls: [] },
+    { step: 'submitted', code: 200, initial: sessionOpened, calls: ['submit'] },
+    { step: 'processing', code: 200, initial: sessionOpened, calls: ['submit', 'status'] },
+    { step: 'processing', code: 440, initial: sessionOpened, calls: ['submit', 'status', 'verify-duplicate'] },
+    { step: 'upo_stored', code: 200, initial: sessionOpened, calls: ['submit', 'status', 'upo'] },
+    {
+      step: 'correlated',
+      code: 200,
+      initial: invoice(ksefData({ state: 'submitting', sessionReference: 'session-ref-1', attempt: 1, version: 2 })),
+      calls: ['list'],
+    },
+  ])('makes no KSeF call after another worker recorded $step first (invoice status $code)', async ({ step, code, initial, calls }) => {
+    const h = harness(initial);
+    h.setListed([{
+      invoiceReference: 'invoice-ref-1',
+      invoiceHash: Buffer.from(hash, 'hex').toString('base64'),
+      status: { code: 150, description: 'processing', details: [], extensions: {} },
+    }]);
+    h.setStatuses([{
+      code,
+      description: 'Synthetic status',
+      details: [],
+      extensions: { originalSessionReferenceNumber: 'original-session', originalKsefNumber: 'original-number' },
+      ksefNumber: '5555555555-20260727-ABC-01',
+      acquisitionAt: now,
+      invoicingAt: now,
+      permanentStorageAt: now,
+    }]);
+
+    const result = await worker(h.deps, {
+      invoices: {
+        checkpointKsef: async (tenantId, next, event) => {
+          if (event.type === step) await h.deps.invoices.checkpointKsef(tenantId, next, event);
+          return h.deps.invoices.checkpointKsef(tenantId, next, event);
+        },
+      },
+    });
+
+    expect(h.calls).toEqual(calls);
+    expect(result).toMatchObject(refused);
+    expect(h.events.filter((event) => event === step)).toHaveLength(1);
+  });
+});
 
 describe('held KSeF invoices', () => {
   it.each(['live', 'test'] as const)('uses the frozen %s credential slot even with a TEST URL', async (credentialMode) => {

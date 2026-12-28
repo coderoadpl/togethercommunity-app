@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
 
-import { API_ROUTES } from '#core/contract/index.js';
+import { API_ROUTES, PLATFORM_SIGN_IN_CLIENT_ROUTES } from '#core/contract/index.js';
 import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 
 import { buildApp } from '../apps/server/src/app.js';
@@ -33,6 +33,9 @@ const routePurposes = new Map([
 ]);
 
 const purposeFor = (route) => {
+  if (Object.values(PLATFORM_SIGN_IN_CLIENT_ROUTES).some(({ method, path }) => route.method === method && route.path === path)) {
+    return `Issuer host only: ${routeNames.get(`${route.method} ${route.path}`)}`;
+  }
   const publicEntry = publicRouteManifestEntry(route);
   if (publicEntry !== undefined) return publicEntry.why;
   if (route.method === API_ROUTES.tenantSettings.method && route.path === API_ROUTES.tenantSettings.path) {
@@ -79,6 +82,7 @@ const document = () => [
   'Local-development-only routes are registered exclusively when the process runs locally (`NODE_ENV` other than `production` with `APP_ENV` unset or `development`); production, staging and preview never mount them.',
   'The [Buyer timeline reference](buyer-timeline.md#staff-api) documents the staff API and its response envelopes.',
   'Handlers that share a method, path, access and purpose — such as the two `GET /*` catch-alls — are listed once.',
+  'OAuth endpoints and the four platform sign-in client routes first require an enabled provider and its issuer host; they answer not-found everywhere with the provider disabled. The two workspace activation routes also answer not-found while it is disabled.',
   '',
   '| Route | Access | Operation | Purpose |',
   '|---|---|---|---|',

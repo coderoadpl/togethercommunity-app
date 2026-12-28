@@ -44,7 +44,7 @@ export const createShopManagementKeyRepository = (db: Db): ShopManagementKeyRepo
         ...parsed, scopes: ['shop:catalog:read'], expiresAt: '1970-01-01T00:00:00.000Z', purposeExpiresAt: parsed.expiresAt,
       } : parsed);
       await insertShopManagementKeyEvent(tx, tenantId, event);
-    }));
+    }, { isolationLevel: 'read committed' }));
   },
   findByHash: async (tenantId, keyHash) => {
     const rows = await withoutKeyHashInErrors('API key lookup failed', () => db
@@ -72,7 +72,7 @@ export const createShopManagementKeyRepository = (db: Db): ShopManagementKeyRepo
     await deleteEmptyGroupsOfKey(tx, tenantId, row.id);
     await insertShopManagementKeyEvent(tx, tenantId, event);
     return parseKey(row);
-  }),
+  }, { isolationLevel: 'read committed' }),
   purge: async (tenantId, event, withdrawal) => db.transaction(async (tx) => {
     await lockSmokeFixture(tx, tenantId);
     const purged = await tx
@@ -89,7 +89,7 @@ export const createShopManagementKeyRepository = (db: Db): ShopManagementKeyRepo
       .returning({ id: applicationKeys.id });
     for (const { id } of [...purged, ...purgedApplicationKeys]) await insertShopManagementKeyEvent(tx, tenantId, event(id));
     return purged.length + purgedApplicationKeys.length;
-  }),
+  }, { isolationLevel: 'read committed' }),
 });
 
 const ownsKey = async (db: Db, tenantId: string, apiKeyId: string): Promise<boolean> => {

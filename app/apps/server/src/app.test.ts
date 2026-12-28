@@ -1,3 +1,5 @@
+import { createAutoInvoiceJobFake } from '#core/server/testing/auto-invoice-job-fake.js';
+import type { ImportContentMutation } from '#core/server/index.js';
 import { createCheckoutInlineAttemptFake } from '#core/server/testing/checkout-inline-attempt-fake.js';
 import { orderedEmailTransports } from '#core/server/testing/email-transport-fake.js';
 import { workspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
@@ -22,7 +24,7 @@ import { InMemoryMarketingSignupFormRepository } from '#core/server/testing/mark
 import { createOrderRefundJobFake } from '#core/server/testing/order-refund-job-fake.js';
 import { unusedKeyDownloadRepositories } from '#core/server/testing/key-download-fakes.js';
 import { createStockRepositoryFake } from '#core/server/testing/stock-fake.js';
-import { courseWriteFakeWithoutLocksOrRollback } from '#core/server/testing/course-write-fake.js';
+import { serialCourseWriteFakeWithoutRollback } from '#core/server/testing/course-write-fake.js';
 import { createPickupPointDirectoryFake, TEST_PICKUP_POINTS } from '#core/server/testing/pickup-point-fake.js';
 import {
   changeProposalOwnerViewFakes,
@@ -153,7 +155,6 @@ import {
 import {
   authorize,
   dispatchAutoInvoiceJobs,
-  type AutoInvoiceJob,
   type CheckoutConsentJob,
   type PaymentWebhookEvent,
   type SmokeTenantReseedPort,
@@ -170,6 +171,7 @@ import {
   InMemoryCampaignRepository,
   InMemoryCampaignSendRepository,
   InMemoryConsentConfirmationTokenRepository,
+  changeConsentDefinition,
   InMemoryConsentDefinitionRepository,
   InMemoryEmailLayoutRepository,
   InMemoryEmailEventRepository,
@@ -479,6 +481,10 @@ const deps = (input: {
       listAccessRetainingOrdersForMemberProduct: async () => [],
       markOrderRefunded: async () => null,
       markOrderPartiallyRefunded: async () => null,
+
+      hasOtherFailedSubscriptionInvoice: async () => false,
+      markOrderPaid: async () => null,
+      attachPaymentReferences: async () => undefined,
     },
     subscriptions: {
       findById: async () => null,
@@ -857,12 +863,7 @@ const deps = (input: {
             createOrderAndClaim: async () => false,
           },
           emailOutbox: appDeps.emailOutbox,
-          autoInvoiceJobs: input.autoInvoiceJobs ?? {
-            enqueue: async () => true,
-            claimDue: async () => null,
-            reschedule: async () => undefined,
-            complete: async () => undefined,
-          },
+          autoInvoiceJobs: input.autoInvoiceJobs ?? createAutoInvoiceJobFake().repository,
           orderRefundJobs: createOrderRefundJobFake().repository,
           checkoutConsentJobs: {
             enqueue: async () => undefined,
@@ -941,6 +942,7 @@ const deps = (input: {
       create: async () => 'created',
       update: async () => null,
       updateAccessItems: async () => null,
+      publish: async () => null,
       setPublished: async () => undefined,
       bumpContentVersion: async () => undefined,
     },
@@ -995,7 +997,11 @@ const deps = (input: {
     },
     lessonEditions: { list: async () => [], find: async () => null, mark: async () => 'conflict', unmark: async () => false },
     lessonEditionTransaction: { run: async () => { throw new Error('Unexpected lesson edition transaction'); } },
-    courseWrites: { run: (tenantId, targets, operation) => courseWriteFakeWithoutLocksOrRollback(appDeps).run(tenantId, targets, operation) },
+    courseWrites: serialCourseWriteFakeWithoutRollback({
+      get courses() { return appDeps.courses; },
+      get modules() { return appDeps.modules; },
+      get lessons() { return appDeps.lessons; },
+    }),
     entityVersions: {
       list: async () => [],
       findById: async () => null,
@@ -1117,7 +1123,7 @@ const deps = (input: {
     events: {
       findById: async () => null,
       insert: async (_tenantId, spaceEvent) => spaceEvent,
-      update: async () => null,
+      update: async () => err(notFound('Event not found')),
       softDelete: async () => null,
       listForSpace: async () => ({ events: [], nextCursor: null }),
       listUpcomingForSpaces: async () => [],
@@ -1604,6 +1610,7 @@ describe('buyer physical order fulfilment', () => {
 });
 
 const marketingDeps = (): MarketingAppDeps => {
+ const confirmations = new InMemoryConsentConfirmationTokenRepository();
  const base: Omit<MarketingAppDeps, 'delivery' | 'marketingOutbox' | 'snsInbox'> = {
   emailTransport: workspaceEmailTransport({ settings: { findByTenant: (tenantId) => base.sesSettings.findByTenant(tenantId) }, credentials: { resolve: (tenantId) => base.marketingCredentials.resolve(tenantId) } }),
   confirmationTransaction: { run: async (_, operation) => operation({ ...marketingContactDeps(), forms: new InMemoryMarketingSignupFormRepository(), confirmations: base.confirmations, consents: base.marketingConsents, outbox: new InMemoryEmailOutboxRepository() }) },
@@ -1617,8 +1624,8 @@ const marketingDeps = (): MarketingAppDeps => {
     listForMember: async () => [],
   },
   definitions: new InMemoryConsentDefinitionRepository(),
-  marketingConsents: new InMemoryMarketingConsentRepository(),
-  confirmations: new InMemoryConsentConfirmationTokenRepository(),
+  marketingConsents: new InMemoryMarketingConsentRepository(confirmations),
+  confirmations,
   campaigns: new InMemoryCampaignRepository(),
   layouts: new InMemoryEmailLayoutRepository(),
   campaignSends: new InMemoryCampaignSendRepository(),
@@ -1743,7 +1750,7 @@ const importM2mApp = (options: {
   overrides?: Partial<AppDeps>;
 } = {}) => {
   const configured = { ...deps(), ...options.overrides };
-  const mutations: Parameters<AppDeps['importContent']['commit']>[1][] = [];
+  const mutations: ImportContentMutation[] = [];
   const userMutations: Parameters<AppDeps['importUsers']['commit']>[1][] = [];
   const redirectMutations: Parameters<AppDeps['redirects']['commit']>[1][] = [];
   configured.tenantApiKeys = {
@@ -1762,8 +1769,10 @@ const importM2mApp = (options: {
     revoke: async () => null,
   };
   configured.importContent = {
-    commit: async (_tenantId, mutation) => {
-      mutations.push(mutation);
+    commit: async (_tenantId, _plan, decide) => {
+      const decided = decide({ latestEvent: null, target: null, publishedProducts: [], modules: [] });
+      if (!decided.ok) return { refused: decided.error };
+      mutations.push(decided.value);
       return 'saved';
     },
   };
@@ -1833,8 +1842,8 @@ const ksefDeps = (dispatch: NonNullable<AppDeps['ksef']>['dispatch']): NonNullab
     },
     jobs: {
       claimDue: async () => null,
-      reschedule: async () => undefined,
-      complete: async () => undefined,
+      reschedule: async () => true,
+      complete: async () => true,
     },
     dispatchSecret: 'test-ksef-cron-secret',
     dispatch,
@@ -2822,6 +2831,82 @@ describe('marketing HTTP surfaces', () => {
       .map((row) => row.status)).toEqual(['confirmed', 'withdrawn']);
   });
 
+  it.each([
+    ['a JSON object', 'application/json', JSON.stringify({ 'present-consent': 'definition-news' })],
+    ['a JSON array', 'application/json; charset=utf-8', '["definition-news"]'],
+    ['a JSON string', 'application/json', '"definition-news"'],
+    ['a JSON number', 'application/json', '7'],
+    ['malformed JSON', 'application/json', '{"present-consent":'],
+    ['an empty JSON body', 'application/json', ''],
+    ['plain text', 'text/plain', 'present-consent=definition-news'],
+    ['an empty body without a content type', null, null],
+  ])('refuses %s posted to the preferences route as an unsupported media type for every token', async (_name, contentType, body) => {
+    const marketing = await memberSurfaceMarketing();
+    const before = await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test');
+    const app = marketingApp(marketing);
+    for (const token of ['unsubscribe_token_123456789012345', 'missing_token_1234567890123456']) {
+      const response = await app.request(`/u/${token}/preferences?lang=en`, {
+        method: 'POST',
+        headers: { host: 'acme.localhost:48730', ...(contentType === null ? {} : { 'content-type': contentType }) },
+        body,
+      });
+      expect(response.status).toBe(415);
+      expect(await response.text()).toBe('');
+    }
+    expect(await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test')).toEqual(before);
+  });
+
+  it.each([
+    ['without a boundary', 'multipart/form-data', 'present-consent=definition-news'],
+    ['cut off before its end', 'multipart/form-data; boundary=part', '--part\r\nContent-Disposition: form-data; name="present-consent"\r\n\r\ndefinition-news'],
+    ['with an empty body', 'multipart/form-data; boundary=part', ''],
+  ])('answers a multipart preferences post %s with the branded failure page', async (_name, contentType, body) => {
+    const marketing = await memberSurfaceMarketing();
+    const before = await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test');
+    const response = await marketingApp(marketing).request('/u/unsubscribe_token_123456789012345/preferences?lang=en', {
+      method: 'POST', headers: { host: 'acme.localhost:48730', 'content-type': contentType }, body,
+    });
+    expect(response.status).toBe(400);
+    expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
+    expect(await response.text()).toContain('data-testid="marketing-request-failed"');
+    expect(await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test')).toEqual(before);
+  });
+
+  it('keeps accepting a multipart preferences form', async () => {
+    const marketing = await memberSurfaceMarketing();
+    const body = new FormData();
+    body.append('present-consent', 'definition-news');
+    const response = await marketingApp(marketing).request('/u/unsubscribe_token_123456789012345/preferences?lang=en', {
+      method: 'POST', headers: { host: 'acme.localhost:48730' }, body,
+    });
+    expect(response.status).toBe(200);
+    expect((await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test'))
+      .map((row) => row.status)).toEqual(['confirmed', 'withdrawn']);
+  });
+
+  it('keeps an empty preferences form a save without changes', async () => {
+    const marketing = await memberSurfaceMarketing();
+    const before = await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test');
+    const response = await marketingApp(marketing).request('/u/unsubscribe_token_123456789012345/preferences?lang=en', {
+      method: 'POST', headers: { host: 'acme.localhost:48730', 'content-type': 'application/x-www-form-urlencoded' }, body: '',
+    });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('Preferences saved');
+    expect(await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test')).toEqual(before);
+  });
+
+  it.each(['application/x-www-form-urlencoded', 'multipart/form-data; boundary=part'])('keeps the size limit answer for a %s preferences post of undeclared length', async (contentType) => {
+    const response = await marketingApp(await memberSurfaceMarketing()).request('/u/unsubscribe_token_123456789012345/preferences', {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', 'content-type': contentType, 'transfer-encoding': 'chunked' },
+      body: 'x'.repeat(16 * 1024 + 1),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      ok: false, error: { code: 'validation', message: `Request body exceeds the ${16 * 1024} byte limit` },
+    });
+  });
+
   it('keeps RFC one-click POST empty and requires an idempotent DOI confirmation POST', async () => {
     const marketing = await memberSurfaceMarketing();
     const oneClick = await marketingApp(marketing).request('/u/unsubscribe_token_123456789012345', {
@@ -3028,9 +3113,7 @@ describe('marketing HTTP surfaces', () => {
 
   it('lets a suppressed address withdraw the linked consent after its definition was archived', async () => {
     const marketing = await memberSurfaceMarketing();
-    const definition = await marketing.definitions.findById('t-acme', 'definition-news');
-    if (definition === null) throw new Error('Missing consent definition');
-    await marketing.definitions.update('t-acme', { ...definition, status: 'archived', updatedAt: '1998-07-02T00:00:00.000Z' });
+    await changeConsentDefinition(marketing.definitions, 't-acme', 'definition-news', { status: 'archived', updatedAt: '1998-07-02T00:00:00.000Z' });
     await suppress(marketing, 'manual');
     const app = marketingApp(marketing);
     const html = await preferencePage(app);
@@ -3414,6 +3497,23 @@ describe('marketing HTTP surfaces', () => {
         messageType: 'Notification', outcome: 'signature_failed', errorMessage: 'Invalid SNS signature',
       });
       expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('outcome=signature_failed'));
+    });
+
+    it('keeps the cause of a failed SNS verification in the diagnostics and out of the answer', async () => {
+      const marketing = marketingDeps();
+      marketing.sesSettings = new InMemoryTenantSesSettingsRepository([snsSettings()]);
+      const errorMessage = 'SNS signature verification failed: TypeError: fetch failed';
+      marketing.sns = new FakeSnsVerifier(err(forbidden(errorMessage)));
+      const logger = { error: vi.fn(), warn: vi.fn() };
+
+      const response = await marketingApp(marketing, logger).request('/api/webhooks/ses/webhook-token', {
+        method: 'POST', body: '{}', headers: { 'x-amz-sns-message-type': 'Notification' },
+      });
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ ok: false, error: { code: 'forbidden', message: 'SNS message refused' } });
+      expect(await marketing.snsDeliveries.findByTenant('t-acme')).toMatchObject({ outcome: 'signature_failed', errorMessage });
+      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining(errorMessage));
     });
 
     it('logs an unknown token without writing diagnostics into the host tenant', async () => {
@@ -3948,9 +4048,9 @@ describe('KSeF invoice preview', () => {
   });
 
   it.each([API_PATHS.invoicePreview, API_PATHS.invoicePreviewPdf].flatMap((route) => [
-    { route, kind: 'an encoded NUL', id: 'order%00id' },
-    { route, kind: 'a 300-character ID', id: 'x'.repeat(300) },
-  ]))('returns not found on $route with $kind', async ({ route, id }) => {
+    { route, kind: 'an encoded NUL', id: 'order%00id', lookups: [[acme.id, 'order%00id']] },
+    { route, kind: 'a 300-character ID', id: 'x'.repeat(300), lookups: [] },
+  ]))('returns not found on $route with $kind', async ({ route, id, lookups }) => {
     const findById = vi.fn(async (_tenantId: string, orderId: string) => {
       if (orderId.includes('\u0000')) throw new Error('Unsupported character in PostgreSQL text');
       return null;
@@ -3960,7 +4060,7 @@ describe('KSeF invoice preview', () => {
     expect(response.status).toBe(404);
     expect(response.headers.get('cache-control')).toBe('private, no-store');
     expect(await response.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
-    expect(findById).not.toHaveBeenCalled();
+    expect(findById.mock.calls).toEqual(lookups);
   });
 
   it.each([API_PATHS.invoicePreview, API_PATHS.invoicePreviewPdf])('returns the refusal codes on %s without effects', async (route) => {
@@ -4476,6 +4576,40 @@ describe('public rate limiting', () => {
       ok: false,
       error: { code: 'rate_limited', message: 'Too many requests' },
     });
+  });
+
+  it.each([
+    ['public-write:ip', API_PATHS.checkoutSession, API_PATHS.checkoutInlineRetire],
+    ['public-write:tenant', API_PATHS.checkoutSession, API_PATHS.checkoutInlineRetire],
+    ['public-write:ip', API_PATHS.checkoutInlineRetire, API_PATHS.checkoutSession],
+    ['public-write:tenant', API_PATHS.checkoutInlineRetire, API_PATHS.checkoutSession],
+  ] as const)('shares %s between %s and %s', async (scope, first, second) => {
+    const claim = vi.fn<AppDeps['rateLimitBuckets']['claim']>();
+    let used = false;
+    claim.mockImplementation(async (input) => {
+      if (input.scope !== scope) return true;
+      if (used) return false;
+      used = true;
+      return true;
+    });
+    const configured = deps({ rateLimitBuckets: { claim, purgeExpired: async () => 0 } });
+    configured.stripeElementsEnabled = true;
+    const app = buildApp(configured);
+    const request = (path: string) => app.request(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', [TENANT_HEADER]: 'acme' },
+      body: JSON.stringify({}),
+    });
+
+    expect((await request(first)).status).toBe(400);
+    expect(claim.mock.calls.map(([input]) => input.scope)).toEqual(['public-write:ip', 'public-write:tenant']);
+    const firstClaim = claim.mock.calls.find(([input]) => input.scope === scope)?.[0];
+    claim.mockClear();
+    const rejected = await request(second);
+    expect(rejected.status).toBe(429);
+    expect(Number(rejected.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(await rejected.json()).toMatchObject({ ok: false, error: { code: 'rate_limited', message: 'Too many requests' } });
+    expect(claim).toHaveBeenCalledWith(firstClaim);
   });
 
   it('answers a throttled sign-in method lookup with 429 and Retry-After', async () => {
@@ -5715,6 +5849,37 @@ describe('server edge security baseline', () => {
       ok: false, error: { code: 'validation', message: 'Content-Type must be application/json' },
     });
     expect(upsert).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a JSON object', 'application/json', '{"metadata":{}}', 'Content-Type must be multipart/form-data'],
+    ['an empty JSON body', 'application/json', '', 'Content-Type must be multipart/form-data'],
+    ['a bare CSV', 'text/csv', 'email\nmember@example.test\n', 'Content-Type must be multipart/form-data'],
+    ['bytes without a content type', null, new TextEncoder().encode('email'), 'Content-Type must be multipart/form-data'],
+    ['an empty content type', '', new TextEncoder().encode('email'), 'Content-Type must be multipart/form-data'],
+    ['no body and no content type', null, null, 'Content-Type must be multipart/form-data'],
+    ['multipart/mixed', 'multipart/mixed; boundary=part', '--part--\r\n', 'Content-Type must be multipart/form-data'],
+    ['a multipart form without a boundary', 'multipart/form-data', '--part--\r\n', 'Malformed multipart form'],
+    ['a multipart form cut off before its end', 'multipart/form-data; boundary=part', '--part\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n{}', 'Malformed multipart form'],
+    ['an empty multipart form', 'multipart/form-data; boundary=part', '', 'Malformed multipart form'],
+  ])('refuses a contact import upload of %s as invalid once the caller is signed in', async (_name, contentType, body, message) => {
+    const upload = (app: ReturnType<typeof buildApp>) => app.request(API_PATHS.marketingContactImportUpload, {
+      method: 'POST',
+      headers: {
+        host: 'acme.localhost:48730',
+        cookie: 'session=upload-session',
+        origin: 'http://acme.localhost:48730',
+        ...(contentType === null ? {} : { 'content-type': contentType }),
+      },
+      body,
+    });
+
+    expect((await upload(buildApp(deps({ getAuthenticatedUser: async () => null })))).status).toBe(401);
+    for (const scope of ['owner', 'staff', 'member'] as const) {
+      const response = await upload(scopedApp(scope));
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ ok: false, error: { code: 'validation', message } });
+    }
   });
 
   it.each(['application/json', 'application/json; charset=utf-8'])(
@@ -7566,6 +7731,7 @@ describe('public route manifest', () => {
       'Rate-limited authorization request for a registered client',
       'Confidential OAuth client exchanges a single-use authorization code',
       'Unsubscribe preference changes',
+      'Unsubscribe preference changes from a form post; a body of another media type answers 415 and a malformed form 400',
       'Double opt-in confirmation',
       'Amazon SNS delivery webhook',
       'Capability-scoped Furgonetka tracking signal',
@@ -7777,6 +7943,16 @@ describe('social preview route', () => {
   });
 });
 
+const robotsAllows = (robots: string, path: string): boolean => {
+  const matching = [...robots.matchAll(/^(Allow|Disallow): (\S+)$/gmu)]
+    .map(([, verb, pattern = '']) => ({ allowed: verb === 'Allow', pattern }))
+    .filter(({ pattern }) => new RegExp(`^${pattern.replaceAll('.', '\\.').replaceAll('*', '.*')}`, 'u').test(path))
+    .sort((left, right) => right.pattern.length - left.pattern.length || Number(right.allowed) - Number(left.allowed));
+  return matching[0]?.allowed ?? true;
+};
+
+const previewImageOf = (html: string): URL => new URL(/<meta property="og:image" content="([^"]*)">/u.exec(html)?.[1] ?? '');
+
 describe('tenant crawler files', () => {
   const publicCourse: Course = {
     id: 'course-public',
@@ -7836,11 +8012,40 @@ describe('tenant crawler files', () => {
       'Disallow: /notifications',
       'Disallow: /messages',
       'Disallow: /panel',
+      'Allow: /api/public/assets/',
+      'Disallow: /api/public/assets/avatar/',
       'Disallow: /api',
       'Disallow: /login',
       'Sitemap: https://courses.example.org/sitemap.xml',
       '',
     ].join('\n'));
+  });
+
+  it.each([
+    ['share image', { ogImageUrl: '/api/public/assets/share-image/00000000-0000-4000-8000-000000000001.png' }],
+    ['logo', { logoUrl: '/api/public/assets/logo/00000000-0000-4000-8000-000000000002.png' }],
+    ['logo for dark backgrounds', { logoDarkUrl: '/api/public/assets/logo-dark/00000000-0000-4000-8000-000000000003.png' }],
+  ])('lets crawlers fetch the uploaded %s a link preview names', async (_name, branding) => {
+    const base = deps();
+    const app = buildApp({
+      ...base,
+      tenants: { ...base.tenants, findSettings: async () => ({ ...completeSettings, logoUrl: null, logoDarkUrl: null, ogImageUrl: null, ...branding }) },
+    });
+    const headers = { host: 'acme.localhost:48730', 'user-agent': 'Twitterbot/1.0' };
+    const image = previewImageOf(await (await app.request('/', { headers })).text());
+    const robots = await (await app.request('/robots.txt', { headers })).text();
+
+    expect(image.pathname).toBe(Object.values(branding)[0]);
+    expect(robotsAllows(robots, image.pathname)).toBe(true);
+  });
+
+  it('keeps every other API address and member avatars closed to crawlers', async () => {
+    const robots = await (await crawlerApp().request('/robots.txt', { headers: { host: 'acme.localhost:48730' } })).text();
+    const closed = Object.values(API_PATHS).filter((path) => path !== API_PATHS.publicImageAsset);
+
+    expect(closed.filter((path) => robotsAllows(robots, path))).toEqual([]);
+    expect(robotsAllows(robots, '/api/public/assets')).toBe(false);
+    expect(robotsAllows(robots, '/api/public/assets/avatar/00000000-0000-4000-8000-000000000004.webp')).toBe(false);
   });
 
   it('lists public home, course and navigation spaces at the canonical origin', async () => {
@@ -8185,6 +8390,25 @@ describe('tenant redirects', () => {
 
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe(`${lessonPagePath}?utm_source=newsletter`);
+  });
+
+  it.each([
+    ['/plain/a%20b', '/plain/a%20b', '?q=%C5%BC&x[]=1&p=100%25'],
+    ['/a"b<c>\\d^e`f[1]{x}|y', '/a"b<c>\\d^e`f[1]{x}|y', '?q=%C5%BC&x[]=1&p=100%25'],
+    ['/a\u0001b', '/a%01b', '?q=%C5%BC&x[]=1&p=100%25'],
+    ['/a\u007fb', '/a%7Fb', '?q=%C5%BC&x[]=1&p=100%25'],
+    ['/caf\u00e9', '/caf%C3%A9', '?q=%C5%BC&x[]=1&p=100%25'],
+    ['/\u017c[1]', '/%C5%BC%5B1%5D', '?q=%C5%BC&x%5B%5D=1&p=100%25'],
+    ['/a%20\u017c', '/a%20%C5%BC', '?q=%C5%BC&x%5B%5D=1&p=100%25'],
+  ])('answers the stored target %j with a sendable address and the visitor query', async (targetPath, path, query) => {
+    const app = redirectApp(acme, { targetKind: 'path', targetPath });
+    const headers = { host: 'acme.localhost:48730' };
+
+    const plain = await app.request('/link/guide', { headers });
+    expect(plain.status).toBe(302);
+    expect(plain.headers.get('location')).toBe(path);
+    const withQuery = await app.request('/link/guide?q=%C5%BC&x[]=1&p=100%25', { headers });
+    expect(withQuery.headers.get('location')).toBe(`${path}${query}`);
   });
 
   it('increments once and places the lesson anchor after the preserved query string', async () => {
@@ -9609,6 +9833,45 @@ describe('anonymous public surface routes', () => {
     expect(await response.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
   });
 
+  it.each([
+    ['a letter outside Latin-1', 'course-\u017c'],
+    ['an emoji', 'course-\u{1f680}'],
+    ['a letter inside Latin-1', 'course-\u00e9'],
+    ['a line break', 'course\r\nx-injected: 1'],
+    ['a quote', 'course"'],
+    ['plain text', 'course-missing'],
+  ])('answers not_found without an ETag for an unknown course id with %s', async (_case, courseId) => {
+    const app = publicApp({ courses: [publicCourse] });
+
+    const response = await anonymousRequest(
+      app,
+      API_PATHS.publicCourseStructure.replace(':courseId', encodeURIComponent(courseId)),
+    );
+
+    expect(response.status).toBe(404);
+    expect(response.headers.has('etag')).toBe(false);
+    expect(response.headers.has('x-injected')).toBe(false);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
+  });
+
+  it('revalidates a public course program and never an unknown or hidden one', async () => {
+    const app = publicApp({ courses: [publicCourse, hiddenCourse] });
+    const revalidate = (courseId: string) => anonymousRequest(
+      app,
+      API_PATHS.publicCourseStructure.replace(':courseId', courseId),
+      { 'if-none-match': `W/"pubcourse-${acme.id}-${courseId}-${acme.contentVersion}"` },
+    );
+
+    const known = await revalidate(publicCourse.id);
+    expect(known.status).toBe(304);
+    expect(known.headers.get('etag')).toBe(`W/"pubcourse-${acme.id}-${publicCourse.id}-${acme.contentVersion}"`);
+    for (const courseId of [hiddenCourse.id, 'course-missing']) {
+      const refused = await revalidate(courseId);
+      expect(refused.status).toBe(404);
+      expect(refused.headers.has('etag')).toBe(false);
+    }
+  });
+
   it('serves a viewerless feed and thread for a publicly readable space', async () => {
     const post = rootPost('post-open', 'open');
     const app = publicApp({ spaces: [space({ id: 'open', publicReadOnly: true })], posts: [post] });
@@ -10072,6 +10335,24 @@ describe('public auth-resolve route', () => {
     expect(bare.status).toBe(403);
   });
 
+  it.each([
+    ['a quote in a path', 'http://acme.localhost:48730/p"q'],
+    ['a Latin-1 letter in a path', 'http://acme.localhost:48730/\u00e9'],
+    ['user information', 'http://user@acme.localhost:48730'],
+    ['an upper-case host', 'http://ACME.localhost:48730'],
+  ])('answers only the serialised origin when the Origin header holds %s', async (_name, origin) => {
+    const app = buildApp(deps());
+    const answers = await Promise.all([API_PATHS.authResolve, API_PATHS.submitSurvey.replace(':slug', 'feedback')]
+      .flatMap((path) => ['OPTIONS', 'POST'].map((method) => app.request(path, {
+        method,
+        headers: { host: 'acme.localhost:48730', origin, 'content-type': 'application/json' },
+        ...(method === 'POST' ? { body: JSON.stringify({ email: 'student@example.test' }) } : {}),
+      }))));
+
+    expect(answers.map((answer) => answer.headers.get('access-control-allow-origin')))
+      .toEqual(answers.map(() => 'http://acme.localhost:48730'));
+  });
+
   it('never answers the lookup with a wildcard and withholds it from a foreign origin', async () => {
     const app = buildApp(deps());
 
@@ -10427,51 +10708,9 @@ describe('checkout consent ordering', () => {
         createdBy: null,
       },
     );
-    const durableJobs: AutoInvoiceJob[] = [];
+    const { repository: autoInvoiceJobs, jobs: durableJobs } = createAutoInvoiceJobFake();
     const consentJobs: CheckoutConsentJob[] = [];
     let captureRestored = false;
-    const autoInvoiceJobs = {
-      enqueue: async (_tenantId: string, job: AutoInvoiceJob) => {
-        if (durableJobs.some((candidate) => candidate.webhookEventId === job.webhookEventId)) {
-          return false;
-        }
-        durableJobs.push(job);
-        return true;
-      },
-      claimDue: async () => {
-        const index = durableJobs.findIndex((job) => job.status === 'queued');
-        const job = durableJobs[index];
-        if (job === undefined) return null;
-        const claimed: AutoInvoiceJob = {
-          ...job,
-          status: 'running',
-          attempts: job.attempts + 1,
-          lockedAt: '1998-07-12T00:00:00.000Z',
-        };
-        durableJobs[index] = claimed;
-        return claimed;
-      },
-      reschedule: async (_tenantId: string, jobId: string, input: { nextAttemptAt: string; error: string }) => {
-        const index = durableJobs.findIndex((job) => job.id === jobId);
-        const job = durableJobs[index];
-        if (job !== undefined) {
-          durableJobs[index] = {
-            ...job,
-            status: 'queued',
-            nextAttemptAt: input.nextAttemptAt,
-            lockedAt: null,
-            lastError: input.error,
-          };
-        }
-      },
-      complete: async (_tenantId: string, jobId: string) => {
-        const index = durableJobs.findIndex((job) => job.id === jobId);
-        const job = durableJobs[index];
-        if (job !== undefined) {
-          durableJobs[index] = { ...job, status: 'completed', lockedAt: null, lastError: null };
-        }
-      },
-    };
     const recorded: TermsConsent[] = [];
     const order: Order = {
       mode: 'live',
@@ -10521,7 +10760,11 @@ describe('checkout consent ordering', () => {
         listAccessRetainingOrdersForMemberProduct: async () => [],
         markOrderRefunded: async () => null,
         markOrderPartiallyRefunded: async () => null,
-      },
+
+      hasOtherFailedSubscriptionInvoice: async () => false,
+      markOrderPaid: async () => null,
+      attachPaymentReferences: async () => undefined,
+    },
     });
     let invoiceRequests = 0;
     const webhookDeps = {
@@ -12269,7 +12512,7 @@ describe('content history HTTP surface', () => {
     const app = scopedApp('owner', {
       overrides: {
         courses,
-        courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses, modules: base.modules, lessons: base.lessons }),
+        courseWrites: serialCourseWriteFakeWithoutRollback({ courses, modules: base.modules, lessons: base.lessons }),
         entityVersions: {
           list: async () => [
             {
@@ -14362,7 +14605,7 @@ describe('catalog cleanup authorization', () => {
     const courses: AppDeps['courses'] = { ...base.courses, findById: async () => action === 'archive' ? course : { ...course, archivedAt: '2026-10-02T00:00:00.000Z' }, setArchived };
     const overrides: Partial<AppDeps> = {
       courses,
-      courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses, modules: base.modules, lessons: base.lessons }),
+      courseWrites: serialCourseWriteFakeWithoutRollback({ courses, modules: base.modules, lessons: base.lessons }),
       products: { ...base.products, listByTenant: async () => [] },
     };
     const path = action === 'archive' ? API_PATHS.coursesArchive : API_PATHS.coursesRestore;

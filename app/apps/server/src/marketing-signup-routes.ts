@@ -1,4 +1,5 @@
 import type { Hono, Context, MiddlewareHandler } from 'hono';
+import { tryDecode } from 'hono/utils/url';
 import { z } from 'zod';
 
 import { API_PATHS, HTTP_STATUS_BY_ERROR_CODE, marketingSignupContracts } from '#core/contract/index.js';
@@ -9,6 +10,7 @@ import type { AppDeps } from './composition.js';
 import type { AppVars } from './app-vars.js';
 import { ctxOf } from './ctx-of.js';
 import { readJson } from './read-json.js';
+import { redirectLocation } from './redirect-location.js';
 import { plainInternalError, respond, retryAfterHeaders } from './respond.js';
 import { trustedClientIp } from './auth-network.js';
 import { isMarketingSignupSubmissionPath } from './body-limits.js';
@@ -69,7 +71,7 @@ const formPageData = async (deps: AppDeps, form: MarketingSignupForm) => {
         : { kind: 'hosted', title: document.document.title, href: `/legal/${encodeURIComponent(document.document.slug)}/v/${String(document.version.version)}` } as const,
   };
 };
-const submissionSlug = (path: string): string => decodeURIComponent(path.split('/').at(-2) ?? '');
+export const submissionSlug = (path: string): string => tryDecode(path.split('/').at(-2) ?? '', decodeURIComponent);
 const submissionOriginAllowed = async (c: Context<AppVars>, deps: AppDeps, origin: string): Promise<boolean> => {
   const resolved = await resolveTenant(c.req.header('host') ?? '', null, deps);
   if (!resolved.ok || resolved.value === null) return false;
@@ -169,6 +171,6 @@ export const registerPublicMarketingSignupRoutes = (app: Hono<AppVars>, deps: Ap
       return formPost ? rejectedFormPage(c, workspace.value, slug, error, fields.data) : respond(err(error));
     }
     if (json) return c.json({ status: result.value.status }, 200, { 'cache-control': 'no-store' });
-    return c.redirect(result.value.form.redirectUrl ?? `${formPath(form.slug)}/thanks?lang=${language}`, 303);
+    return c.redirect(redirectLocation(result.value.form.redirectUrl ?? `${formPath(form.slug)}/thanks?lang=${language}`), 303);
   });
 };

@@ -454,6 +454,7 @@ import type {
   PurchaseRepository,
   ProductBatchReader,
   ProductMetadataRepository,
+  ProductPublicationRepository,
   ProductGrantRepository,
   ProductPriceRepository,
   ProductPriceHistoryRepository,
@@ -631,7 +632,7 @@ export interface AppDeps extends SignInClientDeps {
     | 'flushAuthEmails'
   >;
   authPort: AuthPort;
-  products: ProductRepository & ProductBatchReader & ProductMetadataRepository;
+  products: ProductRepository & ProductBatchReader & ProductMetadataRepository & ProductPublicationRepository;
   productDrafts: ProductDraftRepository;
   courses: CourseRepository & CourseArchiveRepository;
   modules: CourseModuleRepository;
@@ -1324,7 +1325,7 @@ export const createDeps = (
     },
     jobs: ksefJobs,
   };
-  const dispatchKsef = () => dispatchKsefJob(ksefSubmissionDeps);
+  const dispatchKsef = () => dispatchKsefJob({ ...ksefSubmissionDeps, logger });
   const payment =
     env.PAYMENT_PROVIDER === 'stripe'
       ? createStripePaymentProvider(stripePaymentProviderConfig(paymentSecretResolvers))

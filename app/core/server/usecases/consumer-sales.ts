@@ -1,5 +1,5 @@
 import {
-  allocatePaidOrderLineGross, consumerSalesQuerySchema, err, ok, SALES_LINK_TIME_ZONE, splitProductGross, validation,
+  allocatePaidOrderLineGross, consumerSalesQuerySchema, err, ok, orderSoldAt, SALES_LINK_TIME_ZONE, splitProductGross, validation,
   type AppError, type ConsumerSalesDetail, type ConsumerSalesForeignReason, type ConsumerSalesRate, type ConsumerSalesReconciliationReason,
   type ConsumerSalesRefusalReason, type ConsumerSalesSummary, type Order, type OrderLine, type Result,
 } from '#core/domain/index.js';
@@ -115,7 +115,7 @@ const isForeign = (order: Order): boolean => foreignReasons(order).length > 0;
 const recordedRefundCents = (order: ConsumerSalesOrder): number => (order.refunds ?? []).reduce((total, refund) => total + refund.amountCents, 0);
 
 const paymentDay = (order: Order): { paidDate: string; paidDateSource: 'paidAt' | 'createdAt' } => ({
-  paidDate: calendarDay(order.paidAt ?? order.createdAt),
+  paidDate: calendarDay(orderSoldAt(order)),
   paidDateSource: order.paidAt == null ? 'createdAt' : 'paidAt',
 });
 

@@ -713,6 +713,22 @@ describe('checkTenantDomain', () => {
     expect(provisioner.calls).toEqual(['status:course.acme.example']);
   });
 
+  it('records no failed check for a domain that was removed while the provider answered', async () => {
+    const { deps, events } = harness({
+      provisioner: new FakeProvisioner({ failure: 'rate limited by the registrar' }),
+      tenantDomains: tenantDomainRepositoryStub({
+        listByTenant: async () => [
+          tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'courses.example.org' }),
+        ],
+      }),
+    });
+
+    const result = await checkTenantDomain(ctx, { domain: 'courses.example.org' }, deps);
+
+    expect(result).toEqual({ ok: false, error: notFound('This domain is no longer connected') });
+    expect(events).toEqual([]);
+  });
+
   it('stores the provider message and returns it to the owner', async () => {
     const { deps, rows, events } = harness({
       rows: [tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'course.acme.example' })],
@@ -1021,6 +1037,27 @@ describe('removeTenantDomain', () => {
     expect(warnings).toEqual([
       '[tenant-domain] SES webhook resubscribe failed tenant=t-acme domain=courses.example.org error=SES subscription could not be updated',
     ]);
+  });
+
+  it('refuses a removal that another request already finished without an event or an SES resubscription', async () => {
+    const provisioner = new FakeProvisioner();
+    const { deps, events } = harness({
+      provisioner,
+      tenantDomains: tenantDomainRepositoryStub({
+        listByTenant: async () => [
+          tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'courses.example.org', verified: true }),
+        ],
+      }),
+    });
+    const resubscribe = vi.fn(async () => ok({ endpoint: 'https://acme.together.example/api/webhooks/ses/token' }));
+    deps.resubscribeSesWebhookAfterDomainRemoval = resubscribe;
+
+    const result = await removeTenantDomain(ctx, { domain: 'courses.example.org' }, deps);
+
+    expect(result).toEqual({ ok: false, error: notFound('This domain is not connected to your workspace') });
+    expect(events).toEqual([]);
+    expect(resubscribe).not.toHaveBeenCalled();
+    expect(provisioner.calls).toEqual(['remove:courses.example.org']);
   });
 
   it('keeps the row when the provider refuses to detach the domain', async () => {
@@ -1539,6 +1576,29 @@ describe('surface origins after domain changes', () => {
     expect(surfaceStore.get('t-acme')).toEqual([{ role: 'checkout', domainId: 'd-2' }, { role: 'main', domainId: 'd-3' }]);
     expect(await resolveSurfaceOrigin(acme, 'studio', deps.surfaceOrigins)).toBe('https://alias.acme.example');
     expect(await resolveSurfaceOrigin(acme, 'checkout', deps.surfaceOrigins)).toBe('https://pay.acme.example');
+  });
+
+  it('drops the cached origin without an event when another request already removed the domain', async () => {
+    let connected = [
+      tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'courses.example.org', verified: true }),
+    ];
+    const { deps, events } = harness({
+      tenantDomains: tenantDomainRepositoryStub({
+        listByTenant: async () => connected,
+        remove: async () => {
+          connected = [];
+          return false;
+        },
+      }),
+      assignments: { 't-acme': [{ role: 'main', domainId: 'd-1' }] },
+    });
+    expect(await resolveSurfaceOrigin(acme, 'member', deps.surfaceOrigins)).toBe('https://courses.example.org');
+
+    expect(await removeTenantDomain(ctx, { domain: 'courses.example.org' }, deps))
+      .toEqual({ ok: false, error: notFound('This domain is not connected to your workspace') });
+
+    expect(await resolveSurfaceOrigin(acme, 'member', deps.surfaceOrigins)).toBe(platform);
+    expect(events).toEqual([]);
   });
 
   it('keeps a stale origin for a resolver object the change path did not receive', async () => {

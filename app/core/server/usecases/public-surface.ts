@@ -11,6 +11,7 @@ import {
   toAnonymousSpaceEvent,
   validation,
   type AppError,
+  type Course,
   type CourseLesson,
   type CourseStructureWithAccess,
   type Discussion,
@@ -158,16 +159,26 @@ const previewOnlyLookup = (lessons: CourseLesson[]): AccessLookup => ({
   lessonIds: new Set(lessons.filter((lesson) => lesson.isPreview).map((lesson) => lesson.id)),
 });
 
+export const findPublicCourse = async (
+  tenant: Tenant,
+  courseId: string,
+  deps: Pick<PublicCourseStructureDeps, 'courses'>,
+): Promise<Result<Course, AppError>> => {
+  if (!courseId) return err(validation('courseId is required'));
+  const course = await deps.courses.findById(tenant.id, courseId);
+  return course === null || course.archivedAt || !course.publiclyVisible
+    ? err(notFound(`No course "${courseId}" in this tenant`))
+    : ok(course);
+};
+
 export const getPublicCourseStructure = async (
   tenant: Tenant,
   courseId: string,
   deps: PublicCourseStructureDeps,
 ): Promise<Result<CourseStructureWithAccess, AppError>> => {
-  if (!courseId) return err(validation('courseId is required'));
-  const course = await deps.courses.findById(tenant.id, courseId);
-  if (course === null || course.archivedAt || !course.publiclyVisible) {
-    return err(notFound(`No course "${courseId}" in this tenant`));
-  }
+  const found = await findPublicCourse(tenant, courseId, deps);
+  if (!found.ok) return found;
+  const course = found.value;
   const [modules, lessons, publishedProducts] = await Promise.all([
     deps.modules.list(tenant.id),
     deps.lessons.list(tenant.id),

@@ -1,3 +1,4 @@
+import { redirectLocation } from './redirect-location.js';
 import type { Hono } from 'hono';
 
 import { TENANT_HEADER } from '#core/contract/index.js';
@@ -86,7 +87,7 @@ export const registerTenantRedirects = (app: Hono<AppVars>, deps: AppDeps): void
     }
     if (c.req.method === 'GET') c.set('tenantRedirectHit', { tenantId: tenant.value.tenant.id, redirectId: redirect.id });
     return c.redirect(
-      `${redirect.targetPath}${new URL(c.req.url).search}${redirect.targetAnchor === null ? '' : `#${redirect.targetAnchor}`}`,
+      redirectLocation(`${redirect.targetPath}${new URL(c.req.url).search}${redirect.targetAnchor === null ? '' : `#${redirect.targetAnchor}`}`),
       redirect.permanent ? 301 : 302,
     );
   });

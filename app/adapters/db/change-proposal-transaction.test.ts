@@ -1,4 +1,5 @@
-import { and, eq } from 'drizzle-orm';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
+import { and, eq, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -25,8 +26,10 @@ import type { ChangeProposalBoundOptions } from './change-proposal-bounds.js';
 import { createChangeProposalTransaction } from './change-proposal-transaction.js';
 import { closeDb, createDb, type Db } from './client.js';
 import { createTenantSecretRepository } from './repositories.js';
-import { productDownloadAssets, productPrices, products, productStock, stockEvents, tenants } from './schema.js';
+import { productDownloadAssets, productPrices, products, productStock, salesLinks, stockEvents, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
+
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 
 const TENANT = 't-proposal-transaction';
 const NOW = '2026-01-01T00:00:00.000Z';
@@ -427,6 +430,30 @@ describe('change proposal transaction connections and locks', () => {
       await observer.end();
       await database.db.delete(stockEvents).where(eq(stockEvents.tenantId, TENANT));
       await database.db.delete(productStock).where(eq(productStock.tenantId, TENANT));
+    }
+  }, 30_000);
+
+  it('decides on what committed while it waited for the workspace lock when the session default is repeatable read', async () => {
+    await insertProduct('draft');
+    try {
+      const result = await takeAfterHolderCommits({
+        databaseUrl: database.url,
+        sessionDefault: 'repeatable read',
+        hold: async (tx) => {
+          await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`change-proposal-transaction:${TENANT}`}, 0))`);
+          await tx.insert(salesLinks).values({
+            id: 'draft-offer', tenantId: TENANT, slug: 'draft-offer', title: 'Draft offer', heading: 'Draft offer', description: '',
+            productIds: ['draft'], active: false, listed: false, revision: 1, createdAt: NOW, updatedAt: NOW,
+          });
+        },
+        take: (db) => transactionOf(logger(), db).run(TENANT, async ({ repositories }) =>
+          ok(await repositories.productDrafts.deleteDraft(TENANT, 'draft'))),
+      });
+
+      expect(result).toEqual({ ok: true, value: { kind: 'refused', reason: 'sales_links' } });
+      expect(await productIds()).toEqual(['draft', 'published']);
+    } finally {
+      await database.db.delete(salesLinks).where(eq(salesLinks.tenantId, TENANT));
     }
   }, 30_000);
 

@@ -1,3 +1,6 @@
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
+import { PATIENT_BOUNDS } from './lock-wait-test-helpers.js';
+import type { Db } from './client.js';
 import { and, eq, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -114,6 +117,8 @@ const bulkInsert = async (count: number, overrides: Partial<ChangeProposal> = {}
 };
 
 const repo = () => createChangeProposalRepository(database.db);
+
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 
 const eventsOf = async (proposalId: string) =>
   createChangeProposalEventRepository(database.db).listByProposal(TENANT, proposalId);
@@ -300,6 +305,21 @@ describe('change proposal caps', () => {
     ]);
     expect(results.map((result) => result.kind === 'cap_exceeded' ? result.cap : result.kind).sort()).toEqual(['created', 'key_coupons']);
     expect((await database.db.select().from(changeProposals)).length).toBe(CHANGE_PROPOSAL_LIMITS.pendingCouponsPerKey);
+  });
+});
+
+describe('change proposal caps under a repeatable read session default', () => {
+  it('counts a proposal committed while the creation waited', async () => {
+    await bulkInsert(CHANGE_PROPOSAL_LIMITS.pendingPerKey - 1);
+    const createOver = (db: Db) =>
+      createChangeProposalRepository(db, PATIENT_BOUNDS).create(TENANT, proposal(), keyEvent(), NOW);
+    expect(await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault: 'repeatable read',
+      hold: createOver,
+      take: createOver,
+    })).toEqual({ kind: 'cap_exceeded', cap: 'key_pending' });
+    expect(await database.db.select().from(changeProposals)).toHaveLength(CHANGE_PROPOSAL_LIMITS.pendingPerKey);
   });
 });
 

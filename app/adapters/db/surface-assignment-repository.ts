@@ -75,7 +75,7 @@ const replaceLocked = async (
   if (!validated.ok) return validated;
   await writeAssignments(tx, tenantId, current, parsed.data, change);
   return ok(undefined);
-});
+}, { isolationLevel: 'read committed' });
 
 export const createSurfaceAssignmentRepository = (db: Db): SurfaceAssignmentRepository => ({
   listByTenant: (tenantId) => readAssignments(db, tenantId),

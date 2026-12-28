@@ -1,3 +1,4 @@
+import { hasFields, useEditedFields } from './use-edited-fields.js';
 import { lazy, Suspense, useState, type FormEvent, type SyntheticEvent } from 'react';
 import {
   Alert,
@@ -54,6 +55,10 @@ import { SecurityPanel } from './SecurityPanel.js';
 import { TenantDomainsPanel } from './TenantDomainsPanel.js';
 
 type SettingsSection = 'platform' | 'brand' | 'sales-invoicing' | 'shipping' | 'legal' | 'analytics' | 'addresses' | 'security' | 'diagnostics';
+
+const trimmedOrNull = (value: string): string | null => value.trim() || null;
+const signInNoticeUpdate = (fields: { enabled: boolean; text: string }) => ({ enabled: fields.enabled, text: fields.text.trim() });
+const emailLanguageUpdate = ({ defaultLanguage }: { defaultLanguage: Language | undefined }) => ({ defaultLanguage });
 
 const settingsSectionFromHash = (hash: string): SettingsSection => {
   switch (hash.replace(/^#/, '')) {
@@ -113,16 +118,15 @@ const SignInNoticeSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
-  const [draft, setDraft] = useState<{ enabled: boolean; text: string } | null>(null);
-  const value = draft ?? settings.data?.settings.signInNotice ?? { enabled: false, text: '' };
+  const stored = settings.data?.settings.signInNotice ?? { enabled: false, text: '' };
   const update = useMutation({
     ...actions.updateTenantSettings,
     onSuccess: async () => {
       await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
       await queryClient.invalidateQueries(actions.publicOfferInvalidates());
-      setDraft(null);
     },
   });
+  const { value, edited, edit, clearSubmitted } = useEditedFields(stored, signInNoticeUpdate, update.isPending);
   const unavailable = !settings.isSuccess || update.isPending;
   useToastOutcome(update.isSuccess, t.common.saved, update.error === null ? null : localizePanelError(update.error, t));
   return (
@@ -131,12 +135,12 @@ const SignInNoticeSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       actions={canEdit ? <Button type="submit" variant="contained" disabled={unavailable}>{t.signInNoticeSettings.save}</Button> : undefined}
       onSubmit={(event) => {
         event.preventDefault();
-        update.mutate({ signInNotice: value });
+        if (hasFields(edited)) update.mutate({ signInNotice: edited }, { onSuccess: clearSubmitted });
       }}
     >
       <FormControlLabel
         label={t.signInNoticeSettings.enabled}
-        control={<Switch checked={value.enabled} disabled={!canEdit || unavailable} onChange={(_, enabled) => setDraft({ ...value, enabled })} />}
+        control={<Switch checked={value.enabled} disabled={!canEdit || unavailable} onChange={(_, enabled) => edit({ enabled })} />}
       />
       <FormControl fullWidth>
         <FormLabel htmlFor="sign-in-notice-text">{t.signInNoticeSettings.label}</FormLabel>
@@ -147,7 +151,7 @@ const SignInNoticeSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
           value={value.text}
           disabled={!canEdit || unavailable}
           inputProps={{ maxLength: 600, 'aria-describedby': 'sign-in-notice-helper sign-in-notice-counter' }}
-          onChange={(event) => setDraft({ ...value, text: event.target.value })}
+          onChange={(event) => edit({ text: event.target.value })}
         />
         <FormHelperText id="sign-in-notice-helper">{t.signInNoticeSettings.helper}</FormHelperText>
         <FormHelperText id="sign-in-notice-counter">{t.signInNoticeSettings.counter({ count: value.text.length })}</FormHelperText>
@@ -156,20 +160,27 @@ const SignInNoticeSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   );
 };
 
+const supportUpdate = (fields: { supportEmail: string; supportUrl: string }) => ({
+  supportEmail: trimmedOrNull(fields.supportEmail),
+  supportUrl: trimmedOrNull(fields.supportUrl),
+});
+
 const SupportSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
-  const [email, setEmail] = useState<string | null>(null);
-  const [url, setUrl] = useState<string | null>(null);
+  const stored = {
+    supportEmail: settings.data?.settings.supportEmail ?? '',
+    supportUrl: settings.data?.settings.supportUrl ?? '',
+  };
   const update = useMutation({
     ...actions.updateTenantSettings,
     onSuccess: async () => {
       await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
     },
   });
-  const emailValue = email ?? settings.data?.settings.supportEmail ?? '';
-  const urlValue = url ?? settings.data?.settings.supportUrl ?? '';
+  const { value, edited, edit, clearSubmitted } = useEditedFields(stored, supportUpdate, update.isPending);
+  const disabled = !canEdit || !settings.isSuccess;
   useToastOutcome(
     update.isSuccess,
     t.common.saved,
@@ -180,16 +191,13 @@ const SupportSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       title={t.support.settingsHeading}
       description={t.support.settingsIntro}
       actions={canEdit ? (
-        <Button type="submit" variant="contained" disabled={update.isPending}>
+        <Button type="submit" variant="contained" disabled={update.isPending || !settings.isSuccess}>
           {t.support.save}
         </Button>
       ) : undefined}
       onSubmit={(event) => {
         event.preventDefault();
-        update.mutate({
-          supportEmail: emailValue.trim() === '' ? null : emailValue.trim(),
-          supportUrl: urlValue.trim() === '' ? null : urlValue.trim(),
-        });
+        if (hasFields(edited)) update.mutate(edited, { onSuccess: clearSubmitted });
       }}
     >
       <FormControl fullWidth>
@@ -197,9 +205,9 @@ const SupportSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         <OutlinedInput
           id="support-email"
           type="email"
-          value={emailValue}
-          disabled={!canEdit}
-          onChange={(event) => setEmail(event.target.value)}
+          value={value.supportEmail}
+          disabled={disabled}
+          onChange={(event) => edit({ supportEmail: event.target.value })}
         />
       </FormControl>
       <FormControl fullWidth>
@@ -207,9 +215,9 @@ const SupportSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         <OutlinedInput
           id="support-url"
           type="url"
-          value={urlValue}
-          disabled={!canEdit}
-          onChange={(event) => setUrl(event.target.value)}
+          value={value.supportUrl}
+          disabled={disabled}
+          onChange={(event) => edit({ supportUrl: event.target.value })}
         />
       </FormControl>
     </SectionCard>
@@ -220,15 +228,13 @@ const EmailLanguageSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
-  const [draft, setDraft] = useState<Language | null>(null);
   const update = useMutation({
     ...actions.updateTenantSettings,
     onSuccess: async () => {
       await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
     },
   });
-  const stored = settings.data?.settings.defaultLanguage ?? null;
-  const value = draft ?? stored ?? DEFAULT_LANGUAGE;
+  const { value, edited, edit, clearSubmitted } = useEditedFields({ defaultLanguage: settings.data?.settings.defaultLanguage }, emailLanguageUpdate, update.isPending);
   const unavailable = !settings.isSuccess || update.isPending;
   useToastOutcome(
     update.isSuccess,
@@ -246,7 +252,7 @@ const EmailLanguageSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       ) : undefined}
       onSubmit={(event) => {
         event.preventDefault();
-        update.mutate({ defaultLanguage: value });
+        if (hasFields(edited)) update.mutate(edited, { onSuccess: clearSubmitted });
       }}
     >
       <FormControl fullWidth>
@@ -254,9 +260,9 @@ const EmailLanguageSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         <Select
           labelId="tenant-default-language-label"
           data-testid="tenant-default-language"
-          value={value}
+          value={value.defaultLanguage ?? DEFAULT_LANGUAGE}
           disabled={!canEdit || unavailable}
-          onChange={(event) => setDraft(languageOrDefault(event.target.value))}
+          onChange={(event) => edit({ defaultLanguage: languageOrDefault(event.target.value) })}
         >
           {LANGUAGES.map((option) => (
             <MenuItem key={option} value={option}>{t.emailLanguageSettings.options[option]}</MenuItem>
@@ -270,29 +276,30 @@ const EmailLanguageSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   );
 };
 
+const legalUpdate = (fields: { termsUrl: string; privacyUrl: string }) => ({
+  termsUrl: trimmedOrNull(fields.termsUrl),
+  privacyUrl: trimmedOrNull(fields.privacyUrl),
+});
+
 const LegalSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
-  const [termsUrl, setTermsUrl] = useState<string | null>(null);
-  const [privacyUrl, setPrivacyUrl] = useState<string | null>(null);
-
-  const termsValue = termsUrl ?? settings.data?.settings.termsUrl ?? '';
-  const privacyValue = privacyUrl ?? settings.data?.settings.privacyUrl ?? '';
-
+  const stored = {
+    termsUrl: settings.data?.settings.termsUrl ?? '',
+    privacyUrl: settings.data?.settings.privacyUrl ?? '',
+  };
   const updateSettings = useMutation({
     ...actions.updateTenantSettings,
     onSuccess: async () => {
       await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
     },
   });
+  const { value, edited, edit, clearSubmitted } = useEditedFields(stored, legalUpdate, updateSettings.isPending);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    updateSettings.mutate({
-      termsUrl: termsValue.trim() === '' ? null : termsValue.trim(),
-      privacyUrl: privacyValue.trim() === '' ? null : privacyValue.trim(),
-    });
+    if (hasFields(edited)) updateSettings.mutate(edited, { onSuccess: clearSubmitted });
   };
 
   const disabled = !canEdit || !settings.isSuccess;
@@ -327,9 +334,9 @@ const LegalSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
             <OutlinedInput
               id="legal-terms-url"
               type="url"
-              value={termsValue}
+              value={value.termsUrl}
               disabled={disabled}
-              onChange={(event) => setTermsUrl(event.target.value)}
+              onChange={(event) => edit({ termsUrl: event.target.value })}
               placeholder={t.legal.termsPlaceholder}
               inputProps={{ 'data-testid': 'legal-terms-url' }}
             />
@@ -339,9 +346,9 @@ const LegalSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
             <OutlinedInput
               id="legal-privacy-url"
               type="url"
-              value={privacyValue}
+              value={value.privacyUrl}
               disabled={disabled}
-              onChange={(event) => setPrivacyUrl(event.target.value)}
+              onChange={(event) => edit({ privacyUrl: event.target.value })}
               placeholder={t.legal.privacyPlaceholder}
               inputProps={{ 'data-testid': 'legal-privacy-url' }}
             />

@@ -1,4 +1,4 @@
-import { and, eq, getTableColumns, gte, inArray, isNull, lt, lte, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, gte, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 
 import { marketingContactImportSchema, marketingImportRowReceiptSchema } from '#core/domain/index.js';
 import type { MarketingContactImportRepository, MarketingDirectoryJobs } from '#core/server/index.js';
@@ -53,16 +53,23 @@ export const createMarketingContactImportRepository = (db: Db): MarketingContact
   purgeStaging: async (tenantId, now) => {
     const expired = new Date(Date.parse(now) - 86_400_000).toISOString();
     const retained = new Date(Date.parse(now) - 30 * 86_400_000).toISOString();
+    const uncommitted = and(inArray(batches.status, ['draft', 'preview_queued', 'previewing', 'ready']), lt(batches.createdAt, expired));
+    const finished = and(inArray(batches.status, ['completed', 'completed_with_errors', 'cancelled']), lt(batches.finishedAt, retained), isNull(batches.stagedDataPurgedAt));
     return db.transaction(async (tx) => {
-      const stale = await tx.update(batches).set({ status: 'cancelled', finishedAt: now }).where(and(eq(batches.tenantId, tenantId), inArray(batches.status, ['draft', 'preview_queued', 'previewing', 'ready']), lt(batches.createdAt, expired))).returning(batchColumns);
+      const imports = createMarketingContactImportRepository(tx);
+      const due = await tx.select({ id: batches.id }).from(batches).where(and(eq(batches.tenantId, tenantId), or(uncommitted, finished)));
+      const dueIds = due.map((batch) => batch.id).sort((a, b) => a.localeCompare(b));
+      for (const importId of dueIds) await imports.lock(tenantId, importId);
+      const locked = and(eq(batches.tenantId, tenantId), inArray(batches.id, dueIds));
+      const completed = await tx.select(batchColumns).from(batches).where(and(locked, finished));
+      const stale = await tx.update(batches).set({ status: 'cancelled', finishedAt: now }).where(and(locked, uncommitted)).returning(batchColumns);
       for (const batch of stale) await createMarketingDirectoryEventRepository(tx).append(tenantId, { id: crypto.randomUUID(), tenantId, subjectKind: 'import', subjectId: batch.id, type: 'import_cancelled', actor: 'staging_retention', importId: batch.id, payload: {}, occurredAt: now, createdAt: now });
-      const completed = await tx.select(batchColumns).from(batches).where(and(eq(batches.tenantId, tenantId), inArray(batches.status, ['completed', 'completed_with_errors', 'cancelled']), lt(batches.finishedAt, retained), isNull(batches.stagedDataPurgedAt)));
       for (const batch of [...stale, ...completed]) {
         await tx.update(rows).set({ stagedPayload: null, normalizedPayload: null }).where(and(eq(rows.tenantId, tenantId), eq(rows.importId, batch.id)));
         await tx.update(batches).set({ stagedDataPurgedAt: now, rawCsv: null }).where(and(eq(batches.tenantId, tenantId), eq(batches.id, batch.id)));
       }
       return stale.length + completed.length;
-    });
+    }, { isolationLevel: 'read committed' });
   },
 });
 export const createMarketingDirectoryJobs = (db: Db): MarketingDirectoryJobs => ({

@@ -20,7 +20,7 @@ const parseUrl = (value: string): URL | null => {
   }
 };
 
-const normalizeCheckoutReturnOrigin = (value: string): string | null => {
+export const normalizeCheckoutReturnOrigin = (value: string): string | null => {
   if (!ORIGIN_FORM.test(value)) return null;
   const url = parseUrl(value);
   if (url === null || url.protocol !== 'https:' || url.username !== '' || url.password !== '') return null;

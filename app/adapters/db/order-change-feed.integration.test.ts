@@ -8,6 +8,7 @@ import { createOrderChangeRepository } from './order-changes.js';
 import { createOrderFulfilmentRepository } from './order-fulfilment.js';
 import { createOrderRepository } from './repositories.js';
 import { members, products, tenants, user } from './schema.js';
+import { waitForTestCondition } from './test-condition.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const now = '2026-11-16T12:00:00.000Z';
@@ -45,26 +46,25 @@ const feed = async (tenantId: string, query: Record<string, unknown>): Promise<O
 };
 
 const feedUntil = async (
+  signal: AbortSignal,
   tenantId: string,
   query: Record<string, unknown>,
   done: (page: OrderChangeFeed) => boolean,
 ): Promise<OrderChangeFeed> => {
-  const deadline = Date.now() + 15_000;
-  let page = await feed(tenantId, query);
-  while (!done(page) && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
+  let page: OrderChangeFeed = { changes: [], nextCursor: null };
+  await waitForTestCondition(signal, async () => {
     page = await feed(tenantId, query);
-  }
+    return done(page);
+  });
   return page;
 };
 
-const drained = async (tenantId: string, mode?: 'live' | 'test'): Promise<string | null> => {
+const drained = async (signal: AbortSignal, tenantId: string, mode?: 'live' | 'test'): Promise<string | null> => {
   const marker = await createOrder(tenantId, mode === undefined ? {} : { mode });
   let after: string | null = null;
   for (;;) {
-    const page = await feedUntil(tenantId, { ...(after === null ? {} : { after }), ...(mode === undefined ? {} : { mode }), limit: 200 },
+    const page = await feedUntil(signal, tenantId, { ...(after === null ? {} : { after }), ...(mode === undefined ? {} : { mode }), limit: 200 },
       (candidate) => candidate.changes.length > 0);
-    if (page.changes.length === 0) throw new Error('The marker order never reached the feed');
     after = page.nextCursor;
     if (page.changes.some((change) => change.order.id === marker)) return after;
   }
@@ -97,10 +97,10 @@ beforeAll(async () => {
 afterAll(async () => { await database?.close(); });
 
 describe('order change feed on Postgres', () => {
-  it('returns a shipped order again, in its shipped state, at a larger cursor', async () => {
-    const start = await drained('workspace');
+  it('returns a shipped order again, in its shipped state, at a larger cursor', async ({ signal }) => {
+    const start = await drained(signal, 'workspace');
     const orderId = await createOrder('workspace');
-    const created = await feedUntil('workspace', { after: start }, (page) => ids(page).includes(orderId));
+    const created = await feedUntil(signal, 'workspace', { after: start }, (page) => ids(page).includes(orderId));
     const firstCursor = created.changes.find((change) => change.order.id === orderId)?.cursor;
     if (firstCursor === undefined) throw new Error('The new order was not in the feed');
     expect(created.changes.find((change) => change.order.id === orderId)?.order).toMatchObject({ status: 'paid', fulfilmentStatus: 'to_pack', memberEmail: 'buyer@example.org', productTitle: 'Printed accessory', invoice: null });
@@ -111,53 +111,53 @@ describe('order change feed on Postgres', () => {
     });
     expect(shipped.ok).toBe(true);
 
-    const later = await feedUntil('workspace', { after: created.nextCursor }, (page) => ids(page).includes(orderId));
+    const later = await feedUntil(signal, 'workspace', { after: created.nextCursor }, (page) => ids(page).includes(orderId));
     const change = later.changes.find((entry) => entry.order.id === orderId);
     expect(change?.order).toMatchObject({ fulfilmentStatus: 'shipped', shipment: { trackingNumber: 'TRACK-0001' } });
     expect(change === undefined ? false : isAfter(change.cursor, firstCursor)).toBe(true);
   });
 
-  it('returns an order changed several times within a page once, at its latest cursor', async () => {
-    const start = await drained('workspace');
+  it('returns an order changed several times within a page once, at its latest cursor', async ({ signal }) => {
+    const start = await drained(signal, 'workspace');
     const orderId = await createOrder('workspace');
     const other = await createOrder('workspace');
     await createOrderFulfilmentRepository(database.db).ship('workspace', {
       orderId, eventId: `ship-${orderId}`, email: null,
       shipment: { carrier: 'other', trackingNumber: 'TRACK-0002', shippedAt: now, shippedBy: 'staff' },
     });
-    await waitForSettledOrderChanges(database.db, 'workspace');
+    await waitForSettledOrderChanges(signal, database.db, 'workspace');
     const page = await feed('workspace', { after: start });
     expect(ids(page)).toEqual([other, orderId]);
     expect(page.changes[1]?.order.fulfilmentStatus).toBe('shipped');
     expect(page.nextCursor).toBe(page.changes[1]?.cursor);
   });
 
-  it('leaves test orders out of the live feed and live orders out of the test feed', async () => {
-    const liveStart = await drained('workspace', 'live');
-    const testStart = await drained('workspace', 'test');
+  it('leaves test orders out of the live feed and live orders out of the test feed', async ({ signal }) => {
+    const liveStart = await drained(signal, 'workspace', 'live');
+    const testStart = await drained(signal, 'workspace', 'test');
     const testOrder = await createOrder('workspace', { mode: 'test' });
     const liveOrder = await createOrder('workspace', { mode: 'live' });
-    const live = await feedUntil('workspace', { after: liveStart, mode: 'live' }, (page) => ids(page).includes(liveOrder));
+    const live = await feedUntil(signal, 'workspace', { after: liveStart, mode: 'live' }, (page) => ids(page).includes(liveOrder));
     expect(ids(live)).toEqual([liveOrder]);
-    const test = await feedUntil('workspace', { after: testStart, mode: 'test' }, (page) => ids(page).includes(testOrder));
+    const test = await feedUntil(signal, 'workspace', { after: testStart, mode: 'test' }, (page) => ids(page).includes(testOrder));
     expect(ids(test)).toEqual([testOrder]);
   });
 
-  it('never returns another workspace\'s orders', async () => {
-    const start = await drained('workspace');
+  it('never returns another workspace\'s orders', async ({ signal }) => {
+    const start = await drained(signal, 'workspace');
     const foreign = await createOrder('other');
     const own = await createOrder('workspace');
-    const page = await feedUntil('workspace', { after: start }, (candidate) => ids(candidate).includes(own));
+    const page = await feedUntil(signal, 'workspace', { after: start }, (candidate) => ids(candidate).includes(own));
     expect(ids(page)).toEqual([own]);
     expect(ids(page)).not.toContain(foreign);
     const everything = await feed('workspace', { limit: 200 });
     expect(everything.changes.every((change) => change.order.tenantId === 'workspace')).toBe(true);
   });
 
-  it('returns at most limit changes and continues from the returned cursor', async () => {
-    const start = await drained('workspace');
+  it('returns at most limit changes and continues from the returned cursor', async ({ signal }) => {
+    const start = await drained(signal, 'workspace');
     const created = [await createOrder('workspace'), await createOrder('workspace'), await createOrder('workspace')];
-    await feedUntil('workspace', { after: start, limit: 200 }, (page) => ids(page).length === 3);
+    await feedUntil(signal, 'workspace', { after: start, limit: 200 }, (page) => ids(page).length === 3);
     const first = await feed('workspace', { after: start, limit: 2 });
     expect(ids(first)).toEqual(created.slice(0, 2));
     const second = await feed('workspace', { after: first.nextCursor, limit: '2' });

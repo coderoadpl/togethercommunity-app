@@ -1,4 +1,4 @@
-import { signupConfirmationToken, purgeSignupTestEvidence } from '#adapters/db/marketing-signup-test-helpers.js';
+import { signupConfirmationToken, purgeSignupTestEvidence, writeSignupRedirectUrl } from '#adapters/db/marketing-signup-test-helpers.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createApiClient } from '#core/client/index.js';
@@ -123,6 +123,18 @@ describe('public signup HTTP boundary', () => {
 });
 
 
+describe('text the database refuses', () => {
+  it.each([['a NUL character', 'a\0b'], ['an unpaired surrogate', 'a\ud800b']])('refuses to create a signup form or a redirect with %s', async (_name, text) => {
+    const create = (path: string, body: object) => request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const form = await create('/api/marketing/forms', { slug: 'refused-text', name: text, consentDefinitionId: 'newsletter', successText: { en: 'Thank you', pl: 'Thank you' } });
+    expect(form.status).toBe(400);
+    expect(await form.json()).toMatchObject({ error: { code: 'validation', message: 'Invalid signup form' } });
+    const redirect = await create('/api/tenant/redirects', { fromPath: `/${text}`, target: { kind: 'path', path: '/my' } });
+    expect(redirect.status).toBe(400);
+    expect(await redirect.json()).toMatchObject({ error: { code: 'validation', message: 'Invalid redirect payload' } });
+  });
+});
+
 describe('signup lifecycle projections', () => {
   it('preserves confirmation counters when consent evidence is purged', async () => {
     if (deps.marketingSignup === undefined) throw new Error('Signup forms are unavailable');
@@ -143,6 +155,33 @@ describe('signup lifecycle projections', () => {
     expect(directoryValue(await getMarketingSignupForm(directoryCtx(), { slug: 'double' }, deps.marketingSignup)).counters).toMatchObject({ confirmed: 1, pending: 0 });
     await purgeSignupTestEvidence(fixture.db, 'directory-a', 'double');
     expect(directoryValue(await getMarketingSignupForm(directoryCtx(), { slug: 'double' }, deps.marketingSignup)).counters).toMatchObject({ submissionsTotal: 1, confirmed: 1, pending: 0 });
+  });
+  const submitWithRedirect = async (slug: string, redirectUrl: string, storedDirectly = false) => {
+    if (deps.marketingSignup === undefined) throw new Error('Signup forms are unavailable');
+    const input = { slug, name: 'Address', consentDefinitionId: 'newsletter', successText: { en: 'Thank you', pl: 'Thank you' }, redirectUrl: storedDirectly ? null : redirectUrl };
+    const { form } = directoryValue(await createMarketingSignupForm(directoryCtx(), input, deps.marketingSignup));
+    if (storedDirectly) await writeSignupRedirectUrl(fixture.db, 'directory-a', form.id, redirectUrl);
+    expect((await request(`/marketing/forms/${slug}`)).status).toBe(200);
+    return request(`/api/public/marketing/forms/${slug}/submit`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ email: `${slug}@example.org`, token: form.token }) });
+  };
+  it.each([
+    ['unchanged', 'https://example.org/a%20b?x[]=1&q="c d"#e', 'https://example.org/a%20b?x[]=1&q="c d"#e'],
+    ['line-break', 'https://example.org/a\r\nx: y', 'https://example.org/ax:%20y'],
+    ['control', 'https://example.org/a\u0001b\u007f', 'https://example.org/a%01b%7F'],
+    ['leading-control', '\u0001https://example.org/a', 'https://example.org/a'],
+    ['latin', 'https://example.org/caf\u00e9', 'https://example.org/caf%C3%A9'],
+    ['beyond-latin', 'https://example.org/\u017c?x[]=1&d=100%', 'https://example.org/%C5%BC?x%5B%5D=1&d=100%25'],
+    ['escaped', 'https://example.org/a%20b/\u017c', 'https://example.org/a%20b/%C5%BC'],
+    ['ipv6', 'https://[::1]/\u017c', 'https://[::1]/%C5%BC'],
+  ])('answers an accepted redirect address with a sendable location: %s', async (slug, redirectUrl, location) => {
+    const submitted = await submitWithRedirect(`address-${slug}`, redirectUrl);
+    expect(submitted.status).toBe(303);
+    expect(submitted.headers.get('location')).toBe(location);
+  });
+  it.each([['http', 'http://example.org/a'], ['nonsense', 'nonsense']])('sends visitors to the thanks page when a directly written address is unusable: %s', async (name, redirectUrl) => {
+    const submitted = await submitWithRedirect(`direct-${name}`, redirectUrl, true);
+    expect(submitted.status).toBe(303);
+    expect(submitted.headers.get('location')).toMatch(new RegExp(`^/marketing/forms/direct-${name}/thanks\\?lang=`));
   });
   it('supports configured redirects and archives with revision conflict protection', async () => {
     if (deps.marketingSignup === undefined) throw new Error('Signup forms are unavailable');

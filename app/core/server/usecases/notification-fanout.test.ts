@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { err, internal, ok, NOTIFICATION_FANOUT_BATCH_SIZE } from '#core/domain/index.js';
+import { err, internal, notFound, ok, NOTIFICATION_FANOUT_BATCH_SIZE } from '#core/domain/index.js';
 import type {
   AccessItem,
   Course,
@@ -195,7 +195,7 @@ const spaceEvent: SpaceEvent = {
 const events: SpaceEventRepository = {
   findById: async () => spaceEvent,
   insert: async (_tenantId, event) => event,
-  update: async () => null,
+  update: async () => err(notFound('Event not found')),
   softDelete: async () => null,
   listForSpace: async () => ({ events: [], nextCursor: null }),
   listUpcomingForSpaces: async () => [],

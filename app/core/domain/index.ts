@@ -178,3 +178,5 @@ export * from './purchase-smoke.js';
 
 export * from './buyer-timeline.js';
 export * from './buyer-timeline-email.js';
+
+export * from './settings-started-from.js';

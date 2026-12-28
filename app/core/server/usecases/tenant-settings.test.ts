@@ -1,8 +1,9 @@
+import { appError } from '#core/domain/index.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { buildCouponCreation, couponCreateInputSchema, err, shippingRateSchema, shippingRatesSchema, validation, type Identity, type Space, type TenantSettings } from '#core/domain/index.js';
 
-import type { SpaceRepository } from '../ports.js';
+import type { LockedWorkspaceReader } from '../ports.js';
 import { inMemoryChangeSettings } from '../testing/tenant-settings-fake.js';
 
 import { getMemberSettings, getTenantSettings, updateTenantSettings, type TenantSettingsDeps } from './tenant-settings.js';
@@ -44,15 +45,8 @@ const space = (overrides: Partial<Space> = {}): Space => ({
   ...overrides,
 });
 
-const spaceRepo = (stored: Space | null): SpaceRepository => ({
-  list: async () => (stored === null ? [] : [stored]),
-  findById: async (_tenantId, id) => (stored !== null && stored.id === id ? stored : null),
-  findBySlug: async () => null,
-  create: async () => undefined,
-  update: async () => null,
-  setArchived: async () => null,
-  delete: async () => false,
-  stats: async () => new Map(),
+const holdingSpace = (stored: Space | null): Pick<LockedWorkspaceReader, 'findSpace'> => ({
+  findSpace: async (tenantId, id) => (stored !== null && stored.tenantId === tenantId && stored.id === id ? stored : null),
 });
 
 const identity = (staffRole: Identity['staffRole']): Identity => ({
@@ -81,12 +75,11 @@ const deps: TenantSettingsDeps = {
     findSole: async () => null,
     hasAny: async () => false,
     findSettings: async () => settings,
-    changeSettings: inMemoryChangeSettings(() => settings),
+    changeSettings: inMemoryChangeSettings(() => settings, undefined, holdingSpace(space())),
     createTenantWithOwnerGrant: async () => {
       throw new Error('not used');
     },
   },
-  spaces: spaceRepo(space()),
   products: { bumpContentVersion: async () => undefined },
   personalisationMaxBytes: 20 * 1024 * 1024,
 };
@@ -250,6 +243,72 @@ describe('updateTenantSettings', () => {
     expect(service).not.toHaveBeenCalled();
   });
 
+  describe('with a starting point', () => {
+    const read = { ...settings, shippingRates: [inpost] };
+    const newer = { ...settings, shippingRates: [{ ...inpost, amountCents: 1500 }] };
+    const edited = { shippingRates: [inpost, { ...broker, unlockedByCouponIds: [unlockingCoupon.id] }] };
+    const conflict = { ok: false, error: { code: 'conflict', message: 'Settings changed since they were read: shippingRates', details: { reason: 'outdated_copy' } } };
+    const countingDeps = (tenants: TenantSettingsDeps['tenants']) => {
+      const service = vi.fn(async () => err(carrierUnavailable));
+      const findById = vi.fn(async () => unlockingCoupon);
+      const findSettings = vi.fn(tenants.findSettings);
+      return {
+        service, findById, findSettings,
+        deps: { ...deps, tenants: { ...tenants, findSettings }, coupons: { findById }, furgonetkaCheckout: { service } },
+      };
+    };
+
+    it('refuses an outdated copy before it reads a coupon or asks the carrier directory', async () => {
+      const outdated = countingDeps(tenantsReading(newer));
+      expect(await updateTenantSettings(adminCtx, { ...edited, startedFrom: { shippingRates: read.shippingRates } }, outdated.deps)).toMatchObject(conflict);
+      expect(outdated.service).not.toHaveBeenCalled();
+      expect(outdated.findById).not.toHaveBeenCalled();
+    });
+
+    it('answers a conflict instead of a coupon refusal for an outdated copy', async () => {
+      const outdated = countingDeps(tenantsReading(newer));
+      expect(await updateTenantSettings(adminCtx, { ...edited, startedFrom: { shippingRates: read.shippingRates } }, {
+        ...outdated.deps, coupons: { findById: async () => null },
+      })).toMatchObject(conflict);
+    });
+
+    it('checks coupons and the carrier directory for a current copy', async () => {
+      const current = countingDeps(tenantsReading(read));
+      expect(await updateTenantSettings(adminCtx, { ...edited, startedFrom: { shippingRates: read.shippingRates } }, current.deps)).toEqual(err(carrierUnavailable));
+      expect(current.findById).toHaveBeenCalledOnce();
+      expect(current.service).toHaveBeenCalledOnce();
+    });
+
+    it('passes a conflict of the carrier connection on without the outdated-copy reason', async () => {
+      const carrierConflict = appError('conflict', 'The carrier connection changed');
+      const current = countingDeps(tenantsReading(read));
+      expect(await updateTenantSettings(adminCtx, { ...edited, startedFrom: { shippingRates: read.shippingRates } }, {
+        ...current.deps, furgonetkaCheckout: { service: async () => err(carrierConflict) },
+      })).toEqual(err(carrierConflict));
+    });
+
+    it('still refuses under the lock when another session saves after the first comparison', async () => {
+      const overtaken = countingDeps({ ...tenantsReading(read), changeSettings: inMemoryChangeSettings(() => newer) });
+      expect(await updateTenantSettings(adminCtx, {
+        shippingRates: [{ ...inpost, label: 'Renamed' }], startedFrom: { shippingRates: read.shippingRates },
+      }, overtaken.deps)).toMatchObject(conflict);
+      expect(overtaken.findSettings).toHaveBeenCalledOnce();
+    });
+
+    it('reads nothing before the write for a request without a starting point', async () => {
+      const plain = countingDeps(tenantsReading(newer));
+      expect(await updateTenantSettings(adminCtx, { shippingRates: read.shippingRates }, plain.deps)).toMatchObject({ ok: true });
+      expect(plain.findSettings).not.toHaveBeenCalled();
+    });
+
+    it('checks the permission before the comparison', async () => {
+      const refused = countingDeps(tenantsReading(newer));
+      expect(await updateTenantSettings({ identity: identity(null) }, { ...edited, startedFrom: { shippingRates: read.shippingRates } }, refused.deps))
+        .toMatchObject({ ok: false, error: { code: 'forbidden' } });
+      expect(refused.findSettings).not.toHaveBeenCalled();
+    });
+  });
+
   it('stores, preserves and clears the optional light accent', async () => {
     const saved = await updateTenantSettings(adminCtx, { accentLight: '#786000' }, deps);
     expect(saved).toMatchObject({ ok: true, value: { accentLight: '#786000', accentColor: null } });
@@ -397,7 +456,9 @@ describe('updateTenantSettings', () => {
     ['archived', space({ archivedAt: '2026-07-16T10:00:00.000Z' })],
   ])('rejects a %s space as the tenant home space', async (_label, stored) => {
     expect(
-      await updateTenantSettings(adminCtx, { defaultHomeSpaceId: 'space-1' }, { ...deps, spaces: spaceRepo(stored) }),
+      await updateTenantSettings(adminCtx, { defaultHomeSpaceId: 'space-1' }, {
+        ...deps, tenants: { ...deps.tenants, changeSettings: inMemoryChangeSettings(() => settings, undefined, holdingSpace(stored)) },
+      }),
     ).toMatchObject({ ok: false, error: { code: 'validation' } });
   });
 

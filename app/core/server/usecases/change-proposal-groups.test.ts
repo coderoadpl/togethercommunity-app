@@ -1126,6 +1126,54 @@ describe('a group holding an item this release cannot apply', () => {
     expect(h.state).toEqual(live);
   });
 
+  it('locks the settings row, then the products its items name without references, before any other target', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const created = h.lastItemId(await h.add(groupId, 'product.create', { title: 'Teapot', slug: 'teapot', type: 'physical', priceCents: 0, currency: 'EUR' }));
+    await h.add(groupId, 'product.update', { id: 'product-mug', title: 'Big mug' });
+    await h.add(groupId, 'price.create', { productId: 'product-draft', kind: 'one_time', amountCents: 2500, currency: 'EUR' });
+    await h.add(groupId, 'price.deactivate', { id: 'price-mug' });
+    await h.add(groupId, 'sales-link.create', { slug: 'offer', title: 'Offer', heading: 'Offer', productIds: ['product-live', changeProposalReference(created)] });
+    await h.add(groupId, 'settings.update', { supportEmail: 'help@example.test' });
+    const locksBefore = h.transaction.locks.length;
+    const productLocksBefore = h.transaction.groupProductLocks.length;
+
+    expect(unwrap(await h.approve(groupId)).status).toBe('applied');
+
+    expect(h.transaction.locks[locksBefore]).toEqual({ kind: 'settings', id: null });
+    expect(h.transaction.groupProductLocks.slice(productLocksBefore)).toEqual([{
+      salesLinks: true, changedProductIds: ['product-draft', 'product-mug'], exclusiveProductIds: [], linkedProductIds: ['product-live'], priceIds: ['price-mug'],
+      targetLocksBefore: locksBefore + 1,
+    }]);
+  });
+
+  it.each([
+    { change: 'a product change', operation: 'product.update' as const, input: { id: 'product-mug', title: 'Big mug' }, settingsFirst: true, exclusiveProductIds: [] },
+    { change: 'a stock adjustment', operation: 'stock.adjust' as const, input: { productId: 'product-live', delta: 1, reason: 'Count' }, settingsFirst: false, exclusiveProductIds: [] },
+    { change: 'a draft deletion', operation: 'product.delete-draft' as const, input: { productId: 'product-draft' }, settingsFirst: false, exclusiveProductIds: ['product-draft'] },
+  ])('takes for $change the settings row only when the content version may move, and a deleted draft exclusively', async ({ operation, input, settingsFirst, exclusiveProductIds }) => {
+    const h = harness();
+    const groupId = await h.group();
+    await h.add(groupId, operation, input);
+    const locksBefore = h.transaction.locks.length;
+    const productLocksBefore = h.transaction.groupProductLocks.length;
+
+    await h.approve(groupId);
+
+    expect(h.transaction.locks[locksBefore]?.kind === 'settings').toBe(settingsFirst);
+    expect(h.transaction.groupProductLocks.slice(productLocksBefore)).toMatchObject([{
+      exclusiveProductIds, targetLocksBefore: locksBefore + (settingsFirst ? 1 : 0),
+    }]);
+  });
+
+  it('locks no product in advance for a group that names none', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    await h.add(groupId, 'product.create', { title: 'Teapot', slug: 'teapot', type: 'physical', priceCents: 0, currency: 'EUR' });
+    expect(unwrap(await h.approve(groupId)).status).toBe('applied');
+    expect(h.transaction.groupProductLocks).toEqual([]);
+  });
+
   it('is rejected by the owner and withdrawn by its key like any other group', async () => {
     const h = harness();
     const { groupId } = await groupWithItemOf(h, 'space.update', { kind: 'space', id: 'space-1' });

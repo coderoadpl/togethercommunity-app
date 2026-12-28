@@ -154,7 +154,7 @@ export const createOrderStaffRefundRepository = (db: Db): OrderStaffRefundReposi
       : [];
     if (refund.removedFromPackingList) await removeFromPackingList(tx, tenantId, input.orderId);
     return ok({ refund: toStaffRefund(inserted), created: true, returnedToStock });
-  }),
+  }, { isolationLevel: 'read committed' }),
   listByOrder: async (tenantId, orderId) =>
     (await db.select().from(orderStaffRefunds)
       .where(ofOrder(tenantId, orderId))
@@ -266,7 +266,7 @@ export const createOrderStaffRefundRepository = (db: Db): OrderStaffRefundReposi
     await removeFromPackingList(tx, tenantId, input.orderId, input.providerEventId);
     if (restock) await returnCommittedOrderStock(tx, tenantId, { ...input, stock, actorUserId: null });
     return liveOrder && !input.refundSucceeded ? 'refund_success_unconfirmed' : 'applied';
-  }),
+  }, { isolationLevel: 'read committed' }),
   shipAnyway: async (tenantId, orderId, input) => db.transaction(async (tx) => {
     const [row] = await tx.select().from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId))).for('update');
     if (row === undefined) return err(notFound('Order not found'));
@@ -280,5 +280,5 @@ export const createOrderStaffRefundRepository = (db: Db): OrderStaffRefundReposi
       .returning();
     if (updated === undefined) return err(appError('conflict', 'The order is already on the packing list or shipped'));
     return ok(parseOrder(updated));
-  }),
+  }, { isolationLevel: 'read committed' }),
 });

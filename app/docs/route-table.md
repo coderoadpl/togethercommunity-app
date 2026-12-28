@@ -5,6 +5,7 @@ Self-authenticating routes enforce their own session or credential before the sh
 Local-development-only routes are registered exclusively when the process runs locally (`NODE_ENV` other than `production` with `APP_ENV` unset or `development`); production, staging and preview never mount them.
 The [Buyer timeline reference](buyer-timeline.md#staff-api) documents the staff API and its response envelopes.
 Handlers that share a method, path, access and purpose — such as the two `GET /*` catch-alls — are listed once.
+OAuth endpoints and the four platform sign-in client routes first require an enabled provider and its issuer host; they answer not-found everywhere with the provider disabled. The two workspace activation routes also answer not-found while it is disabled.
 
 | Route | Access | Operation | Purpose |
 |---|---|---|---|
@@ -84,7 +85,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /u/:token` | public | mutating | Unsubscribe preference changes |
 | `POST /u/:token/confirm` | public | mutating | Unsubscribe preference changes |
 | `POST /u/:token/all` | public | mutating | Unsubscribe preference changes |
-| `POST /u/:token/preferences` | public | mutating | Unsubscribe preference changes |
+| `POST /u/:token/preferences` | public | mutating | Unsubscribe preference changes from a form post; a body of another media type answers 415 and a malformed form 400 |
 | `GET /u/:token` | public | read | Unsubscribe preference page |
 | `GET /marketing/confirm/:token` | public | read | Double opt-in confirmation page |
 | `POST /marketing/confirm/:token` | public | mutating | Double opt-in confirmation |
@@ -359,10 +360,10 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/sign-in-clients/:id/disable` | authenticated | mutating | sign in client disable |
 | `POST /api/sign-in-clients/:id/activation-request` | authenticated | mutating | sign in client activation request |
 | `POST /api/sign-in-clients/:id/activation-check` | authenticated | mutating | sign in client activation check |
-| `GET /api/platform/sign-in-clients/pending` | authenticated | read | platform sign in clients pending |
-| `POST /api/platform/sign-in-clients/:id/attest-host` | authenticated | mutating | platform sign in client attest host |
-| `POST /api/platform/sign-in-clients/:id/approve` | authenticated | mutating | platform sign in client approve |
-| `POST /api/platform/sign-in-clients/:id/reject` | authenticated | mutating | platform sign in client reject |
+| `GET /api/platform/sign-in-clients/pending` | authenticated | read | Issuer host only: platform sign in clients pending |
+| `POST /api/platform/sign-in-clients/:id/attest-host` | authenticated | mutating | Issuer host only: platform sign in client attest host |
+| `POST /api/platform/sign-in-clients/:id/approve` | authenticated | mutating | Issuer host only: platform sign in client approve |
+| `POST /api/platform/sign-in-clients/:id/reject` | authenticated | mutating | Issuer host only: platform sign in client reject |
 | `GET /api/orders/changes` | authenticated | read | order changes |
 | `POST /api/me/email-change` | authenticated | mutating | account email change request |
 | `GET /api/orders/:orderId/timeline` | authenticated | read | Staff session: buyer timeline (order:read) |

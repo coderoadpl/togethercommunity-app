@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
@@ -129,5 +129,45 @@ describe('FurgonetkaSettingsCard surface origins', () => {
     await userEvent.type(screen.getByLabelText(/map key/i), 'example-map-key');
     await userEvent.click(screen.getByRole('button', { name: 'Save map key' }));
     await vi.waitFor(() => expect(savedOrigin).toBe('https://checkout.example.org'));
+  });
+});
+
+describe('FurgonetkaSettingsCard tracking webhook', () => {
+  it.each([
+    { stored: 'the first link', before: null, action: 'Generate webhook URL', confirm: false },
+    { stored: 'a replacement', before: 'https://studio.example.org/api/webhooks/furgonetka/previous', action: 'Replace webhook URL', confirm: true },
+  ])('shows the link another rotation stored when $stored loses to it', async ({ before, action, confirm }) => {
+    const saved = 'https://studio.example.org/api/webhooks/furgonetka/saved-by-another-owner';
+    let stored: string | null = before;
+    server.use(
+      http.get('*/api/integrations/furgonetka', () =>
+        HttpResponse.json({
+          ok: true,
+          data: {
+            source: 'workspace',
+            redirectUri: `${window.location.origin}/api/integrations/furgonetka/oauth/callback`,
+            slots: {
+              sandbox: { status: 'not_configured', clientId: null, clientSecret: null, companyId: null, defaults: null, map: null },
+              production: { status: 'connected', clientId: '••••1234', clientSecret: '••••5678', companyId: 4201, defaults: null, map: null },
+            },
+          },
+        })),
+      http.get('*/api/integrations/furgonetka/webhook', () => HttpResponse.json({ ok: true, data: { url: stored } })),
+      http.post('*/api/integrations/furgonetka/webhook', () => {
+        stored = saved;
+        return HttpResponse.json(
+          { ok: false, error: { code: 'conflict', message: 'The Furgonetka connection changed. Try again.' } },
+          { status: 409 },
+        );
+      }),
+    );
+
+    renderCard();
+
+    await userEvent.click(await screen.findByRole('button', { name: action }));
+    if (confirm) await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: action }));
+
+    expect(await screen.findByDisplayValue(saved)).toBeInTheDocument();
+    expect(await screen.findByText('Someone changed this in the meantime. Refresh and try again.')).toBeInTheDocument();
   });
 });

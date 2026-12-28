@@ -1,6 +1,10 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
+import { parseCLI } from 'vitest/node';
 
 import pkg from './package.json' with { type: 'json' };
+import postgresTestFiles from './postgres-test-files.json' with { type: 'json' };
+
+const commandLineExclusions = parseCLI(['vitest', ...process.argv.slice(2)], { allowUnknownOptions: true }).options.exclude ?? [];
 
 export default defineConfig({
   define: {
@@ -46,7 +50,7 @@ export default defineConfig({
         test: {
           name: 'node',
           environment: 'node',
-          globalSetup: ['adapters/db/test-database-setup.ts'],
+          exclude: [...configDefaults.exclude, ...commandLineExclusions, ...postgresTestFiles],
           hookTimeout: 60000,
           include: [
             'core/**/*.test.ts',
@@ -62,6 +66,16 @@ export default defineConfig({
             'config-regression/**/*.test.ts',
             'scripts/**/*.test.ts',
           ],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'postgres',
+          environment: 'node',
+          globalSetup: ['adapters/db/test-database-setup.ts'],
+          hookTimeout: 60000,
+          include: postgresTestFiles,
         },
       },
       {

@@ -75,7 +75,7 @@ export const createInvoiceRepository = (
         });
         if (!result.ok) throw new InvoiceTransactionRejected(result.error);
         return result;
-      });
+      }, { isolationLevel: 'read committed' });
     } catch (cause) {
       if (cause instanceof InvoiceTransactionRejected) return err(cause.error);
       throw cause;

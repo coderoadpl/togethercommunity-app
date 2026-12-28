@@ -77,7 +77,7 @@ export const createFurgonetkaSettingsStore = (db: Db, ids: IdGenerator): Furgone
   read: async (tenantId, slot) => db.transaction(async (tx) => {
     const [row] = await tx.select().from(slots).where(slotWhere(tenantId, slot)).for('share');
     return row === undefined ? null : { connection: project(row), credentials: await credentialsFor(tx, tenantId, slot) };
-  }),
+  }, { isolationLevel: 'read committed' }),
   findStateSlot: async (tenantId, hash) => {
     const [row] = await db.select({ slot: states.slot }).from(states).where(and(eq(states.tenantId, tenantId), eq(states.hash, hash)));
     return row?.slot ?? null;
@@ -137,7 +137,7 @@ export const createFurgonetkaSettingsStore = (db: Db, ids: IdGenerator): Furgone
       connection: row === undefined ? null : project(row),
       credentials: row === undefined ? [] : await credentialsFor(tx, tenantId, slot),
     };
-  }),
+  }, { isolationLevel: 'read committed' }),
   change: async (tenantId, slot, fn) => db.transaction(async (tx) => {
     await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
     const [inherited] = await tx.select({ source: tenantConfigSources.source }).from(tenantConfigSources).where(furgonetkaSourceWhere(tenantId)).limit(1);
@@ -162,7 +162,7 @@ export const createFurgonetkaSettingsStore = (db: Db, ids: IdGenerator): Furgone
     }
     await tx.update(slots).set(persist(connection)).where(slotWhere(tenantId, slot));
     return ok(change.value);
-  }),
+  }, { isolationLevel: 'read committed' }),
   changeMap: async (tenantId, slot, fn) => db.transaction(async (tx) => {
     const [peek] = await tx.select({ organizationId: tenants.organizationId }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
     const linked = peek?.organizationId ?? null;
@@ -203,7 +203,7 @@ export const createFurgonetkaSettingsStore = (db: Db, ids: IdGenerator): Furgone
     if (!result.ok) return result;
     await tx.update(slots).set({ map: connection.map }).where(slotWhere(tenantId, slot));
     return ok(result.value.value);
-  }),
+  }, { isolationLevel: 'read committed' }),
 });
 
 export const createOrganizationFurgonetkaSettingsStore = (db: Db, ids: IdGenerator): OrganizationFurgonetkaSettingsStore => ({
@@ -216,7 +216,7 @@ export const createOrganizationFurgonetkaSettingsStore = (db: Db, ids: IdGenerat
       connection: row === undefined ? null : projectOrg(row),
       credentials: await orgCredentialsFor(tx, organizationId, slot),
     };
-  }),
+  }, { isolationLevel: 'read committed' }),
   findStateSlot: async (organizationId, hash) => {
     const [row] = await db.select({ slot: orgStates.slot }).from(orgStates)
       .where(and(eq(orgStates.organizationId, organizationId), eq(orgStates.hash, hash)));
@@ -253,7 +253,7 @@ export const createOrganizationFurgonetkaSettingsStore = (db: Db, ids: IdGenerat
       await tx.insert(organizationAuditEvents).values({ ...change.audit, organizationId });
     }
     return ok(change.value);
-  }),
+  }, { isolationLevel: 'read committed' }),
 });
 
 export const sanitizeFurgonetkaConnections = async (db: Db, crypto: SecretCrypto, ids: IdGenerator): Promise<void> => {
@@ -277,7 +277,7 @@ export const sanitizeFurgonetkaConnections = async (db: Db, crypto: SecretCrypto
       if (connection.map?.envelope != null && !crypto.decrypt(connection.map.envelope).ok) connection.map = null;
       if (!usableApp || connection.attempt === null) await tx.delete(states).where(stateWhere(row.tenantId, row.slot));
       await tx.update(slots).set(persist(connection)).where(slotWhere(row.tenantId, row.slot));
-    });
+    }, { isolationLevel: 'read committed' });
   }
   const orgRows = await db.select({ organizationId: orgSlots.organizationId, slot: orgSlots.slot }).from(orgSlots);
   for (const row of orgRows) {
@@ -299,6 +299,6 @@ export const sanitizeFurgonetkaConnections = async (db: Db, crypto: SecretCrypto
       }
       if (!usableApp || connection.attempt === null) await tx.delete(orgStates).where(orgStateWhere(row.organizationId, row.slot));
       await tx.update(orgSlots).set(connection).where(orgSlotWhere(row.organizationId, row.slot));
-    });
+    }, { isolationLevel: 'read committed' });
   }
 };

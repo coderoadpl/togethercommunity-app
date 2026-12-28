@@ -26,7 +26,7 @@ import {
   type ContentHistoryDeps,
   type ContentRestoreDeps,
 } from './content-history.js';
-import { courseWriteFakeWithoutLocksOrRollback } from '../testing/course-write-fake.js';
+import { serialCourseWriteFakeWithoutRollback } from '../testing/course-write-fake.js';
 
 const identity = (tenantId: string | null, staffRole: StaffRole | null): Identity => ({
   userId: 'u1',
@@ -242,7 +242,7 @@ const restoreHarness = (records: (StoredEntityVersion & { tenantId: string })[])
 
   const deps: ContentRestoreDeps = {
     logger: { error: () => undefined },
-    courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses: courseStore, modules: moduleStore, lessons: lessonStore }),
+    courseWrites: serialCourseWriteFakeWithoutRollback({ courses: courseStore, modules: moduleStore, lessons: lessonStore }),
     entityVersions: versionsRepo([], records),
     courses: courseStore,
     modules: moduleStore,
@@ -256,14 +256,16 @@ const restoreHarness = (records: (StoredEntityVersion & { tenantId: string })[])
       updateAccessItems: async () => null,
       setPublished: async () => undefined,
       bumpContentVersion: async () => undefined,
-      update: async (tenantId, item, version) => {
-        const index = products.findIndex((row) => row.tenantId === tenantId && row.id === item.id);
+      update: async (tenantId, id, decide) => {
+        const index = products.findIndex((row) => row.tenantId === tenantId && row.id === id);
         const current = products[index];
         if (current === undefined) return null;
-        writtenVersions.push(version);
-        const saved = { ...current, ...item };
+        const decided = decide(current);
+        if (!decided.ok) return decided;
+        writtenVersions.push(decided.value.version);
+        const saved = { ...current, ...decided.value.product };
         products[index] = saved;
-        return saved;
+        return ok(saved);
       },
     },
     userDisplays: { findDisplayNames: async () => new Map() },

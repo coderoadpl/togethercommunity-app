@@ -16,6 +16,7 @@ import { renderWithProviders } from '../../test/render.js';
 import { anonymousMe, server } from '../../test/server.js';
 import { CartCheckoutPage } from './CartCheckoutPage.js';
 import { CheckoutPage } from './CheckoutPage.js';
+import { expectedInlineUnavailablePl } from './inline-fallback.expected.pl.js';
 
 const analytics = vi.hoisted(() => ({ loadGoogleTag: vi.fn(), loadMetaPixel: vi.fn(), trackCheckoutPurchase: vi.fn() }));
 vi.mock('./analytics.js', () => analytics);
@@ -172,19 +173,20 @@ const phoneStyle = (element: Element | null, property: string) => [...document.q
 
 const SingleProductCheckout = () => <CheckoutPage productRef={useParams({ strict: false }).productRef ?? ''} />;
 
-const renderCheckoutRoutes = (path: string) => {
+const renderCheckoutRoutes = (path: string, localized = false) => {
   window.history.replaceState(null, '', path);
   const root = createRootRoute({ component: Outlet });
   const cart = createRoute({ getParentRoute: () => root, path: HOSTED_CART_PATH, component: CartCheckoutPage });
   const single = createRoute({ getParentRoute: () => root, path: '/checkout/$productRef', component: SingleProductCheckout });
   const router = createRouter({ routeTree: root.addChildren([cart, single]), history: createMemoryHistory({ initialEntries: [path] }) });
-  return renderWithProviders(<RouterProvider router={router} />);
+  const page = <RouterProvider router={router} />;
+  return renderWithProviders(localized ? <LanguageProvider>{page}</LanguageProvider> : page);
 };
 
 type ConfirmOutcome = { type: 'error'; error: { message: string } } | { type: 'success' };
 const confirmPayment = vi.hoisted(() => vi.fn(async (): Promise<ConfirmOutcome> => ({ type: 'error', error: { message: 'Try another card' } })));
-const stripeBoundary = vi.hoisted(() => ({ loads: true, elementsFail: false }));
-vi.mock('@stripe/stripe-js/pure', () => ({ loadStripe: async () => (stripeBoundary.loads ? {} : null) }));
+const stripeBoundary = vi.hoisted(() => ({ loads: true, pending: false, elementsFail: false }));
+vi.mock('@stripe/stripe-js/pure', () => ({ loadStripe: async () => (stripeBoundary.pending ? new Promise(() => undefined) : stripeBoundary.loads ? {} : null) }));
 vi.mock('@stripe/react-stripe-js/checkout', () => ({
   CheckoutElementsProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   ExpressCheckoutElement: () => <div data-testid="express-wallet" />,
@@ -239,6 +241,7 @@ const openInlineCheckout = async (kind: 'cart' | 'single') => {
 
 beforeEach(() => {
   stripeBoundary.loads = true;
+  stripeBoundary.pending = false;
   stripeBoundary.elementsFail = false;
 });
 
@@ -325,6 +328,52 @@ describe('inline payment attempt', () => {
     expect(confirmPayment).not.toHaveBeenCalled();
     vi.restoreAllMocks();
   });
+});
+
+it.each([
+  ['cart', 'en'], ['single', 'en'], ['cart', 'pl'], ['single', 'pl'],
+] as const)('offers the existing hosted retry when a pending %s loader expires in %s', async (kind, language) => {
+  stripeBoundary.pending = true;
+  confirmPayment.mockReset();
+  const { bodies, retired } = serveInlineCheckout();
+  languagePreference.save(language);
+  const messages = language === 'pl' ? pl : en;
+  const schedule = vi.spyOn(globalThis, 'setTimeout');
+  const assign = vi.fn();
+  const current = window.location;
+  vi.spyOn(window, 'location', 'get').mockImplementation(() => ({ ...current, assign }));
+  try {
+    if (kind === 'cart') renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1`, true);
+    else renderCheckoutRoutes(`/checkout/${ebook}`, true);
+    await userEvent.type(await screen.findByLabelText(messages.checkout.emailLabel), 'buyer@example.test');
+    const checkboxes = screen.getAllByRole('checkbox');
+    const terms = checkboxes.find((checkbox) => checkbox.getAttribute('required') !== null);
+    expect(terms).toBeDefined();
+    if (terms === undefined) throw new Error('Terms checkbox is missing');
+    await userEvent.click(terms);
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    await screen.findByText(messages.checkout.inlineLoading);
+    const deadline = await waitFor(() => {
+      const registered = schedule.mock.calls.find(([, delay]) => delay === 20_000)?.[0];
+      if (typeof registered !== 'function') throw new Error('Stripe loader deadline is missing');
+      return registered;
+    });
+    await act(async () => { deadline(); });
+    const expectedSentence = language === 'pl'
+      ? expectedInlineUnavailablePl
+      : 'The payment form could not load. Continue on the secure payment page.';
+    expect(await screen.findByText(expectedSentence)).toBeVisible();
+    await waitFor(() => expect(retired).toEqual([{ attemptId: bodies[0]?.inlineAttemptId, generation: 1 }]));
+    expect(screen.queryByTestId('card-fields')).toBeNull();
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    await waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith('https://checkout.example.test/hosted'));
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).not.toHaveProperty('inline');
+    expect(bodies[1]?.inlineAttemptId).toBe(bodies[0]?.inlineAttemptId);
+    expect(confirmPayment).not.toHaveBeenCalled();
+  } finally {
+    vi.restoreAllMocks();
+  }
 });
 
 it.each(['cart', 'single'])('creates one session only on explicit submit and invalidates it on buyer edit: %s', async (kind) => {

@@ -1,3 +1,6 @@
+import { withStorableQuery } from './public-request-text.js';
+import { storableRequestPath } from './public-request-text.js';
+import { lockErrorAnswer } from './lock-error-answer.js';
 import { SHIPX_WEBHOOK_PREFIX } from '#core/contract/shipx.js';
 import { FURGONETKA_WEBHOOK_PREFIX } from '#core/contract/furgonetka.js';
 import { API_PATHS, API_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES } from '#core/contract/index.js';
@@ -28,7 +31,7 @@ import { memberDownloadNavigation } from './member-download-navigation.js';
 import { registerPublicRoutes } from './public-app.js';
 import { signInTimingMiddleware } from './sign-in-timing.js';
 import { publicRateLimitMiddleware } from './public-rate-limit.js';
-import { respond } from './respond.js';
+import { respond, retryAfterHeaders } from './respond.js';
 import { requestOriginGuard } from './request-origin.js';
 import { assertRequestOriginCoverage } from './request-origin-policy.js';
 import { shopManagementKeysSwitchMiddleware } from './shop-machine-auth.js';
@@ -100,7 +103,7 @@ const sensitiveCarrier = (path: string): 'ShipX' | 'Furgonetka' | null => {
 };
 
 export const buildApp = (deps: AppDeps) => {
-  const app = new Hono<AppVars>();
+  const app = new Hono<AppVars>({ getPath: (request): string => storableRequestPath(request, app.routes) });
 
   app.use('*', async (c, next) => {
     const privateResponse = sensitiveCarrier(c.req.path) !== null;
@@ -207,12 +210,17 @@ export const buildApp = (deps: AppDeps) => {
     const carrier = sensitiveCarrier(c.req.path);
     recordException(isOAuth2Path(c.req.path) ? new Error('OAuth request failed')
       : carrier === null ? error : new Error(`${carrier} request failed`));
-    return respond(err(internal()));
+    const answer = lockErrorAnswer(error, c.req) ?? internal();
+    return respond(err(answer), { headers: retryAfterHeaders(answer) });
   });
 
   const publicRouteStart = app.routes.length;
   registerPublicRoutes(app, deps);
   assertPublicRouteManifest(app.routes.slice(publicRouteStart), PUBLIC_ROUTE_MANIFEST);
+  app.use('/api/*', async (c, next) => {
+    c.req.raw = withStorableQuery(c.req.raw);
+    await next();
+  });
   registerInternalRoutes(app, deps);
   app.all('/api/*', (c) =>
     c.req.path.startsWith(betterAuthPathPrefix)

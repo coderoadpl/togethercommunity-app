@@ -70,5 +70,5 @@ export const runReseed = async (
     );
 
     return { demoTenantIds: DEMO_TENANT_IDS, wiped, seed: await applySeed(tx) };
-  });
+  }, { isolationLevel: 'read committed' });
 };

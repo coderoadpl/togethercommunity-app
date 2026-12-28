@@ -66,6 +66,7 @@ describe('unified email send projection', () => {
       limit: '25',
     })).toMatchObject({ kind: 'marketing', runId: 'run-1', sourceApp: 'orders-app', limit: 25 });
     expect(emailSendListQuerySchema.safeParse({ limit: 101 }).success).toBe(false);
+    expect(emailSendListQuerySchema.safeParse({ cursor: '2026-07-25T10%3A00%3A00.000Z~marketing~send%00' }).success).toBe(false);
     expect(emailSendExportQuerySchema.safeParse({ format: 'json' }).success).toBe(false);
     expect(emailSendExportQuerySchema.parse({ format: 'csv' })).toEqual({ format: 'csv' });
   });

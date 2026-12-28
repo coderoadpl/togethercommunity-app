@@ -83,7 +83,7 @@ export const createBuyerConversationRepository = (db: Db): BuyerConversationRepo
           .where(and(eq(buyerConversations.tenantId, tenantId), eq(buyerConversations.id, conversationId)));
         return ok({ entry: buyerTimelineEntrySchema.parse({ id, channel: 'note', direction: 'internal', author: 'staff',
           authorEmail: input.authorEmail, createdAt: input.at, bodyText: input.body, subject: null, status: null, deliveryStatus: null }), ownerRevision: owner.revision });
-      });
+      }, { isolationLevel: 'read committed' });
     } catch (error) {
       if (lockNotAvailable(error)) return ownerBusy();
       throw new Error('Buyer conversation write failed (' + safePgFailure(error) + ')');

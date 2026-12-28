@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, lte, sql, type SQL } from 'drizzle-orm';
 
 import { appError, err, MAX_STOCK_QUANTITY, mergeStockQuantities, notFound, ok, shortLateCommitProductIds, stockAdjustmentEventType, stockAlertMarkers, validation, type StockCommitEffect, type StockEventType, type StockLevel, type StockQuantity, type AppError, type Result } from '#core/domain/index.js';
 import type { StockRepository } from '#core/server/index.js';
@@ -33,12 +33,17 @@ const notTracked = () => notFound('Stock tracking is not enabled for this produc
 
 const aboveStockCap = () => validation(`Stock quantities cannot exceed ${String(MAX_STOCK_QUANTITY)}`);
 
-const sortedUnique = (values: readonly string[]): string[] => [...new Set(values)].sort();
+const compareUtf8Bytes = (left: string, right: string): number => Buffer.compare(Buffer.from(left), Buffer.from(right));
+
+const sortedUnique = (values: readonly string[]): string[] => [...new Set(values)].sort(compareUtf8Bytes);
+
+/** Some paths sort the ids in JavaScript, which cannot reproduce the database's own collation. */
+export const stockLockOrder = (productId: typeof productStock.productId | typeof stockReservations.productId | typeof stockEvents.productId): SQL => sql`${productId} collate "C"`;
 
 const lockOrderedQuantities = (items: readonly StockQuantity[]): StockQuantity[] => {
   const invalid = items.find((item) => !Number.isSafeInteger(item.quantity) || item.quantity < 1);
   if (invalid !== undefined) throw new Error(`Stock quantity for ${invalid.productId} must be a positive integer`);
-  return mergeStockQuantities(items).sort((left, right) => left.productId < right.productId ? -1 : 1);
+  return mergeStockQuantities(items).sort((left, right) => compareUtf8Bytes(left.productId, right.productId));
 };
 
 const stockKey = (tenantId: string, productId: string) => and(eq(productStock.tenantId, tenantId), eq(productStock.productId, productId));
@@ -150,7 +155,7 @@ const lockCommitScope = async (tx: Executor, tenantId: string, input: { checkout
     ? []
     : await tx.select().from(stockReservations)
       .where(and(eq(stockReservations.tenantId, tenantId), eq(stockReservations.checkoutSnapshotId, input.checkoutSnapshotId)))
-      .orderBy(asc(stockReservations.productId))
+      .orderBy(stockLockOrder(stockReservations.productId))
       .for('update');
   const levels = new Map<string, StockRow>();
   for (const productId of sortedUnique([...reservations.map((reservation) => reservation.productId), ...items.map((item) => item.productId)])) {
@@ -198,7 +203,7 @@ const committedOrderStock = async (executor: Pick<Executor, 'select'>, tenantId:
       sql`(${stockEvents.reference} ->> 'orderId') = ${orderId}`,
     ))
     .groupBy(stockEvents.productId)
-    .orderBy(asc(stockEvents.productId));
+    .orderBy(stockLockOrder(stockEvents.productId));
   return committed
     .map((line) => ({ productId: line.productId, quantity: -Number(line.committed), alreadyReturned: Number(line.returned) > 0 }))
     .filter((line) => Number.isSafeInteger(line.quantity) && line.quantity > 0);
@@ -254,7 +259,7 @@ export const takeBackReturnedOrderStock = async (
       sql`(${stockEvents.reference} ->> 'orderId') = ${input.orderId}`,
     ))
     .groupBy(stockEvents.productId, products.title)
-    .orderBy(asc(stockEvents.productId)))
+    .orderBy(stockLockOrder(stockEvents.productId)))
     .map((line) => ({ productId: line.productId, title: line.title, quantity: Number(line.returned) }))
     .filter((line) => line.quantity > 0);
   const locked: Array<(typeof outstanding)[number] & { current: StockRow }> = [];
@@ -341,7 +346,7 @@ export const createStockRepository = (db: Db): StockRepository => ({
       occurredAt: input.now,
     });
     return ok(toLevel(row));
-  }),
+  }, { isolationLevel: 'read committed' }),
 
   setThreshold: async (tenantId, input) => db.transaction(async (tx) => {
     const current = await lockStock(tx, tenantId, input.productId);
@@ -355,7 +360,7 @@ export const createStockRepository = (db: Db): StockRepository => ({
       .where(stockKey(tenantId, input.productId))
       .returning();
     return row === undefined ? err(notTracked()) : ok(toLevel(row));
-  }),
+  }, { isolationLevel: 'read committed' }),
 
   reserve: async (tenantId, input) => {
     try {
@@ -392,7 +397,7 @@ export const createStockRepository = (db: Db): StockRepository => ({
           ids.push(reservation.id);
         }
         return ids;
-      });
+      }, { isolationLevel: 'read committed' });
       return ok({ reservationIds });
     } catch (cause) {
       if (cause instanceof SoldOutRollback) return err({ soldOutProductId: cause.productId });
@@ -401,22 +406,23 @@ export const createStockRepository = (db: Db): StockRepository => ({
   },
 
   release: async (tenantId, input) => db.transaction(async (tx) => {
-    const reservationIds = 'checkoutSnapshotId' in input
-      ? (await tx.select({ id: stockReservations.id }).from(stockReservations)
-        .where(and(eq(stockReservations.tenantId, tenantId), eq(stockReservations.checkoutSnapshotId, input.checkoutSnapshotId), eq(stockReservations.status, 'active')))
-        .orderBy(asc(stockReservations.productId))).map((row) => row.id)
-      : sortedUnique(input.reservationIds);
+    const selected = 'checkoutSnapshotId' in input
+      ? eq(stockReservations.checkoutSnapshotId, input.checkoutSnapshotId)
+      : inArray(stockReservations.id, [...input.reservationIds]);
+    const reservations = await tx.select({ id: stockReservations.id }).from(stockReservations)
+      .where(and(eq(stockReservations.tenantId, tenantId), selected, eq(stockReservations.status, 'active')))
+      .orderBy(stockLockOrder(stockReservations.productId), asc(stockReservations.id));
     let released = 0;
-    for (const reservationId of reservationIds) {
-      released += await releaseReservation(tx, tenantId, reservationId, input.reason, input.now);
+    for (const { id } of reservations) {
+      released += await releaseReservation(tx, tenantId, id, input.reason, input.now);
     }
     return released;
-  }),
+  }, { isolationLevel: 'read committed' }),
 
   lockForCommit: async (tenantId, input) => db.transaction(async (tx) => {
     const { items, reservations, levels } = await lockCommitScope(tx, tenantId, input);
     return { trackedProductIds: [...levels.keys()], shortProductIds: shortLateCommitProductIds(items, reservations, [...levels.values()]) };
-  }),
+  }, { isolationLevel: 'read committed' }),
 
   commit: async (tenantId, input) => db.transaction(async (tx) => {
     const effects: StockCommitEffect[] = [];
@@ -484,7 +490,7 @@ export const createStockRepository = (db: Db): StockRepository => ({
       if (effect !== null) effects.push(effect);
     }
     return effects;
-  }),
+  }, { isolationLevel: 'read committed' }),
 
   markLowStockNotified: async (tenantId, input) => {
     await db.update(productStock)
@@ -503,7 +509,7 @@ export const createStockRepository = (db: Db): StockRepository => ({
       .limit(limit);
     let released = 0;
     for (const reservation of due) {
-      released += await db.transaction((tx) => releaseReservation(tx, reservation.tenantId, reservation.id, 'expired', now));
+      released += await db.transaction((tx) => releaseReservation(tx, reservation.tenantId, reservation.id, 'expired', now), { isolationLevel: 'read committed' });
     }
     return released;
   },

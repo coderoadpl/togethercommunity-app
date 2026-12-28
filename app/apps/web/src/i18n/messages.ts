@@ -467,9 +467,25 @@ export interface Messages {
     status: string;
     retry: string;
     unsavedChanges: string;
+    changedElsewhere: {
+      refusedChange: string;
+      refused: string;
+      refusedUnchecked: string;
+      refusedUnsaved: string;
+      notice: string;
+      showingStored: string;
+      showStored: string;
+      backToEdit: string;
+      useStored: string;
+      keepEdit: string;
+      savedUnread: string;
+      editKept: string;
+      readAgain: string;
+    };
     unsavedChangesConfirm: string;
     saving: string;
     saved: string;
+    savedSubject: (params: { subject: string }) => string;
     rowActions: (params: { name: string }) => string;
   };
   nativeValidation: {
@@ -2094,6 +2110,10 @@ export interface Messages {
       partialMayEndAccess: (params: { access: boolean; subscription: boolean }) => string;
       partialFullInfoTitle: string;
       partialFullInfoBody: string;
+      partialFullRunningInfoTitle: string;
+      partialFullUnverifiedInfoTitle: string;
+      partialFullUnverifiedInfoBody: string;
+      partialFullRunningInfoBody: string;
       reasonPlaceholder: string;
       reasonCount: (params: { count: number; max: number }) => string;
       consequencesTitle: string;
@@ -2105,7 +2125,12 @@ export interface Messages {
       consequenceTestModeHint: string;
       consequenceAccessEnds: string;
       consequenceAccessStays: string;
+      consequenceAccessMayContinue: string;
+      consequenceAccessUnverified: string;
       consequenceSubscriptionCancelled: string;
+      consequenceSubscriptionRunning: string;
+      consequenceSubscriptionUnverified: string;
+      consequenceSubscriptionRunningHint: string;
       consequenceRestock: (params: { units: string }) => string;
       consequenceRestockAndRemove: (params: { units: string }) => string;
       consequenceNoRestock: string;
@@ -2113,6 +2138,7 @@ export interface Messages {
       consequenceStaysOnPackingList: string;
       consequenceLabel: string;
       consequenceLabelHint: string;
+      consequenceStatusUnverified: string;
       consequenceStatusFull: string;
       consequenceStatusPartial: string;
       consequenceLaterRemainder: (params: { amount: string }) => string;
@@ -2617,7 +2643,7 @@ export interface Messages {
     stripeProbeWrite: string;
     stripeProbeStatuses: { ok: string; missing: string; error: string };
     stripeProbeReasons: { 'coupon-probe-failed': string };
-    stripeProbeResources: { 'Webhook Endpoints': string; Subscriptions: string; Coupons: string; 'Promotion Codes': string; 'Checkout Sessions': string; 'Charges and Refunds': string };
+    stripeProbeResources: { 'Webhook Endpoints': string; Subscriptions: string; Invoices: string; Coupons: string; 'Promotion Codes': string; 'Checkout Sessions': string; 'Charges and Refunds': string };
     stripeConfigure: string;
     stripeConfiguring: string;
     stripeConfigured: string;
@@ -3971,6 +3997,7 @@ export interface Messages {
     clear: string;
     configured: string;
     notConfigured: string;
+    settingsReadWaitsForConnection: string;
     ksefConfiguredInIntegrations: string;
     ksefOpenIntegrations: string;
     invoiceHeading: string;

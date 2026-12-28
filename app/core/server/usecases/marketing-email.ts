@@ -209,11 +209,13 @@ export const recordMarketingConsent = async (
     wordingSnapshot: version.label, documentRefSnapshot: version.documentVersionRef, status: 'granted',
     previousId: null, source: input.source, evidence: input.evidence, occurredAt: input.evidence.collectedAt,
   };
-  await deps.consents.record(tenantId.value, consent);
-  if (!definition.doubleOptIn) return ok({ consent, state: 'active' });
+  if (!definition.doubleOptIn) {
+    await deps.consents.record(tenantId.value, consent);
+    return ok({ consent, state: 'active' });
+  }
   const tokenValue = deps.tokens.nextToken();
   const now = deps.clock.nowIso();
-  await deps.confirmations.create(tenantId.value, {
+  await deps.consents.record(tenantId.value, consent, {
     id: deps.ids.nextId(), tenantId: tenantId.value, token: tokenValue, marketingConsentRowId: consent.id,
     createdAt: now, expiresAt: new Date(Date.parse(now) + confirmationTokenTtlMs).toISOString(), usedAt: null,
   });
@@ -1180,28 +1182,22 @@ export const sendMarketingMessages = async (
       if (!sesVerificationContextMatches(bundle, latest) || latest.settings === null) {
         return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));
       }
-      const refreshed = {
-        ...latest.settings,
+      const saved = await deps.sesSettings.updateQuotaIfSesStateMatches(tenantId.value, {
         quotaRatePerSec: quota.value.ratePerSecond,
         quotaDaily: quota.value.daily,
         quotaSentLast24Hours: quota.value.sentLast24Hours,
         quotaRefreshedAt: now,
         inSandbox: quota.value.inSandbox,
-      };
-      if (deps.sesSettings.upsertIfSesStateMatches !== undefined && bundle.sesStateFingerprint !== undefined) {
-        const saved = await deps.sesSettings.upsertIfSesStateMatches(tenantId.value, refreshed, {
-          source: bundle.source,
-          sesStateFingerprint: bundle.sesStateFingerprint,
-          identity: settings.identity,
-          fromAddress: settings.fromAddress,
-          configurationSet: latest.settings.configurationSet,
-          snsTopicArn: latest.settings.snsTopicArn,
-        });
-        if (saved === null) {
-          return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));
-        }
-      } else {
-        await deps.sesSettings.upsert(tenantId.value, refreshed);
+      }, {
+        source: bundle.source,
+        sesStateFingerprint: bundle.sesStateFingerprint,
+        identity: settings.identity,
+        fromAddress: settings.fromAddress,
+        configurationSet: latest.settings.configurationSet,
+        snsTopicArn: latest.settings.snsTopicArn,
+      });
+      if (!saved) {
+        return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));
       }
     }
   }

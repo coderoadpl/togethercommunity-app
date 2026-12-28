@@ -66,3 +66,21 @@ describe('query error reporting', () => {
     expect(reportError).toHaveBeenCalledWith(error);
   });
 });
+
+describe('query retries', () => {
+  const retries = (error: Error, failureCount = 0): unknown => {
+    const retry = queryClient.getDefaultOptions().queries?.retry;
+    return typeof retry === 'function' ? retry(failureCount, error) : retry;
+  };
+
+  it.each(['internal', 'unavailable'] as const)('repeats a query that answered %s until the limit', (code) => {
+    const error = new ApiError(appError(code, `${code} failure`));
+
+    expect(retries(error)).toBe(true);
+    expect(retries(error, 3)).toBe(false);
+  });
+
+  it('does not repeat a query that answered forbidden', () => {
+    expect(retries(new ApiError(appError('forbidden', 'forbidden failure')))).toBe(false);
+  });
+});

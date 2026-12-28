@@ -5,7 +5,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -52,6 +52,8 @@ interface StoredSettings {
   analyticsConsentCookieValue?: string | null;
   analyticsLoadWithoutConsent?: boolean;
   signInNotice?: { enabled: boolean; text: string };
+  supportEmail?: string | null;
+  supportUrl?: string | null;
   name: string;
   socialLinks: Array<{ label: string; url: string }>;
   billingPortalUrl: string | null;
@@ -148,6 +150,13 @@ const PANEL_TENANT = {
 
 const domainRequestSchema = z.object({ domain: z.string() });
 
+const signInNoticeEditSchema = z.object({
+  signInNotice: z.object({ enabled: z.boolean(), text: z.string() }).partial().transform((edit) => ({
+    ...(edit.enabled === undefined ? {} : { enabled: edit.enabled }),
+    ...(edit.text === undefined ? {} : { text: edit.text }),
+  })).optional(),
+});
+
 const customDomainEntry = (input: {
   domain: string;
   status: 'active' | 'pending-dns' | 'provider-verification' | 'error';
@@ -184,8 +193,13 @@ const installSettingsBackend = (
   courses: StubCourse[] | 'unavailable' = [],
   removeRedirectTo: string | null = null,
   initialRoutingState = initialRouting(),
+  settingsLoad: Promise<void> = Promise.resolve(),
 ) => {
   let settings = { ...initial };
+  const changeElsewhere = (patch: Partial<StoredSettings>) => {
+    settings = { ...settings, ...patch };
+  };
+  const storedSettings = () => settings;
   const updates: unknown[] = [];
   const courseUpdates: unknown[] = [];
   const courseList = courses === 'unavailable' ? [] : courses;
@@ -197,7 +211,10 @@ const installSettingsBackend = (
   server.use(
     http.get('/api/tenant/team', () => HttpResponse.json({ ok: true, data: { members: [] } })),
     http.get('/api/coupons/options', () => HttpResponse.json({ ok: true, data: { coupons: [] } })),
-    http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings } })),
+    http.get('/api/tenant/settings', async () => {
+      await settingsLoad;
+      return HttpResponse.json({ ok: true, data: { settings } });
+    }),
     http.get('/api/courses', () =>
       courses === 'unavailable'
         ? HttpResponse.json({ ok: false, error: { code: 'internal' } }, { status: 500 })
@@ -275,13 +292,18 @@ const installSettingsBackend = (
       const body = await request.json();
       updates.push(body);
       if (typeof body === 'object' && body !== null) {
-        settings = { ...settings, ...body };
+        const signInNotice = signInNoticeEditSchema.parse(body).signInNotice;
+        settings = {
+          ...settings,
+          ...body,
+          ...(signInNotice === undefined ? {} : { signInNotice: { enabled: false, text: '', ...settings.signInNotice, ...signInNotice } }),
+        };
       }
       return HttpResponse.json({ ok: true, data: { settings } });
     }),
   );
 
-  return { updates, courseUpdates, domainCalls, redirectQueries, readRouting };
+  return { updates, courseUpdates, domainCalls, redirectQueries, readRouting, changeElsewhere, storedSettings };
 };
 
 const renderPanel = (
@@ -290,11 +312,11 @@ const renderPanel = (
   spaces: StubSpace[] = [],
   courses: StubCourse[] | 'unavailable' = [],
   removeRedirectTo: string | null = null,
-  options: { routing?: ReturnType<typeof initialRouting>; language?: Language; staffRole?: 'owner' | 'admin' | null } = {},
+  options: { routing?: ReturnType<typeof initialRouting>; language?: Language; staffRole?: 'owner' | 'admin' | null; settingsLoad?: Promise<void> } = {},
 ) => {
   languagePreference.save(options.language ?? 'en');
-  const { updates, courseUpdates, domainCalls, redirectQueries, readRouting } =
-    installSettingsBackend(initial, spaces, courses, removeRedirectTo, options.routing);
+  const { updates, courseUpdates, domainCalls, redirectQueries, readRouting, changeElsewhere, storedSettings } =
+    installSettingsBackend(initial, spaces, courses, removeRedirectTo, options.routing, options.settingsLoad);
 
   const rootRoute = createRootRoute();
   const settingsRoute = createRoute({
@@ -328,7 +350,7 @@ const renderPanel = (
     </LanguageProvider>,
   );
 
-  return { queryClient, router, updates, courseUpdates, domainCalls, redirectQueries, readRouting };
+  return { queryClient, router, updates, courseUpdates, domainCalls, redirectQueries, readRouting, changeElsewhere, storedSettings };
 };
 
 const openSettingsSection = async (label: string) => {
@@ -1110,7 +1132,7 @@ describe('SettingsPanel legal documents', () => {
     await userEvent.click(screen.getByTestId('legal-save'));
 
     expect(await findToast('success')).toBeInTheDocument();
-    expect(updates).toContainEqual({ termsUrl: null, privacyUrl: null });
+    expect(updates).toEqual([{ termsUrl: null }]);
   });
 });
 
@@ -1259,14 +1281,11 @@ describe('SettingsPanel e-mail language', () => {
     await waitFor(() => expect(updates).toContainEqual({ defaultLanguage: 'en' }));
   });
 
-  it('saves the stored default back instead of the English fallback', async () => {
-    const { updates } = renderPanel({ ...EMPTY_SETTINGS, defaultLanguage: 'pl' });
+  it('shows the stored default instead of the English fallback', async () => {
+    renderPanel({ ...EMPTY_SETTINGS, defaultLanguage: 'pl' });
 
     const picker = await screen.findByRole('combobox', { name: en.emailLanguageSettings.label });
     await waitFor(() => expect(picker).toHaveTextContent(en.emailLanguageSettings.options.pl));
-    await userEvent.click(screen.getByRole('button', { name: en.emailLanguageSettings.save }));
-
-    await waitFor(() => expect(updates).toContainEqual({ defaultLanguage: 'pl' }));
   });
 });
 
@@ -1325,12 +1344,14 @@ describe('SettingsPanel VAT exemption', () => {
     const basis = await screen.findByTestId('invoice-exemption-basis');
     expect(basis).toHaveValue('art. 113 ust. 1 ustawy o podatku od towarów i usług');
     expect(basis).toHaveAttribute('readonly');
+    await userEvent.click(screen.getByRole('combobox', { name: new RegExp(en.billing.exemptionBasisKind) }));
+    await userEvent.click(await screen.findByRole('option', { name: en.billing.exemptionBasisKindArt113_9 }));
     await userEvent.click(screen.getByRole('button', { name: en.billing.saveSeller }));
-    expect(updates).toContainEqual(expect.objectContaining({
+    await waitFor(() => expect(updates).toContainEqual({
       invoiceVatMode: 'exempt',
       invoiceVatRatePercent: null,
-      invoiceExemptionBasisKind: 'art_113_1',
-      invoiceExemptionBasis: 'art. 113 ust. 1 ustawy o podatku od towarów i usług',
+      invoiceExemptionBasisKind: 'art_113_9',
+      invoiceExemptionBasis: 'art. 113 ust. 9 ustawy o podatku od towarów i usług',
     }));
   });
 
@@ -1366,18 +1387,12 @@ describe('SettingsPanel branding', () => {
     await userEvent.click(screen.getByTestId('branding-save'));
 
     expect(await findToast('success')).toHaveTextContent(en.branding.saved);
-    expect(updates).toContainEqual({
-      name: 'Academy',
-      socialLinks: [],
+    expect(updates).toEqual([{
       logoUrl: 'https://cdn.example.com/logo.svg',
-      logoDarkUrl: null,
       accentColor: '#0E7490',
       accentLight: '#786000',
       faviconUrl: 'https://cdn.example.com/favicon.svg',
-      ogTitle: null,
-      ogDescription: null,
-      ogImageUrl: null,
-    });
+    }]);
   }, BRANDING_TEST_TIMEOUT);
 
   it('saves and reloads social metadata through the settings endpoint', async () => {
@@ -1392,18 +1407,11 @@ describe('SettingsPanel branding', () => {
     await userEvent.click(screen.getByTestId('branding-save'));
 
     expect(await findToast('success')).toBeInTheDocument();
-    expect(updates).toContainEqual({
-      name: 'Academy',
-      socialLinks: [],
-      logoUrl: null,
-      logoDarkUrl: null,
-      accentColor: null,
-      accentLight: null,
-      faviconUrl: null,
+    expect(updates).toEqual([{
       ogTitle: 'Acme Academy',
       ogDescription: 'Practical learning',
       ogImageUrl: 'https://cdn.example.com/social.png',
-    });
+    }]);
   }, BRANDING_TEST_TIMEOUT);
 
   it('counts share preview characters and warns once the limit is reached', async () => {
@@ -1523,18 +1531,7 @@ describe('SettingsPanel branding', () => {
     await userEvent.click(screen.getByTestId('branding-save'));
 
     expect(await findToast('success')).toBeInTheDocument();
-    expect(updates).toContainEqual({
-      name: 'Academy',
-      socialLinks: [],
-      logoUrl: null,
-      logoDarkUrl: null,
-      accentColor: null,
-      accentLight: null,
-      faviconUrl: null,
-      ogTitle: null,
-      ogDescription: null,
-      ogImageUrl: null,
-    });
+    expect(updates).toEqual([{ logoUrl: null, accentColor: null, accentLight: null }]);
   }, BRANDING_TEST_TIMEOUT);
 
   it('saves the dark logo variant beside the light one', async () => {
@@ -1581,10 +1578,7 @@ describe('SettingsPanel branding', () => {
     await userEvent.click(screen.getByTestId('branding-save'));
 
     expect(await findToast('success')).toBeInTheDocument();
-    expect(updates).toContainEqual(expect.objectContaining({
-      logoUrl: 'https://cdn.example.com/light.svg',
-      logoDarkUrl: null,
-    }));
+    expect(updates).toEqual([{ logoDarkUrl: null }]);
   }, BRANDING_TEST_TIMEOUT);
 
   it('fills the share image field from an upload and still accepts a typed URL', async () => {
@@ -1807,13 +1801,6 @@ describe('SettingsPanel analytics', () => {
     await userEvent.click(consentSwitch);
     await userEvent.click(within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save }));
     await waitFor(() => expect(updates).toContainEqual({
-      privacyUrl: null,
-      analyticsMetaCapiEnabled: false,
-      analyticsMetaCapiTestEventCode: null,
-      analyticsMetaCapiConsentHeading: null,
-      analyticsMetaCapiConsentBody: null,
-      analyticsMetaCapiConsentAcceptLabel: null,
-      analyticsMetaCapiConsentDeclineLabel: null,
       analyticsTagId: 'G-ABCD123',
       analyticsMetaPixelId: '123456789012345',
       analyticsConsentCookieName: 'site_consent',
@@ -1842,13 +1829,6 @@ describe('SettingsPanel analytics', () => {
     await userEvent.click(screen.getByRole('switch', { name: en.analyticsSettings.loadWithoutConsent }));
     await userEvent.click(within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save }));
     await waitFor(() => expect(updates).toContainEqual({
-      privacyUrl: null,
-      analyticsMetaCapiEnabled: false,
-      analyticsMetaCapiTestEventCode: null,
-      analyticsMetaCapiConsentHeading: null,
-      analyticsMetaCapiConsentBody: null,
-      analyticsMetaCapiConsentAcceptLabel: null,
-      analyticsMetaCapiConsentDeclineLabel: null,
       analyticsTagId: null,
       analyticsMetaPixelId: null,
       analyticsConsentCookieName: null,
@@ -1910,7 +1890,7 @@ describe('SettingsPanel shipping', () => {
     expect(card.getByText(en.shipping.couponsAllArchived)).toBeInTheDocument();
     fireEvent.change(card.getByRole('textbox', { name: `${en.shipping.rateLabel} 1` }), { target: { value: 'New label' } });
     await userEvent.click(card.getByRole('button', { name: en.common.save }));
-    await waitFor(() => expect(updates).toEqual([{ shippingRates: [{ ...gated, label: 'New label' }] }]));
+    await waitFor(() => expect(updates).toEqual([{ shippingRates: [{ ...gated, label: 'New label' }], startedFrom: { shippingRates: [gated] } }]));
     const picker = card.getByRole('combobox', { name: `${en.shipping.couponOnly} 1` });
     await userEvent.click(picker);
     await userEvent.click(await screen.findByRole('option', { name: 'EXAMPLE' }));
@@ -1957,7 +1937,7 @@ describe('SettingsPanel shipping', () => {
     await waitFor(() => expect(updates).toEqual([{ shippingRates: [
       { ...legacyDpd, carrier: 'other', pickupPoint: 'none' },
       { ...locker, label: 'Updated locker' },
-    ] }]));
+    ], startedFrom: { shippingRates: [legacyDpd, locker] } }]));
   });
 
   it('adds, edits and deactivates delivery options and saves the map token', async () => {
@@ -1986,6 +1966,7 @@ describe('SettingsPanel shipping', () => {
         { ...locker, active: false },
         { id: 'courier', label: 'Courier', amountCents: 1999, freeFromCents: 9950, vatRatePercent: 23, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true, deliveryEstimateDays: { min: 1, max: 3 } },
       ],
+      startedFrom: { shippingRates: [locker] },
       inpostGeowidgetToken: 'public-map-token',
     }));
   });
@@ -2005,7 +1986,7 @@ describe('SettingsPanel shipping', () => {
     }
     await userEvent.clear(threshold);
     await userEvent.click(save);
-    await waitFor(() => expect(updates).toEqual([{ shippingRates: [locker] }]));
+    await waitFor(() => expect(updates).toEqual([{ shippingRates: [locker], startedFrom: { shippingRates: [{ ...locker, freeFromCents: 9900 }] } }]));
   });
 
   it('caps the list at five options and refuses an invalid row before saving', async () => {
@@ -2034,7 +2015,7 @@ describe('SettingsPanel shipping', () => {
     await userEvent.click(destinationSelect());
     await userEvent.click(screen.getByRole('option', { name: en.shipping.europeanUnion }));
     await userEvent.click(save);
-    await waitFor(() => expect(updates).toEqual([{ shippingRates: [{ ...manual, shipsTo: [...SHIPPING_EU_COUNTRIES] }] }]));
+    await waitFor(() => expect(updates).toEqual([{ shippingRates: [{ ...manual, shipsTo: [...SHIPPING_EU_COUNTRIES] }], startedFrom: { shippingRates: [manual] } }]));
     await waitFor(() => expect(save).toBeEnabled());
 
     await userEvent.click(destinationSelect());
@@ -2048,19 +2029,19 @@ describe('SettingsPanel shipping', () => {
     await userEvent.click(await screen.findByRole('option', { name: 'United Kingdom' }));
     expect(card.getByRole('combobox', { name: en.shipping.chosenCountries })).toHaveAttribute('aria-invalid', 'false');
     await userEvent.click(save);
-    await waitFor(() => expect(updates.at(-1)).toEqual({ shippingRates: [{ ...manual, shipsTo: ['GB'] }] }));
+    await waitFor(() => expect(updates.at(-1)).toEqual({ shippingRates: [{ ...manual, shipsTo: ['GB'] }], startedFrom: { shippingRates: [{ ...manual, shipsTo: [...SHIPPING_EU_COUNTRIES] }] } }));
     await waitFor(() => expect(save).toBeEnabled());
 
     await userEvent.click(destinationSelect());
     await userEvent.click(screen.getByRole('option', { name: en.shipping.allCountries }));
     await userEvent.click(save);
-    await waitFor(() => expect(updates.at(-1)).toEqual({ shippingRates: [{ ...manual, shipsTo: 'all' }] }));
+    await waitFor(() => expect(updates.at(-1)).toEqual({ shippingRates: [{ ...manual, shipsTo: 'all' }], startedFrom: { shippingRates: [{ ...manual, shipsTo: ['GB'] }] } }));
     await waitFor(() => expect(save).toBeEnabled());
 
     await userEvent.click(destinationSelect());
     await userEvent.click(screen.getByRole('option', { name: en.shipping.polandOnly }));
     await userEvent.click(save);
-    await waitFor(() => expect(updates.at(-1)).toEqual({ shippingRates: [manual] }));
+    await waitFor(() => expect(updates.at(-1)).toEqual({ shippingRates: [manual], startedFrom: { shippingRates: [{ ...manual, shipsTo: 'all' }] } }));
   });
 
   it('shows the Polish field error when saving empty chosen delivery countries', async () => {
@@ -2087,7 +2068,10 @@ describe('SettingsPanel shipping', () => {
     expect(updates).toEqual([]);
     fireEvent.change(origins, { target: { value: ' https://Shop.Example.Test \n\nhttps://www.shop.example.test:8443' } });
     await userEvent.click(screen.getByRole('button', { name: en.shipping.returnOriginsSave }));
-    await waitFor(() => expect(updates).toContainEqual({ checkoutReturnOrigins: ['https://shop.example.test', 'https://www.shop.example.test:8443'] }));
+    await waitFor(() => expect(updates).toContainEqual({
+      checkoutReturnOrigins: ['https://shop.example.test', 'https://www.shop.example.test:8443'],
+      startedFrom: { checkoutReturnOrigins: ['https://shop.example.test'] },
+    }));
   });
 
   it('saves independent sending methods and restores point drop-off without touching either connection', async () => {
@@ -2278,5 +2262,315 @@ describe('SettingsPanel shipping', () => {
     await waitFor(() => expect(configured).toEqual([{ lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order' }]));
     expect(lockerMethod).toHaveTextContent(en.shipx.sendingMethods.pop);
     expect(courierMethod).toHaveTextContent(en.shipx.sendingMethods.dispatch_order);
+  });
+});
+
+interface OutdatedCopyCase {
+  panel: string;
+  section?: string;
+  stored: Partial<StoredSettings>;
+  newer: Partial<StoredSettings>;
+  control: () => Promise<HTMLElement>;
+  save: string;
+  edit: (control: HTMLElement) => Promise<void>;
+  request: Record<string, unknown>;
+  expectEdited: (control: HTMLElement) => void;
+  expectNewer: () => void;
+}
+
+const replaceText = (text: string) => async (control: HTMLElement) => {
+  const user = userEvent.setup();
+  await user.clear(control);
+  await user.click(control);
+  await user.paste(text);
+};
+
+const outdatedCopyCases: OutdatedCopyCase[] = [
+  {
+    panel: 'support',
+    stored: { supportEmail: 'help@example.org', supportUrl: 'https://help.example.org/' },
+    newer: { supportEmail: 'team@example.org' },
+    control: () => screen.findByLabelText(en.support.urlLabel),
+    save: en.support.save,
+    edit: replaceText('https://support.example.org/'),
+    request: { supportUrl: 'https://support.example.org/' },
+    expectEdited: (control) => expect(control).toHaveValue('https://support.example.org/'),
+    expectNewer: () => expect(screen.getByLabelText(en.support.emailLabel)).toHaveValue('team@example.org'),
+  },
+  {
+    panel: 'sign-in notice',
+    stored: { signInNotice: { enabled: false, text: 'Welcome' } },
+    newer: { signInNotice: { enabled: true, text: 'Welcome' } },
+    control: () => screen.findByRole('textbox', { name: en.signInNoticeSettings.label }),
+    save: en.signInNoticeSettings.save,
+    edit: replaceText('Welcome back'),
+    request: { signInNotice: { text: 'Welcome back' } },
+    expectEdited: (control) => expect(control).toHaveValue('Welcome back'),
+    expectNewer: () => expect(screen.getByRole('switch', { name: en.signInNoticeSettings.enabled })).toBeChecked(),
+  },
+  {
+    panel: 'e-mail language',
+    stored: { defaultLanguage: 'en', supportEmail: 'help@example.org' },
+    newer: { supportEmail: 'team@example.org' },
+    control: () => screen.findByRole('combobox', { name: en.emailLanguageSettings.label }),
+    save: en.emailLanguageSettings.save,
+    edit: async (control) => {
+      await userEvent.click(control);
+      await userEvent.click(screen.getByRole('option', { name: en.emailLanguageSettings.options.pl }));
+    },
+    request: { defaultLanguage: 'pl' },
+    expectEdited: (control) => expect(control).toHaveTextContent(en.emailLanguageSettings.options.pl),
+    expectNewer: () => expect(screen.getByLabelText(en.support.emailLabel)).toHaveValue('team@example.org'),
+  },
+  {
+    panel: 'legal documents',
+    section: en.settingsNavigation.legal,
+    stored: { termsUrl: 'https://example.org/terms', privacyUrl: 'https://example.org/privacy' },
+    newer: { privacyUrl: 'https://example.org/privacy-2027' },
+    control: () => screen.findByTestId('legal-terms-url'),
+    save: en.legal.save,
+    edit: replaceText('https://example.org/terms-2027'),
+    request: { termsUrl: 'https://example.org/terms-2027' },
+    expectEdited: (control) => expect(control).toHaveValue('https://example.org/terms-2027'),
+    expectNewer: () => expect(screen.getByTestId('legal-privacy-url')).toHaveValue('https://example.org/privacy-2027'),
+  },
+  {
+    panel: 'branding',
+    section: en.settingsNavigation.brand,
+    stored: { ogTitle: 'Academy', socialLinks: [{ label: 'Video', url: 'https://video.example.org/' }] },
+    newer: { name: 'Practitioner Academy', socialLinks: [{ label: 'Forum', url: 'https://forum.example.org/' }] },
+    control: () => screen.findByTestId('branding-og-title'),
+    save: en.branding.save,
+    edit: replaceText('Practical learning'),
+    request: { ogTitle: 'Practical learning' },
+    expectEdited: (control) => expect(control).toHaveValue('Practical learning'),
+    expectNewer: () => {
+      expect(screen.getByTestId('branding-name')).toHaveValue('Practitioner Academy');
+      expect(screen.getByTestId('branding-social-label-0')).toHaveValue('Forum');
+    },
+  },
+  {
+    panel: 'analytics',
+    section: en.analyticsSettings.heading,
+    stored: { analyticsTagId: 'G-EXAMPLE1', analyticsLoadWithoutConsent: true, privacyUrl: 'https://example.org/privacy' },
+    newer: { analyticsLoadWithoutConsent: false, privacyUrl: 'https://example.org/privacy-2027' },
+    control: () => screen.findByRole('textbox', { name: en.analyticsSettings.tagId }),
+    save: en.common.save,
+    edit: replaceText('G-EXAMPLE2'),
+    request: { analyticsTagId: 'G-EXAMPLE2' },
+    expectEdited: (control) => expect(control).toHaveValue('G-EXAMPLE2'),
+    expectNewer: () => {
+      expect(screen.getByRole('switch', { name: en.analyticsSettings.loadWithoutConsent })).not.toBeChecked();
+      expect(screen.getByRole('textbox', { name: en.legal.privacyLabel })).toHaveValue('https://example.org/privacy-2027');
+    },
+  },
+];
+
+const openOutdatedCopy = async (testCase: Pick<OutdatedCopyCase, 'panel' | 'section' | 'stored' | 'control' | 'save'>) => {
+  const panel = renderPanel({ ...EMPTY_SETTINGS, ...testCase.stored });
+  if (testCase.section !== undefined) await openSettingsSection(testCase.section);
+  const control = await testCase.control();
+  const form = control.closest('form');
+  if (form === null) throw new Error(`The ${testCase.panel} panel has no form`);
+  const save = within(form).getByRole('button', { name: testCase.save });
+  const receive = async (patch: Partial<StoredSettings>) => {
+    panel.changeElsewhere(patch);
+    await act(async () => {
+      await panel.queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  };
+  return { ...panel, control, save, receive };
+};
+
+interface EventOrderCase {
+  panel: string;
+  section?: string;
+  save: string;
+  control: () => Promise<HTMLElement>;
+  settings: (text: string) => Partial<StoredSettings>;
+  texts: { stored: string; edited: string; newer: string };
+  editAnother: () => Promise<void>;
+  request: Record<string, unknown>;
+}
+
+const eventOrderCases: EventOrderCase[] = [
+  {
+    panel: 'support',
+    save: en.support.save,
+    control: () => screen.findByLabelText(en.support.emailLabel),
+    settings: (supportEmail) => ({ supportEmail }),
+    texts: { stored: 'help@example.org', edited: 'desk@example.org', newer: 'team@example.org' },
+    editAnother: async () => replaceText('https://help.example.org/')(screen.getByLabelText(en.support.urlLabel)),
+    request: { supportUrl: 'https://help.example.org/' },
+  },
+  {
+    panel: 'sign-in notice',
+    save: en.signInNoticeSettings.save,
+    control: () => screen.findByRole('textbox', { name: en.signInNoticeSettings.label }),
+    settings: (text) => ({ signInNotice: { enabled: false, text } }),
+    texts: { stored: 'Welcome', edited: 'Welcome back', newer: 'Closed today' },
+    editAnother: async () => userEvent.click(screen.getByRole('switch', { name: en.signInNoticeSettings.enabled })),
+    request: { signInNotice: { enabled: true } },
+  },
+  {
+    panel: 'legal documents',
+    section: en.settingsNavigation.legal,
+    save: en.legal.save,
+    control: () => screen.findByTestId('legal-terms-url'),
+    settings: (termsUrl) => ({ termsUrl }),
+    texts: { stored: 'https://example.org/terms', edited: 'https://example.org/terms-2027', newer: 'https://example.org/terms-2028' },
+    editAnother: async () => replaceText('https://example.org/privacy')(screen.getByTestId('legal-privacy-url')),
+    request: { privacyUrl: 'https://example.org/privacy' },
+  },
+  {
+    panel: 'branding',
+    section: en.settingsNavigation.brand,
+    save: en.branding.save,
+    control: () => screen.findByTestId('branding-name'),
+    settings: (name) => ({ name }),
+    texts: { stored: 'Academy', edited: 'Studio', newer: 'Workshop' },
+    editAnother: async () => replaceText('Practical learning')(screen.getByTestId('branding-og-title')),
+    request: { ogTitle: 'Practical learning' },
+  },
+  {
+    panel: 'analytics',
+    section: en.analyticsSettings.heading,
+    save: en.common.save,
+    control: () => screen.findByRole('textbox', { name: en.analyticsSettings.tagId }),
+    settings: (analyticsTagId) => ({ analyticsTagId }),
+    texts: { stored: 'G-EXAMPLE1', edited: 'G-EXAMPLE2', newer: 'G-EXAMPLE3' },
+    editAnother: async () => userEvent.click(screen.getByRole('switch', { name: en.analyticsSettings.loadWithoutConsent })),
+    request: { analyticsLoadWithoutConsent: true },
+  },
+];
+
+describe('SettingsPanel edits while newer settings arrive', () => {
+  it.each(eventOrderCases)('leaves an undone edit of $panel out of the save and shows the newer value', async ({ settings, texts, editAnother, request, ...testCase }) => {
+    const { updates, storedSettings, control, save, receive } = await openOutdatedCopy({ ...testCase, stored: settings(texts.stored) });
+    await waitFor(() => expect(control).toHaveValue(texts.stored));
+    await replaceText(texts.edited)(control);
+    await receive(settings(texts.newer));
+    expect(control).toHaveValue(texts.edited);
+
+    await replaceText(texts.stored)(control);
+    expect(control).toHaveValue(texts.newer);
+    await editAnother();
+    await userEvent.click(save);
+
+    await waitFor(() => expect(updates).toEqual([request]));
+    expect(control).toHaveValue(texts.newer);
+    expect(JSON.stringify(storedSettings())).toContain(texts.newer);
+  }, BRANDING_TEST_TIMEOUT);
+
+  it.each(eventOrderCases)('ends an edit of $panel once its value is stored', async ({ settings, texts, editAnother, request, ...testCase }) => {
+    const { updates, control, save, receive } = await openOutdatedCopy({ ...testCase, stored: settings(texts.stored) });
+    await waitFor(() => expect(control).toHaveValue(texts.stored));
+    await replaceText(texts.edited)(control);
+
+    await receive(settings(texts.edited));
+    expect(control).toHaveValue(texts.edited);
+    await receive(settings(texts.newer));
+    expect(control).toHaveValue(texts.newer);
+    await editAnother();
+    await userEvent.click(save);
+
+    await waitFor(() => expect(updates).toEqual([request]));
+  }, BRANDING_TEST_TIMEOUT);
+
+  it('ends an edit of the e-mail language once it is stored', async () => {
+    const { updates, save, receive } = await openOutdatedCopy({
+      panel: 'e-mail language',
+      stored: { defaultLanguage: 'en' },
+      control: () => screen.findByRole('combobox', { name: en.emailLanguageSettings.label }),
+      save: en.emailLanguageSettings.save,
+    });
+    const picker = screen.getByRole('combobox', { name: en.emailLanguageSettings.label });
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(picker);
+    await userEvent.click(screen.getByRole('option', { name: en.emailLanguageSettings.options.pl }));
+
+    await receive({ defaultLanguage: 'pl' });
+    await receive({ defaultLanguage: 'en' });
+    expect(picker).toHaveTextContent(en.emailLanguageSettings.options.en);
+
+    await userEvent.click(save);
+    await receive({ supportEmail: 'team@example.org' });
+    expect(updates).toEqual([]);
+  });
+});
+
+describe('SettingsPanel edits from an outdated copy', () => {
+  it.each(outdatedCopyCases)('saves only the edited field of $panel and keeps the newer value of another one', async (testCase) => {
+    const { updates, changeElsewhere, storedSettings, control, save } = await openOutdatedCopy(testCase);
+    await waitFor(() => expect(save).toBeEnabled());
+    changeElsewhere(testCase.newer);
+
+    await testCase.edit(control);
+    await userEvent.click(save);
+
+    await waitFor(() => testCase.expectNewer());
+    expect(updates).toEqual([testCase.request]);
+    expect(storedSettings()).toMatchObject(testCase.newer.signInNotice === undefined ? testCase.newer : { signInNotice: { enabled: true, text: 'Welcome back' } });
+    testCase.expectEdited(control);
+  }, BRANDING_TEST_TIMEOUT);
+
+  it.each(outdatedCopyCases)('sends nothing when $panel is saved without an edit', async (testCase) => {
+    const { queryClient, updates, changeElsewhere, save } = await openOutdatedCopy(testCase);
+    await waitFor(() => expect(save).toBeEnabled());
+    changeElsewhere(testCase.newer);
+
+    await userEvent.click(save);
+    await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
+
+    await waitFor(() => testCase.expectNewer());
+    expect(updates).toEqual([]);
+    expect(queryToast('success')).not.toBeInTheDocument();
+  });
+
+  it.each(outdatedCopyCases)('cannot save $panel before the settings have loaded', async (testCase) => {
+    let finishLoading: () => void = () => undefined;
+    const settingsLoad = new Promise<void>((resolve) => { finishLoading = resolve; });
+    const { updates } = renderPanel({ ...EMPTY_SETTINGS, ...testCase.stored }, true, [], [], null, { settingsLoad });
+    if (testCase.section !== undefined) await openSettingsSection(testCase.section);
+    const [save] = await screen.findAllByRole('button', { name: testCase.save });
+    const form = save?.closest('form');
+    if (save === undefined || form == null) throw new Error(`The ${testCase.panel} panel has no form`);
+
+    expect(save).toBeDisabled();
+    fireEvent.submit(form);
+    finishLoading();
+
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(updates).toEqual([]);
+  });
+
+  it.each(outdatedCopyCases)('keeps the edit of $panel and shows the other newer value when newer settings arrive', async (testCase) => {
+    const { queryClient, updates, changeElsewhere, control, save } = await openOutdatedCopy(testCase);
+    await waitFor(() => expect(save).toBeEnabled());
+    await testCase.edit(control);
+    changeElsewhere(testCase.newer);
+
+    await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
+
+    await waitFor(() => testCase.expectNewer());
+    testCase.expectEdited(control);
+    expect(updates).toEqual([]);
+  }, BRANDING_TEST_TIMEOUT);
+
+  it('sends the consent cookie name and value together when only one of them was edited', async () => {
+    const { updates, control, save } = await openOutdatedCopy({
+      panel: 'consent cookie',
+      section: en.analyticsSettings.heading,
+      stored: { analyticsConsentCookieName: 'consent', analyticsConsentCookieValue: 'analytics:true' },
+      control: () => screen.findByRole('textbox', { name: en.analyticsSettings.consentCookieName }),
+      save: en.common.save,
+    });
+    await waitFor(() => expect(save).toBeEnabled());
+
+    await replaceText('site_consent')(control);
+    await userEvent.click(save);
+
+    await waitFor(() => expect(updates).toEqual([{ analyticsConsentCookieName: 'site_consent', analyticsConsentCookieValue: 'analytics:true' }]));
   });
 });

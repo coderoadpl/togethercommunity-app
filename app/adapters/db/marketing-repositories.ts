@@ -1,3 +1,4 @@
+import { gte } from 'drizzle-orm';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { persistErasedConsentSendRedactions } from './email-send-erasure.js';
 import { campaignSendErasedForDispatch, campaignSendMayUseIndirectErasure, contactForConsentingMember, contactForMember, finishSendRedaction, sendRedaction } from './email-send-ownership.js';
@@ -14,13 +15,17 @@ import {
   consentDefinitionVersionSchema,
   emailLayoutSchema,
   emailEventSchema,
+  err,
   isSesCredentialKey,
   isValidSenderFromName,
   marketingConsentSchema,
   marketingMessageDto,
   marketingSendSubjectKind,
   normalizeEmail,
+  notFound,
+  ok,
   REDACTED_MARKETING_SEND_SUBJECT,
+  requiresConsentVersionBump,
   SES_CREDENTIAL_KEYS,
   sesSenderClaimedBySibling,
   sesSenderCoveredByIdentity,
@@ -32,9 +37,13 @@ import {
   tenantDocumentVersionSchema,
   tenantSesSettingsSchema,
   unsubscribeTokenSchema,
+  validation,
   type Campaign,
   type CampaignEngagementStats,
   type CampaignResults,
+  type ConsentDefinitionVersion,
+  type ConsentDocumentRef,
+  type ConsentDocumentVersionRef,
   type EmailTransportSource,
   type MarketingMessageDto,
 } from '#core/domain/index.js';
@@ -55,6 +64,7 @@ import type {
   SnsWebhookDeliveryRepository,
   SuppressionRepository,
   TenantDocumentRepository,
+  TenantSesQuotaExpectation,
   TenantSesSettingsRepository,
   UnsubscribeTokenRepository,
 } from '#core/server/index.js';
@@ -182,10 +192,28 @@ const parseIdempotency = (row: typeof marketingIdempotencyKeys.$inferSelect) => 
   ...row, claimedAt: iso(row.claimedAt), expiresAt: iso(row.expiresAt),
 });
 
+const consentIdsFollowedByNewerRow = async (db: Db, tenantId: string, consentIds: string[]): Promise<Set<string | null>> => {
+  const newer = await db.select({ consentId: marketingConsents.previousId }).from(marketingConsents).where(and(
+    eq(marketingConsents.tenantId, tenantId),
+    sql`${marketingConsents.previousId} = any(${sql.param(consentIds)}::text[])`,
+  ));
+  return new Set(newer.map(({ consentId }) => consentId));
+};
+
+const consentIdsLinkedSince = async (db: Db, tenantId: string, consentIds: string[], since: string): Promise<Set<string>> => {
+  const links = await db.select({ consentId: consentConfirmationTokens.marketingConsentRowId }).from(consentConfirmationTokens).where(and(
+    eq(consentConfirmationTokens.tenantId, tenantId),
+    gte(consentConfirmationTokens.createdAt, since),
+    sql`${consentConfirmationTokens.marketingConsentRowId} = any(${sql.param(consentIds)}::text[])`,
+  ));
+  return new Set(links.map(({ consentId }) => consentId));
+};
+
 export const createMarketingConsentRepository = (db: Db): MarketingConsentRepository => ({
-  record: async (tenantId, consent) => {
+  record: async (tenantId, consent, confirmation) => {
     await db.transaction(async (tx) => {
       await tx.insert(marketingConsents).values(marketingConsentSchema.parse({ ...consent, tenantId }));
+      if (confirmation !== undefined) await createConsentConfirmationTokenRepository(tx).create(tenantId, confirmation);
       if (consent.status === 'withdrawn') {
         await tx.update(marketingConsents).set({ retentionStartedAt: consent.occurredAt }).where(and(
           eq(marketingConsents.tenantId, tenantId),
@@ -219,21 +247,39 @@ export const createMarketingConsentRepository = (db: Db): MarketingConsentReposi
     if (definitionIds.length === 0) return 0;
     return db.transaction(async (tx) => {
       await lockEmailEventErasure(tx, tenantId);
-      const batch = await tx.select({ id: marketingConsents.id }).from(marketingConsents).where(and(
+      const grantedBeforeCutoff = and(
         eq(marketingConsents.tenantId, tenantId),
         inArray(marketingConsents.definitionId, definitionIds),
         eq(marketingConsents.status, 'granted'),
         lt(marketingConsents.occurredAt, olderThan),
+      );
+      const granted = (await tx.select({ id: marketingConsents.id }).from(marketingConsents).where(grantedBeforeCutoff)).map(({ id }) => id);
+      if (granted.length === 0) return 0;
+      // One pass per question: neither previous_id nor the link's consent id is indexed, so a join may rescan the whole
+      // table for every consent.
+      const followed = await consentIdsFollowedByNewerRow(tx, tenantId, granted);
+      const unconfirmed = granted.filter((id) => !followed.has(id));
+      if (unconfirmed.length === 0) return 0;
+      const linked = await consentIdsLinkedSince(tx, tenantId, unconfirmed, olderThan);
+      const purgeable = unconfirmed.filter((id) => !linked.has(id));
+      if (purgeable.length === 0) return 0;
+      const batch = await tx.select({ id: marketingConsents.id }).from(marketingConsents).where(and(
+        grantedBeforeCutoff,
+        sql`${marketingConsents.id} = any(${sql.param(purgeable)}::text[])`,
         sql`not exists (select 1 from ${marketingConsents} newer where newer.tenant_id = ${marketingConsents.tenantId} and newer.previous_id = ${marketingConsents.id})`,
       )).for('update');
-      const ids = batch.map(({ id }) => id);
+      const locked = batch.map(({ id }) => id);
+      if (locked.length === 0) return 0;
+      // The foreign key of a new link waits for these row locks, so no link can commit between this read and the delete.
+      const linkedBeforeLock = await consentIdsLinkedSince(tx, tenantId, locked, olderThan);
+      const ids = locked.filter((id) => !linkedBeforeLock.has(id));
       if (ids.length === 0) return 0;
       await persistErasedConsentSendRedactions(tx, tenantId, ids, now);
       const deleted = await tx.delete(marketingConsents).where(and(
         eq(marketingConsents.tenantId, tenantId), sql`${marketingConsents.id} = any(${sql.param(ids)}::text[])`,
       )).returning({ id: marketingConsents.id });
       return deleted.length;
-    });
+    }, { isolationLevel: 'read committed' });
   },
 });
 
@@ -254,6 +300,26 @@ export const createConsentConfirmationTokenRepository = (db: Db): ConsentConfirm
   },
 });
 
+const consentDefinitionChangeSchema = consentDefinitionSchema.pick({
+  doubleOptIn: true, footerLabel: true, documentRef: true, status: true, updatedAt: true,
+});
+
+const listConsentDefinitionVersions = async (db: Db, tenantId: string, definitionId: string): Promise<ConsentDefinitionVersion[]> =>
+  (await db.select().from(consentDefinitionVersions).where(and(
+    eq(consentDefinitionVersions.tenantId, tenantId), eq(consentDefinitionVersions.definitionId, definitionId),
+  )).orderBy(asc(consentDefinitionVersions.version))).map(parseDefinitionVersion);
+
+const publishedDocumentVersionRef = async (
+  db: Db, tenantId: string, documentRef: ConsentDocumentRef,
+): Promise<ConsentDocumentVersionRef | null> => {
+  if (documentRef.mode === 'url') return documentRef;
+  const [published] = await db.select({ id: tenantDocumentVersions.id }).from(tenantDocumentVersions).where(and(
+    eq(tenantDocumentVersions.tenantId, tenantId), eq(tenantDocumentVersions.documentId, documentRef.documentId),
+    isNotNull(tenantDocumentVersions.publishedAt),
+  )).orderBy(desc(tenantDocumentVersions.version)).limit(1);
+  return published === undefined ? null : { mode: 'hosted', documentVersionId: published.id };
+};
+
 export const createConsentDefinitionRepository = (db: Db): ConsentDefinitionRepository => ({
   create: async (tenantId, definition, version) => {
     await db.transaction(async (tx) => {
@@ -272,20 +338,29 @@ export const createConsentDefinitionRepository = (db: Db): ConsentDefinitionRepo
     return (await db.select().from(consentDefinitions).where(condition).orderBy(asc(consentDefinitions.key)))
       .map(parseDefinition);
   },
-  update: async (tenantId, definition) => {
-    const parsed = consentDefinitionSchema.parse({ ...definition, tenantId });
-    const [row] = await db.update(consentDefinitions).set(parsed).where(and(
-      eq(consentDefinitions.tenantId, tenantId), eq(consentDefinitions.id, parsed.id),
-    )).returning();
-    return row === undefined ? null : parseDefinition(row);
-  },
-  appendVersion: async (tenantId, version) => {
-    await db.insert(consentDefinitionVersions).values(consentDefinitionVersionSchema.parse({ ...version, tenantId }));
-  },
-  listVersions: async (tenantId, definitionId) => (await db.select().from(consentDefinitionVersions).where(and(
-    eq(consentDefinitionVersions.tenantId, tenantId), eq(consentDefinitionVersions.definitionId, definitionId),
-  )).orderBy(asc(consentDefinitionVersions.version))).map(parseDefinitionVersion),
+  update: async (tenantId, definitionId, change, wording) => db.transaction(async (tx) => {
+    const ownDefinition = and(eq(consentDefinitions.tenantId, tenantId), eq(consentDefinitions.id, definitionId));
+    const [locked] = await tx.select({ id: consentDefinitions.id }).from(consentDefinitions).where(ownDefinition).for('no key update');
+    if (locked === undefined) return err(notFound('Consent definition was not found'));
+    const documentVersionRef = await publishedDocumentVersionRef(tx, tenantId, change.documentRef);
+    if (documentVersionRef === null) return err(validation('Hosted consent document must be published'));
+    const versions = await listConsentDefinitionVersions(tx, tenantId, definitionId);
+    const latest = versions.at(-1);
+    if (latest === undefined) return err(validation('Consent definition has no wording version'));
+    const [updated] = await tx.update(consentDefinitions).set(consentDefinitionChangeSchema.parse(change)).where(ownDefinition).returning();
+    if (updated === undefined) return err(notFound('Consent definition was not found'));
+    const definition = parseDefinition(updated);
+    if (!requiresConsentVersionBump(latest, { label: wording.label, documentVersionRef })) return ok({ definition, versions });
+    const next = consentDefinitionVersionSchema.parse({
+      ...wording, tenantId, definitionId, version: latest.version + 1, documentVersionRef,
+    });
+    await tx.insert(consentDefinitionVersions).values(next);
+    return ok({ definition, versions: [...versions, next] });
+  }, { isolationLevel: 'read committed' }),
+  listVersions: (tenantId, definitionId) => listConsentDefinitionVersions(db, tenantId, definitionId),
 });
+
+const documentDraftChangeSchema = tenantDocumentSchema.pick({ title: true, updatedAt: true });
 
 export const createTenantDocumentRepository = (db: Db): TenantDocumentRepository => {
   const find = async (tenantId: string, slug: string, version?: number) => {
@@ -322,28 +397,30 @@ export const createTenantDocumentRepository = (db: Db): TenantDocumentRepository
     listVersions: async (tenantId, documentId) => (await db.select().from(tenantDocumentVersions).where(and(
       eq(tenantDocumentVersions.tenantId, tenantId), eq(tenantDocumentVersions.documentId, documentId),
     )).orderBy(asc(tenantDocumentVersions.version))).map(parseDocumentVersion),
-    saveDraft: async (tenantId, document, draft) => db.transaction(async (tx) => {
-      const parsedDocument = tenantDocumentSchema.parse({ ...document, tenantId });
-      const [storedDocument] = await tx.update(tenantDocuments).set(parsedDocument).where(and(
-        eq(tenantDocuments.tenantId, tenantId), eq(tenantDocuments.id, parsedDocument.id),
-      )).returning();
+    saveDraft: async (tenantId, documentId, change, draft) => db.transaction(async (tx) => {
+      const [storedDocument] = await tx.update(tenantDocuments).set(documentDraftChangeSchema.parse(change)).where(and(
+        eq(tenantDocuments.tenantId, tenantId), eq(tenantDocuments.id, documentId),
+      )).returning({ id: tenantDocuments.id });
       if (storedDocument === undefined) return null;
-      const [unpublished] = await tx.select().from(tenantDocumentVersions).where(and(
-        eq(tenantDocumentVersions.tenantId, tenantId),
-        eq(tenantDocumentVersions.documentId, parsedDocument.id),
-        isNull(tenantDocumentVersions.publishedAt),
+      const [latest] = await tx.select().from(tenantDocumentVersions).where(and(
+        eq(tenantDocumentVersions.tenantId, tenantId), eq(tenantDocumentVersions.documentId, documentId),
       )).orderBy(desc(tenantDocumentVersions.version)).limit(1);
-      if (unpublished !== undefined) {
+      if (latest?.publishedAt === null) {
         const [updated] = await tx.update(tenantDocumentVersions).set({ content: draft.content }).where(and(
-          eq(tenantDocumentVersions.tenantId, tenantId), eq(tenantDocumentVersions.id, unpublished.id),
+          eq(tenantDocumentVersions.tenantId, tenantId), eq(tenantDocumentVersions.id, latest.id),
         )).returning();
         return updated === undefined ? null : parseDocumentVersion(updated);
       }
-      const parsedDraft = tenantDocumentVersionSchema.parse({ ...draft, tenantId, documentId: parsedDocument.id });
+      const parsedDraft = tenantDocumentVersionSchema.parse({
+        ...draft, tenantId, documentId, version: (latest?.version ?? 0) + 1, publishedAt: null,
+      });
       const [inserted] = await tx.insert(tenantDocumentVersions).values(parsedDraft).returning();
       return inserted === undefined ? null : parseDocumentVersion(inserted);
-    }),
+    }, { isolationLevel: 'read committed' }),
     publishDraft: async (tenantId, documentId, publishedAt) => db.transaction(async (tx) => {
+      await tx.select({ id: tenantDocuments.id }).from(tenantDocuments).where(and(
+        eq(tenantDocuments.tenantId, tenantId), eq(tenantDocuments.id, documentId),
+      )).for('no key update');
       const [version] = await tx.update(tenantDocumentVersions).set({ publishedAt }).where(and(
         eq(tenantDocumentVersions.tenantId, tenantId), eq(tenantDocumentVersions.documentId, documentId),
         isNull(tenantDocumentVersions.publishedAt),
@@ -353,7 +430,7 @@ export const createTenantDocumentRepository = (db: Db): TenantDocumentRepository
         eq(tenantDocuments.tenantId, tenantId), eq(tenantDocuments.id, documentId),
       )).returning();
       return document === undefined ? null : { document: parseDocument(document), version: parseDocumentVersion(version) };
-    }),
+    }, { isolationLevel: 'read committed' }),
     findPublishedVersionById: async (tenantId, versionId) => {
       const [row] = await db.select({ document: tenantDocuments, version: tenantDocumentVersions })
         .from(tenantDocumentVersions)
@@ -410,7 +487,7 @@ export const createCampaignRepository = (db: Db): CampaignRepository => ({
       await db.transaction(async (tx) => {
         await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
         await tx.insert(campaigns).values(values);
-      });
+      }, { isolationLevel: 'read committed' });
       return;
     }
     await db.insert(campaigns).values(values);
@@ -428,7 +505,7 @@ export const createCampaignRepository = (db: Db): CampaignRepository => ({
         await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
         const [row] = await tx.update(campaigns).set(values).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaign.id))).returning();
         return row === undefined ? null : parseCampaign(row);
-      });
+      }, { isolationLevel: 'read committed' });
     }
     const [row] = await db.update(campaigns).set(values).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaign.id))).returning();
     return row === undefined ? null : parseCampaign(row);
@@ -670,7 +747,7 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
             return marked === undefined ? value : scrubErasedEmailEvent(value);
           }));
         }
-      });
+      }, { isolationLevel: 'read committed' });
       return true;
     } catch (cause) {
       if (uniqueViolation(cause)) return false;
@@ -698,7 +775,7 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
       if (row !== undefined && events.length > 0) {
         await appendEmailEvents(tx, events.map((event) => emailEventSchema.parse({ ...event, tenantId })));
       }
-    });
+    }, { isolationLevel: 'read committed' });
   },
   update: async (tenantId, send, events = []) => {
     return db.transaction(async (tx) => {
@@ -725,7 +802,7 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
         });
       }
       return row === undefined ? null : parseSend(row);
-    });
+    }, { isolationLevel: 'read committed' });
   },
   correlateBySesMessageId: async (tenantId, messageId, hmac) => hmac === undefined
     ? findCampaignSend(db, tenantId, eq(campaignSends.sesMessageId, messageId))
@@ -824,7 +901,7 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
         await appendEmailEvents(tx, [emailEventSchema.parse({ ...(keyOnly ? scrubErasedEmailEvent(event) : event), tenantId })]);
       }
       return true;
-    });
+    }, { isolationLevel: 'read committed' });
   },
   findActive: async (tenantId, emailHmac) => {
     const [row] = await db.select().from(suppressions).where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, emailHmac), isNull(suppressions.liftedAt))).limit(1);
@@ -871,6 +948,50 @@ export const createUnsubscribeTokenRepository = (db: Db): UnsubscribeTokenReposi
     return existing === undefined ? null : { token: parseUnsubscribe(existing), newlyUsed: false };
   },
 });
+
+const sesQuotaSchema = tenantSesSettingsSchema.pick({
+  quotaRatePerSec: true, quotaDaily: true, quotaSentLast24Hours: true, quotaRefreshedAt: true, inSandbox: true,
+});
+
+const shareLinkedOrganizationRow = async (tx: Db, tenantId: string): Promise<string | null> => {
+  const [workspace] = await tx.select({ organizationId: tenants.organizationId }).from(tenants).where(eq(tenants.id, tenantId));
+  const organizationId = workspace?.organizationId ?? null;
+  if (organizationId !== null) {
+    await tx.select({ id: organizations.id }).from(organizations).where(eq(organizations.id, organizationId)).for('share');
+  }
+  return organizationId;
+};
+
+const lockSesSettingsInState = async (
+  tx: Db,
+  tenantId: string,
+  expected: TenantSesQuotaExpectation,
+): Promise<{ matches: false } | { matches: true; stored: boolean }> => {
+  const [locked] = await tx.select({
+    fromAddress: tenantSesSettings.fromAddress,
+    identity: tenantSesSettings.identity,
+    configurationSet: tenantSesSettings.configurationSet,
+    snsTopicArn: tenantSesSettings.snsTopicArn,
+  }).from(tenantSesSettings).where(eq(tenantSesSettings.tenantId, tenantId)).for('update');
+  if (expected.identity === null || expected.fromAddress === null) {
+    if (locked !== undefined) return { matches: false };
+  } else {
+    if (locked === undefined || locked.fromAddress !== expected.fromAddress || locked.identity !== expected.identity) {
+      return { matches: false };
+    }
+    if (expected.configurationSet !== undefined && locked.configurationSet !== expected.configurationSet) {
+      return { matches: false };
+    }
+    if (expected.snsTopicArn !== undefined && locked.snsTopicArn !== expected.snsTopicArn) {
+      return { matches: false };
+    }
+  }
+  const current = await readSesVerificationState(tx, tenantId);
+  if (current.source !== expected.source || current.sesStateFingerprint !== expected.sesStateFingerprint) {
+    return { matches: false };
+  }
+  return { matches: true, stored: locked !== undefined };
+};
 
 export const createTenantSesSettingsRepository = (db: Db): TenantSesSettingsRepository => ({
   findByTenant: async (tenantId) => {
@@ -945,36 +1066,25 @@ export const createTenantSesSettingsRepository = (db: Db): TenantSesSettingsRepo
         .where(eq(tenants.id, tenantId)).for('no key update');
       if (tenant === undefined) return null;
     }
-    const [locked] = await tx.select({
-      fromAddress: tenantSesSettings.fromAddress,
-      identity: tenantSesSettings.identity,
-      configurationSet: tenantSesSettings.configurationSet,
-      snsTopicArn: tenantSesSettings.snsTopicArn,
-    }).from(tenantSesSettings).where(eq(tenantSesSettings.tenantId, tenantId)).for('update');
-    if (expected.identity === null || expected.fromAddress === null) {
-      if (locked !== undefined) return null;
-    } else {
-      if (locked === undefined || locked.fromAddress !== expected.fromAddress || locked.identity !== expected.identity) {
-        return null;
-      }
-      if (expected.configurationSet !== undefined && locked.configurationSet !== expected.configurationSet) {
-        return null;
-      }
-      if (expected.snsTopicArn !== undefined && locked.snsTopicArn !== expected.snsTopicArn) {
-        return null;
-      }
-    }
-    const current = await readSesVerificationState(tx, tenantId);
-    if (current.source !== expected.source || current.sesStateFingerprint !== expected.sesStateFingerprint) {
-      return null;
-    }
+    const locked = await lockSesSettingsInState(tx, tenantId, expected);
+    if (!locked.matches) return null;
     const parsed = tenantSesSettingsSchema.parse({ ...settings, tenantId });
-    const [row] = locked === undefined
-      ? await tx.insert(tenantSesSettings).values(parsed).returning()
-      : await tx.update(tenantSesSettings).set(parsed)
-        .where(eq(tenantSesSettings.tenantId, tenantId)).returning();
+    const [row] = locked.stored
+      ? await tx.update(tenantSesSettings).set(parsed)
+        .where(eq(tenantSesSettings.tenantId, tenantId)).returning()
+      : await tx.insert(tenantSesSettings).values(parsed).returning();
     return row === undefined ? null : parseSesSettings(row);
-  }),
+  }, { isolationLevel: 'read committed' }),
+  updateQuotaIfSesStateMatches: async (tenantId, quota, expected) => db.transaction(async (tx) => {
+    const linkedOrganizationId = expected.source === 'organization' ? await shareLinkedOrganizationRow(tx, tenantId) : undefined;
+    const [workspace] = await tx.select({ organizationId: tenants.organizationId }).from(tenants)
+      .where(eq(tenants.id, tenantId)).for('no key update');
+    if (linkedOrganizationId !== undefined && workspace?.organizationId !== linkedOrganizationId) return false;
+    const locked = await lockSesSettingsInState(tx, tenantId, expected);
+    if (!locked.matches || !locked.stored) return false;
+    await tx.update(tenantSesSettings).set(sesQuotaSchema.parse(quota)).where(eq(tenantSesSettings.tenantId, tenantId));
+    return true;
+  }, { isolationLevel: 'read committed' }),
 });
 
 export const createSnsWebhookDeliveryRepository = (db: Db): SnsWebhookDeliveryRepository => ({

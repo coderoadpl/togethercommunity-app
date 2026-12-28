@@ -43,12 +43,18 @@ export const InlineStripePayment = (props: PaymentProps) => {
   useEffect(() => {
     let active = true;
     armExit();
-    void loadStripe(publishableKey).then((value) => {
-      if (active) setStripe(value);
-    }, () => {
-      if (active) setStripe(null);
-    });
-    return () => { active = false; };
+    const finish = (value: Stripe | null) => {
+      if (!active) return;
+      active = false;
+      clearTimeout(timeout);
+      setStripe(value);
+    };
+    const timeout = setTimeout(() => finish(null), 20_000);
+    void loadStripe(publishableKey).then(finish, () => finish(null));
+    return () => {
+      active = false;
+      clearTimeout(timeout);
+    };
   }, [armExit, publishableKey]);
   useEffect(() => {
     if (stripe === null) onUnavailable();

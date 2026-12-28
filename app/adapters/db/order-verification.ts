@@ -36,7 +36,7 @@ export const createOrderVerificationRepository = (db: Db): OrderVerificationRepo
         await tx.update(orders).set({ lines }).where(and(eq(orders.tenantId, tenantId), eq(orders.id, input.orderId)));
         await tx.insert(orderIssueEvents).values({ tenantId, orderId: input.orderId, productId: input.productId, issuedCount, staffUserId: input.staffUserId, occurredAt: input.occurredAt });
         return ok(undefined);
-      });
+      }, { isolationLevel: 'read committed' });
       if (!result.ok) return result;
       const order = await details.findById(tenantId, input.orderId);
       return order === null ? err(notFound('Order was not found')) : ok(order);

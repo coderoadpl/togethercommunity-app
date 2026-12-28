@@ -113,4 +113,4 @@ export const runSmokeTenantReseed = async (
       await tx.insert(purchaseSmokeReceipts).values(keptReceipts.slice(offset, offset + RESTORE_BATCH_SIZE));
     }
     return { tenantId: SMOKE_TENANT_ID, wiped, seed };
-  });
+  }, { isolationLevel: 'read committed' });

@@ -3,6 +3,9 @@ import {
   appError,
   err,
   forbidden,
+  mergeSignInNotice,
+  settingsChangedSince,
+  OUTDATED_COPY_REASON,
   ok,
   resolveInvoiceVat,
   tenantNotFound,
@@ -17,7 +20,7 @@ import {
 
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
-import type { CouponRepository, ProductRepository, SpaceRepository, TenantRepository, TenantSettingsPatch } from '../ports.js';
+import type { CouponRepository, ProductRepository, TenantRepository, TenantSettingsPatch } from '../ports.js';
 import { newFurgonetkaRateBindings, verifyFurgonetkaRateBindings } from './furgonetka-rate-activation.js';
 
 export interface TenantSettingsProjection {
@@ -27,7 +30,6 @@ export interface TenantSettingsProjection {
 
 export interface TenantSettingsDeps {
   tenants: TenantRepository;
-  spaces: SpaceRepository;
   products: Pick<ProductRepository, 'bumpContentVersion'>;
   personalisationMaxBytes: number;
 }
@@ -37,7 +39,6 @@ export interface TenantSettingsWriteDeps {
   furgonetkaCheckout?: FurgonetkaServiceCheck | undefined;
   verifiedFurgonetkaBindings?: FurgonetkaServiceCheck | undefined;
   tenants: Pick<TenantRepository, 'findSettings' | 'changeSettings'>;
-  spaces: Pick<SpaceRepository, 'findById'>;
   products: Pick<ProductRepository, 'bumpContentVersion'>;
 }
 
@@ -121,6 +122,11 @@ export const checkSettingsCouponRead = async (
   return introducesUnlockingCoupon(parsed.data.shippingRates, current.shippingRates) ? err(couponReadRequired()) : ok(null);
 };
 
+const outdatedCopyRefusal = (startedFrom: Parameters<typeof settingsChangedSince>[0], current: TenantSettings): AppError | null => {
+  const changed = settingsChangedSince(startedFrom, current);
+  return changed.length === 0 ? null : appError('conflict', `Settings changed since they were read: ${changed.join(', ')}`, { reason: OUTDATED_COPY_REASON });
+};
+
 export const updateTenantSettings = async (
   ctx: Ctx,
   input: UpdateTenantSettingsInput,
@@ -140,6 +146,13 @@ export const updateTenantSettings = async (
   if (ctx.machineActor !== undefined && !keyGrantCoversPatch(options.shopManagementKeyGrant, parsed.data)) {
     return err(forbidden('tenant:settings:write is not permitted for a shop management key on a field its operation does not name'));
   }
+  const { startedFrom, ...requestedChanges } = parsed.data;
+  if (startedFrom !== undefined) {
+    const current = await deps.tenants.findSettings(tenant.value);
+    if (current === null) return err(tenantNotFound());
+    const outdated = outdatedCopyRefusal(startedFrom, current);
+    if (outdated !== null) return err(outdated);
+  }
   const shippingRates = parsed.data.shippingRates;
   const couponRead = await checkSettingsCouponRead(ctx, tenant.value, parsed.data, deps.tenants);
   if (!couponRead.ok) return couponRead;
@@ -157,7 +170,9 @@ export const updateTenantSettings = async (
     if (!bindings.ok) return bindings;
     verifiedBindings = bindings.value;
   }
-  const changed = await deps.tenants.changeSettings(tenant.value, async (current) => {
+  const changed = await deps.tenants.changeSettings(tenant.value, async (current, locked) => {
+    const outdated = startedFrom === undefined ? null : outdatedCopyRefusal(startedFrom, current);
+    if (outdated !== null) return err(outdated);
     if (shippingRates !== undefined) {
       if (lacksCouponRead(ctx) && introducesUnlockingCoupon(shippingRates, current.shippingRates)) return err(couponReadRequired());
       const requested = newFurgonetkaRateBindings(shippingRates, current.shippingRates);
@@ -166,15 +181,17 @@ export const updateTenantSettings = async (
     }
     const homeSpaceId = parsed.data.defaultHomeSpaceId;
     if (homeSpaceId !== undefined && homeSpaceId !== null) {
-      const space = await deps.spaces.findById(tenant.value, homeSpaceId);
+      const space = await locked.findSpace(tenant.value, homeSpaceId);
       if (!space || space.archivedAt !== null || !space.publicReadOnly) {
         return err(validation('The tenant home space must be an active publicly readable space'));
       }
     }
     const patch: TenantSettingsPatch = {};
-    for (const [key, value] of Object.entries(parsed.data)) {
+    for (const [key, value] of Object.entries(requestedChanges)) {
       if (value !== undefined) Object.assign(patch, { [key]: value });
     }
+    const signInNotice = parsed.data.signInNotice;
+    if (signInNotice !== undefined) patch.signInNotice = mergeSignInNotice(current.signInNotice, signInNotice);
     const merged: TenantSettings = { ...current, ...patch };
     if (merged.invoiceVatMode === null) {
       return err(validation('Select a supported VAT treatment before updating settings'));

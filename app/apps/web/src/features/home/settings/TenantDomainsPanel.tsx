@@ -27,7 +27,7 @@ import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { CopyField } from '../../../components/ui/CopyField.js';
 import { useToastError, useToastOutcome } from '../../../components/ui/Toast.js';
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
-import { localizeDomainError, localizeDomainReason } from '../../../i18n/errors.js';
+import { errorCodeOf, localizeDomainError, localizeDomainReason } from '../../../i18n/errors.js';
 import type { Messages } from '../../../i18n/index.js';
 import { formatDateTime } from '../../../lib/format.js';
 import { navigateFresh } from '../../../lib/navigation.js';
@@ -156,6 +156,11 @@ export const TenantDomainsPanel = ({ canEdit }: { canEdit: boolean }) => {
       }
       setRemovingDomain(null);
       setRemovedRedirectTo(result.redirectTo);
+      await invalidate();
+    },
+    onError: async (error) => {
+      if (errorCodeOf(error) !== 'not_found') return;
+      setRemovingDomain(null);
       await invalidate();
     },
   });

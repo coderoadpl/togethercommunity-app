@@ -29,6 +29,7 @@ const APPROVED_PUBLIC_SERVER_IMPORTS = [
   'cleanUpFailedCheckout',
   'describeInstance',
   'ensureMember',
+  'findPublicCourse',
   'fulfillStripeWebhook',
   'getCheckoutSessionStatus',
   'getPaymentConfig',

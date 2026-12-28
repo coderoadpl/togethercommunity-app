@@ -35,7 +35,7 @@ export const createSurveyRepository = (db: Db): SurveyRepository => ({
     if (row === undefined) return err(appError('conflict', 'Survey slug or revision conflicts with an existing survey'));
     await tx.insert(surveyEvents).values({ tenantId, surveyId: survey.id, revision: survey.revision, type: expectedRevision === null ? 'created' : 'updated', snapshot: survey, occurredAt: survey.updatedAt });
     return ok(surveySchema.parse({ ...row, createdAt: new Date(row.createdAt).toISOString(), updatedAt: new Date(row.updatedAt).toISOString() }));
-  }),
+  }, { isolationLevel: 'read committed' }),
   delete: async (tenantId, id) => (await db.delete(surveys).where(and(eq(surveys.tenantId, tenantId), eq(surveys.id, id))).returning({ id: surveys.id })).length > 0,
   submit: async (tenantId, survey, input) => db.transaction(async (tx) => {
     if (input.memberId !== null) {
@@ -47,7 +47,7 @@ export const createSurveyRepository = (db: Db): SurveyRepository => ({
     if (current.revision !== survey.revision || current.token !== survey.token) return err(appError('conflict', 'The survey changed; reload it before submitting'));
     await tx.insert(surveyResponses).values({ ...input, tenantId, surveyId: survey.id }).onConflictDoUpdate({ target: [surveyResponses.tenantId, surveyResponses.surveyId, surveyResponses.memberId], set: { score: input.score, comment: input.comment, updatedAt: input.updatedAt } });
     return ok(undefined);
-  }),
+  }, { isolationLevel: 'read committed' }),
   responses: async (tenantId, surveyId, offset, limit) => (await db.select({ ...getTableColumns(surveyResponses), memberName: sql<string | null>`CASE WHEN ${surveyResponses.memberId} IS NULL THEN NULL ELSE coalesce(${members.displayName}, ${members.email}) END` }).from(surveyResponses).leftJoin(members, and(eq(members.tenantId, surveyResponses.tenantId), eq(members.id, surveyResponses.memberId))).where(and(eq(surveyResponses.tenantId, tenantId), eq(surveyResponses.surveyId, surveyId))).orderBy(desc(surveyResponses.updatedAt), desc(surveyResponses.id)).offset(offset).limit(limit)).map((row) => surveyResponseSchema.parse({ ...row, createdAt: new Date(row.createdAt).toISOString(), updatedAt: new Date(row.updatedAt).toISOString() })),
   exportResponses: async (tenantId, surveyId) => (await db.select({ ...getTableColumns(surveyResponses), memberName: sql<string | null>`CASE WHEN ${surveyResponses.memberId} IS NULL THEN NULL ELSE coalesce(${members.displayName}, ${members.email}) END` }).from(surveyResponses).leftJoin(members, and(eq(members.tenantId, surveyResponses.tenantId), eq(members.id, surveyResponses.memberId))).where(and(eq(surveyResponses.tenantId, tenantId), eq(surveyResponses.surveyId, surveyId))).orderBy(desc(surveyResponses.updatedAt), desc(surveyResponses.id))).map((row) => surveyResponseSchema.parse({ ...row, createdAt: new Date(row.createdAt).toISOString(), updatedAt: new Date(row.updatedAt).toISOString() })),
   distribution: async (tenantId, surveyId) => db.select({ score: surveyResponses.score, count: sql<number>`count(*)::integer` }).from(surveyResponses).where(and(eq(surveyResponses.tenantId, tenantId), eq(surveyResponses.surveyId, surveyId))).groupBy(surveyResponses.score).orderBy(surveyResponses.score),

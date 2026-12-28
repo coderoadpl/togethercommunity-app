@@ -1,6 +1,9 @@
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router';
 import { act, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { http, HttpResponse } from 'msw';
+
+import { HOSTED_CART_PATH } from '#core/domain/index.js';
 
 import { surfaceKeySchema, type SurfaceKey } from '#core/domain/surface-domain.js';
 import { decideSurfacePath, surfacePathOwner, type EffectiveStorefrontMode } from '#core/domain/surface-path.js';
@@ -57,6 +60,25 @@ const settledNavigations = async (navigations: readonly string[]): Promise<reado
 
 describe('createAppRouter', () => {
   const everyPath = routedPaths(EVERY_SURFACE);
+
+  it.each(['cart', 'single'] as const)('loads the %s checkout through its lazy route', async (page) => {
+    const productId = '00000000-0000-4000-8000-0000000000a2';
+    const path = page === 'cart' ? `${HOSTED_CART_PATH}?lines=${productId}.1` : '/checkout/digital-notes';
+    server.use(http.get('*/api/public/offer', () => HttpResponse.json({ ok: true, data: {
+      tenant: { slug: 'acme', name: 'Acme School' }, contentVersion: 1,
+      products: [{ id: productId, slug: 'digital-notes', title: 'Digital notes', description: '', coverUrl: null,
+        type: 'digital_download', deliveryMethod: 'pickup', priceCents: 1000, currency: 'PLN',
+        prices: [{ id: 'notes-price', kind: 'one_time', interval: null, amountCents: 1000, currency: 'PLN' }] }],
+    } })));
+    window.history.replaceState(null, '', path);
+    renderAt(['checkout'], path);
+
+    expect(await screen.findByRole('heading', { name: page === 'cart' ? en.checkout.cartTitle : 'Digital notes' })).toBeVisible();
+    expect(await screen.findByLabelText(en.checkout.emailLabel)).toBeVisible();
+    if (page === 'cart') expect(screen.getByTestId(`cart-line-${productId}`)).toBeVisible();
+    else expect(screen.queryByTestId(`cart-line-${productId}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('route-not-found')).not.toBeInTheDocument();
+  });
 
   it('gives every web route an owner in the shared path table, apart from the listed routes without one', () => {
     expect(everyPath.length).toBeGreaterThan(50);

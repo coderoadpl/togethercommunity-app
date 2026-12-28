@@ -47,6 +47,8 @@ import {
   viesBuyerVatId,
 } from '#core/domain/cross-border-vat.js';
 
+import { OSS_REGISTRATION_IMPLIES_CHOICE_FROM } from '#core/domain/cross-border-settings.js';
+
 import type { Ctx } from '../context.js';
 import {
   crossBorderSettingsOf,
@@ -458,8 +460,11 @@ const vatDecisionContext = async (
     deps: crossBorder,
   };
   if (settings.enabled || await crossBorder.decisions.findByOrder(tenantId, order.id) !== null) return context;
-  if (!settings.destinationTaxationChosen) return null;
-  return destinationChoiceCovers(order, settings, await crossBorder.decisions.firstDestinationChoiceSaleDate(tenantId)) ? context : null;
+  if (settings.destinationTaxationChosen && destinationChoiceCovers(order, settings, await crossBorder.decisions.firstDestinationChoiceSaleDate(tenantId))) return context;
+  const taxPointDate = warsawCalendarDate(order.paidAt ?? order.createdAt);
+  if (taxPointDate < OSS_REGISTRATION_IMPLIES_CHOICE_FROM) return null;
+  const totals = await crossBorder.decisions.thresholdTotals(tenantId, order.mode ?? 'live', Number(taxPointDate.slice(0, 4)), null);
+  return totals.soldUnderOssRegistration ? context : null;
 };
 
 const vatDecisionChanged = (message: string) => appError('conflict', message, { reason: 'vat_decision_changed' });
@@ -994,7 +999,9 @@ export const correctInvoiceBilling = async (
     const records = await locked.listInvoiceRecords(tenant.value);
     const allowed = checkInvoiceBillingCorrectionRecords(records);
     if (!allowed.ok) return allowed;
-    if (deps.crossBorder !== null && await deps.crossBorder.decisions.findByOrder(tenant.value, orderId) !== null) {
+    const decision = deps.crossBorder === null ? null : await deps.crossBorder.decisions.findByOrder(tenant.value, orderId);
+    const unfinishedReservation = decision?.status === 'pending' && decision.pendingReason === null && decision.thresholdNetPlnCents === 0;
+    if (decision !== null && !unfinishedReservation) {
       return err(appError('conflict', 'Billing details cannot be changed after the VAT decision for this order was taken'));
     }
     const invoice = records[0];

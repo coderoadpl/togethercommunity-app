@@ -11,10 +11,11 @@ import {
   OSS_THRESHOLD_PLN_CENTS,
   orderVatDecisionIsDomestic,
   orderVatDecisionSchema,
+  ossRegistrationHistorySchema,
   viesBuyerVatId,
   type OrderVatDecision,
 } from '#core/domain/cross-border-vat.js';
-import type { LedgerPosition, OrderVatDecisionRepository, OssThresholdTotals } from '#core/server/index.js';
+import { EMPTY_OSS_THRESHOLD_TOTALS, type LedgerPosition, type OrderVatDecisionRepository, type OssThresholdTotals } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { orders, orderVatDecisions } from './app-schema.js';
@@ -88,11 +89,6 @@ const laterFinalSalesReach = async (
   return row?.reach == null ? null : Number(row.reach);
 };
 
-const countsTowardThreshold = or(
-  pendingTowardThreshold,
-  and(inArray(orderVatDecisions.status, ['decided', 'manual']), gt(orderVatDecisions.thresholdNetPlnCents, 0)),
-);
-
 const buyerCountry = sql`${orderVatDecisions.decision}->>'buyerCountry'`;
 const deliveryCountry = sql`${orderVatDecisions.decision}->>'deliveryCountry'`;
 const countriesRuleOutThresholdSale = and(
@@ -101,41 +97,43 @@ const countriesRuleOutThresholdSale = and(
   or(isNull(deliveryCountry), notInArray(deliveryCountry, EU_STATES_OUTSIDE_POLAND)),
 );
 const amountUnknownOutsideThreshold = sql`(${orderVatDecisions.decision}->>'thresholdNetPlnCents' is null and ${countriesRuleOutThresholdSale})`;
+const countsTowardThreshold = or(
+  pendingTowardThreshold,
+  and(inArray(orderVatDecisions.status, ['decided', 'manual']), gt(orderVatDecisions.thresholdNetPlnCents, 0)),
+  and(eq(orderVatDecisions.status, 'manual'), sql`${orderVatDecisions.decision}->>'thresholdNetPlnCents' is null`, not(amountUnknownOutsideThreshold)),
+);
 const coveredByOssRegistration = and(
-  countedOrAmountUnknown,
-  not(amountUnknownOutsideThreshold),
   sql`${orderVatDecisions.decision} @> '{"settings": {"ossRegistered": true}}'::jsonb`,
   sql`${taxPointDate} collate "C" >= ${OSS_REGISTRATION_IMPLIES_CHOICE_FROM}`,
+  countedOrAmountUnknown,
+  not(amountUnknownOutsideThreshold),
 );
 const keptPolishVat = sql`${orderVatDecisions.decision} @> '{"lines": [{"treatment": {"kind": "domestic", "procedure": "WSTO_EE"}}]}'::jsonb`;
 
-const soldUnderOssRegistration = async (db: Db, tenantId: string, mode: 'live' | 'test'): Promise<boolean> => {
-  const covered = await db
-    .select({ orderId: orderVatDecisions.orderId })
-    .from(orderVatDecisions)
-    .where(and(eq(orderVatDecisions.tenantId, tenantId), eq(orderVatDecisions.mode, mode), coveredByOssRegistration))
-    .limit(1);
-  return covered.length > 0;
-};
-
-const laterPolishVatOrderIds = async (db: Db, tenantId: string, mode: 'live' | 'test', position: LedgerPosition): Promise<string[]> => {
-  const reported = db
-    .select({ orderId: sql<string>`jsonb_path_query(${orderVatDecisions.decision}, '$.manualReasons[*].laterOrderIds[*]') #>> '{}'` })
-    .from(orderVatDecisions)
-    .where(and(eq(orderVatDecisions.tenantId, tenantId), eq(orderVatDecisions.mode, mode)));
-  const kept = await db
-    .select({ orderId: orderVatDecisions.orderId })
-    .from(orderVatDecisions)
-    .where(and(
-      eq(orderVatDecisions.tenantId, tenantId),
-      eq(orderVatDecisions.mode, mode),
-      ne(orderVatDecisions.orderId, position.orderId),
-      keptPolishVat,
-      sql`${taxPointDate} collate "C" >= ${position.taxPointDate}`,
-      notInArray(orderVatDecisions.orderId, reported),
-    ))
-    .orderBy(ledgerOrder);
-  return kept.map((row) => row.orderId);
+const registrationHistory = async (db: Db, tenantId: string, mode: 'live' | 'test', position: LedgerPosition | null) => {
+  const result = await db.execute(sql`
+    with history as materialized (
+      select coalesce(bool_or(${coveredByOssRegistration}), false) as sold,
+             coalesce(array_agg(${orderVatDecisions.orderId} order by ${ledgerOrder}) filter (
+               where ${position === null ? sql`false` : keptPolishVat}
+                 and ${orderVatDecisions.orderId} <> ${position?.orderId ?? ''}
+                 and ${taxPointDate} collate "C" >= ${position?.taxPointDate ?? ''}
+             ), array[]::text[]) as candidates,
+             ${position === null ? sql`'[]'::jsonb` : sql`coalesce(jsonb_agg(jsonb_path_query_array(${orderVatDecisions.decision}, '$.manualReasons[*].laterOrderIds[*]'))
+               filter (where ${orderVatDecisions.decision} @? '$.manualReasons[*].laterOrderIds[*]'), '[]'::jsonb)`} as reported
+      from ${orderVatDecisions}
+      where ${orderVatDecisions.tenantId} = ${tenantId} and ${orderVatDecisions.mode} = ${mode}
+    ), reported as materialized (
+      select distinct jsonb_path_query(history.reported, '$[*][*]') #>> '{}' as order_id from history
+    )
+    select history.sold as "soldUnderOssRegistration",
+           array(select candidate.order_id from unnest(history.candidates) with ordinality as candidate(order_id, position)
+             where candidate.order_id not in (select reported.order_id from reported)
+             order by candidate.position) as "laterPolishVatOrderIds"
+    from history
+  `);
+  if (typeof result !== 'object' || result === null || !('rows' in result)) throw new Error('VAT registration history query returned no rows');
+  return ossRegistrationHistorySchema.array().parse(result.rows)[0] ?? { soldUnderOssRegistration: false, laterPolishVatOrderIds: [] };
 };
 
 const thresholdTotals = async (
@@ -147,6 +145,7 @@ const thresholdTotals = async (
 ): Promise<OssThresholdTotals> => {
   const current = await yearTotals(db, tenantId, mode, taxYear, position);
   const previous = await yearTotals(db, tenantId, mode, taxYear - 1, null);
+  const history = await registrationHistory(db, tenantId, mode, position);
   return {
     currentYearNetPlnCents: current.net,
     previousYearNetPlnCents: previous.net,
@@ -155,8 +154,7 @@ const thresholdTotals = async (
     pendingOrders: current.pending + previous.pending,
     manualOrders: current.manual + previous.manual,
     laterFinalSalesReachPlnCents: position === null ? null : await laterFinalSalesReach(db, tenantId, mode, taxYear, position),
-    soldUnderOssRegistration: await soldUnderOssRegistration(db, tenantId, mode),
-    laterPolishVatOrderIds: position === null ? [] : await laterPolishVatOrderIds(db, tenantId, mode, position),
+    ...history,
   };
 };
 
@@ -218,7 +216,7 @@ export const createOrderVatDecisionRepository = (db: Db): OrderVatDecisionReposi
         shippingCountry: orderRow.shipping === null ? null : orderShippingSchema.parse(orderRow.shipping).address.country.toUpperCase(),
       },
       stored,
-      totals: await thresholdTotals(tx, tenantId, input.mode, input.taxYear, { orderId: input.orderId, taxPointDate: input.taxPointDate }),
+      totals: input.readThresholdTotals === false ? { ...EMPTY_OSS_THRESHOLD_TOTALS } : await thresholdTotals(tx, tenantId, input.mode, input.taxYear, { orderId: input.orderId, taxPointDate: input.taxPointDate }),
     });
     if (!result.ok || result.value === stored) return result;
     const decision = result.value;

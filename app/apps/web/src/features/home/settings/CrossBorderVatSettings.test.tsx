@@ -68,6 +68,22 @@ describe('cross-border VAT settings', () => {
     expect(screen.getByLabelText(copy.ossRegistered)).toBeEnabled();
   });
 
+  it.each([
+    ['2026-12-31T22:59:59.000Z', true],
+    ['2026-12-31T23:00:00.000Z', false],
+  ] as const)('uses the Warsaw date for the binding end at %s', async (instant, locked) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(instant));
+    try {
+      recordUpdates({ destinationChoiceBindingEnds: '2027-01-01' });
+      renderWithProviders(<CrossBorderVatSettingsSection canEdit stored={{ ...CROSS_BORDER_VAT_DISABLED, enabled: true, destinationTaxationChosen: true }} />);
+      await screen.findByTestId('oss-threshold-counter');
+      await waitFor(() => expect(screen.getByLabelText(copy.ossRegistered)).toBeEnabled());
+      if (locked) expect(screen.getByLabelText(copy.destinationTaxationChosen)).toBeDisabled();
+      else expect(screen.getByLabelText(copy.destinationTaxationChosen)).toBeEnabled();
+    } finally { vi.useRealTimers(); }
+  });
+
   const below = { exceeded: false, currentYearNetPlnCents: 10_000 };
   it.each([
     ['Polish VAT below the threshold without the registration', below, copy.notExceeded],

@@ -52,8 +52,9 @@ const reverseOverlapTenant = 'overlap-reverse';
 const simultaneousOverlapTenants = Array.from({ length: 8 }, (_, index) => `overlap-simultaneous-${String(index)}`);
 const overlapTenants = [...overlapCases.map(([, id]) => id), ...unaffectedOverlapCases.map(([, id]) => id), reverseOverlapTenant, ...simultaneousOverlapTenants];
 const attemptWorkspaces = ['attempts-second-first', 'attempts-first-first', 'attempts-simultaneous', 'attempt-crashed'] as const;
+const followUpTenants = ['explicit-unsupported', 'supported-unknown', 'free-download'] as const;
 const noticeTenant = 'notices';
-const allWorkspaces = [...attemptWorkspaces, noticeTenant, ...workspaces, ...orderedWorkspaces, ...notCountingWorkspaces.map(([id]) => id), ...registrationTenants, ...overlapTenants];
+const allWorkspaces = [...followUpTenants, ...attemptWorkspaces, noticeTenant, ...workspaces, ...orderedWorkspaces, ...notCountingWorkspaces.map(([id]) => id), ...registrationTenants, ...overlapTenants];
 const settings = { ...CROSS_BORDER_VAT_DISABLED, enabled: true, ossRegistered: true, vatUeRegistered: true };
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 
@@ -196,6 +197,39 @@ beforeAll(async () => {
 afterAll(async () => { await database?.close(); });
 
 describe('OSS threshold ledger through the decision code and the local database', () => {
+  it('starts the explicit binding with a qualifying unsupported-currency sale without inventing a PLN amount', async () => {
+    const tenantId = 'explicit-unsupported';
+    const sold = koruna(tenantId, 'sale', '2026-12-31T23:00:00.000Z');
+    await database.db.insert(orders).values(sold);
+    const h = ledger();
+    expect(await h.run(tenantId, sold, { ...settings, destinationTaxationChosen: true })).toMatchObject({ ok: true, value: { status: 'manual', thresholdNetPlnCents: null } });
+    expect(await h.deps.decisions.firstDestinationChoiceSaleDate(tenantId)).toBe('2027-01-01');
+    expect(await h.deps.decisions.thresholdTotals(tenantId, 'live', 2027, null)).toMatchObject({ currentYearNetPlnCents: 0 });
+  });
+
+  it('keeps a supported-currency sale at an unknown place covered rather than recording a known zero', async () => {
+    const tenantId = 'supported-unknown';
+    const sold = atUnknownPlace(small(tenantId, 'unknown', '2026-12-31T23:00:00.000Z'));
+    await database.db.insert(orders).values(sold);
+    const h = ledger();
+    expect(await h.run(tenantId, sold)).toMatchObject({ ok: true, value: { status: 'manual', thresholdNetPlnCents: null, manualReasons: [{ reason: 'billing_country_missing' }] } });
+    expect(await h.deps.decisions.thresholdTotals(tenantId, 'live', 2027, null)).toMatchObject({ soldUnderOssRegistration: true });
+    const later = small(tenantId, 'later', '2027-01-02T10:00:00Z');
+    await database.db.insert(orders).values(later);
+    expect(await h.run(tenantId, later, { ...settings, ossRegistered: false })).toMatchObject({ ok: true, value: { status: 'manual', manualReasons: [{ reason: 'oss_registration_ended' }] } });
+  });
+
+  it.each([false, true])('does not let a free download beside paid virtual education start a binding at unknown place=%s', async (unknownPlace) => {
+    const tenantId = 'free-download';
+    const original = koruna(tenantId, String(unknownPlace), '2026-12-31T23:00:00.000Z');
+    const mixed = { ...original, lines: original.lines?.flatMap((line) => [line, { ...line, productType: 'digital_download' as const, grossCents: 0 }]) };
+    const sold = unknownPlace ? atUnknownPlace(mixed) : mixed;
+    await database.db.insert(orders).values(sold);
+    const h = ledger();
+    expect(await h.run(tenantId, sold, { ...settings, destinationTaxationChosen: true, courseSupplyClassification: 'virtual_education' })).toMatchObject({ ok: true, value: { status: 'manual', thresholdNetPlnCents: 0, manualReasons: [{ reason: 'currency_unsupported' }] } });
+    expect(await h.deps.decisions.firstDestinationChoiceSaleDate(tenantId)).toBeNull();
+    expect(await h.deps.decisions.thresholdTotals(tenantId, 'live', 2027, null)).toMatchObject({ soldUnderOssRegistration: false });
+  });
   it.each(workspaces)('resolves two pending sales and the sale they hold when retried %s, matching a sequential computation', async (tenantId) => {
     const { a, b, c } = salesOf(tenantId);
     const h = ledger();

@@ -388,7 +388,7 @@ const likelyPlaceOfSupply = (line: OrderDecisionLineInput, facts: ThresholdFacts
 
 const countsTowardThreshold = (line: OrderDecisionLineInput, facts: ThresholdFacts): boolean => {
   const place = likelyPlaceOfSupply(line, facts);
-  return !facts.business && line.supplyKind !== 'virtual_education' && place !== null && buyerRegion(place) === 'EU';
+  return !facts.business && line.grossCents > 0 && line.supplyKind !== 'virtual_education' && place !== null && buyerRegion(place) === 'EU';
 };
 
 const thresholdNetCents = (line: OrderDecisionLineInput): number =>
@@ -514,6 +514,11 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
     legalBasis: status === 'decided' ? unique(lines.map((line) => lineLegalBasis(line, !chosenOrExceeded && impliedByRegistration))) : [],
   };
 };
+
+export const ossRegistrationHistorySchema = z.object({
+  soldUnderOssRegistration: z.boolean(),
+  laterPolishVatOrderIds: z.array(z.string()),
+});
 
 export const ossThresholdCounterSchema = z.object({
   enabled: z.boolean(),

@@ -21,6 +21,7 @@ import {
   needsVatDecision,
   previewOrderVat,
   storedDecisionGate,
+  sameElection,
   type CrossBorderOrder,
 } from './cross-border-vat.js';
 
@@ -137,6 +138,22 @@ const harness = (options: {
     setRateOnlyFor: (taxPointDate: string) => { rateAvailable = (date) => date === taxPointDate; },
   };
 };
+
+describe('sameElection', () => {
+  const election = { settings: enabled, sellerVatExempt: false };
+  it('compares values rather than the order in which fields were stored', () => {
+    expect(sameElection(election, { sellerVatExempt: false, settings: { vatUeRegistered: true, courseSupplyClassification: 'electronic_service', ossRegistered: true, destinationTaxationChosen: false, enabled: true } })).toBe(true);
+  });
+  it.each([
+    { enabled: false }, { destinationTaxationChosen: true }, { ossRegistered: false },
+    { courseSupplyClassification: 'virtual_education' }, { vatUeRegistered: false },
+  ] as const)('rejects a changed election field %j', (patch) => {
+    expect(sameElection(election, { ...election, settings: { ...enabled, ...patch } })).toBe(false);
+  });
+  it('rejects a changed exemption state', () => {
+    expect(sameElection(election, { ...election, sellerVatExempt: true })).toBe(false);
+  });
+});
 
 describe('decideStoredOrderVat', () => {
   it('keeps Polish VAT below the threshold and records two matching pieces of location evidence', async () => {

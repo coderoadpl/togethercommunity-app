@@ -2,21 +2,11 @@ import type { OrderListItem } from '#core/domain/index.js';
 import { registrationImpliesDestinationChoice } from '#core/domain/cross-border-settings.js';
 import { countriesRuleOutThresholdSale, OSS_THRESHOLD_PLN_CENTS, type OrderVatDecision } from '#core/domain/cross-border-vat.js';
 
-import type { DecisionLockedOrder, LedgerPosition, OrderVatDecisionRepository, OssThresholdTotals } from '../cross-border-ports.js';
+import { EMPTY_OSS_THRESHOLD_TOTALS, type DecisionLockedOrder, type LedgerPosition, type OrderVatDecisionRepository, type OssThresholdTotals } from '../cross-border-ports.js';
 
 type LockableOrder = Pick<OrderListItem, 'status' | 'mode' | 'paidAt' | 'billing' | 'billingCorrection' | 'shipping'>;
 
-export const EMPTY_THRESHOLD_TOTALS: OssThresholdTotals = {
-  currentYearNetPlnCents: 0,
-  previousYearNetPlnCents: 0,
-  currentYearExceeded: false,
-  previousYearExceeded: false,
-  pendingOrders: 0,
-  manualOrders: 0,
-  laterFinalSalesReachPlnCents: null,
-  soldUnderOssRegistration: false,
-  laterPolishVatOrderIds: [],
-};
+export const EMPTY_THRESHOLD_TOTALS = EMPTY_OSS_THRESHOLD_TOTALS;
 
 const lockedOrderOf = (order: LockableOrder | null): DecisionLockedOrder | null => order === null ? null : {
   status: order.status,
@@ -60,7 +50,9 @@ const laterFinalSalesReach = (ledger: readonly OrderVatDecision[], position: Led
   return reaches.length === 0 ? null : Math.max(...reaches);
 };
 
-const countsTowardThreshold = (row: OrderVatDecision): boolean => pendingTowardThreshold(row) || (row.thresholdNetPlnCents ?? 0) > 0;
+const countsTowardThreshold = (row: OrderVatDecision): boolean => pendingTowardThreshold(row)
+  || (row.thresholdNetPlnCents ?? 0) > 0
+  || (row.status === 'manual' && row.thresholdNetPlnCents === null && !countriesRuleOutThresholdSale(row));
 
 const firstDestinationChoiceSale = (rows: readonly OrderVatDecision[]): string | null => rows
   .filter((row) => row.mode === 'live' && row.settings.destinationTaxationChosen && countsTowardThreshold(row))
@@ -119,7 +111,7 @@ export const createOrderVatDecisionsFake = (options: {
       : options.firstDestinationChoiceSaleDate,
     decide: async (_tenantId, input, compute) => {
       const previous = stored.get(input.orderId) ?? null;
-      const result = compute({ order: lockedOrderOf(await options.findOrder(input.orderId)), stored: previous, totals: totalsFor(input.mode, input.taxYear, input) });
+      const result = compute({ order: lockedOrderOf(await options.findOrder(input.orderId)), stored: previous, totals: input.readThresholdTotals === false ? { ...EMPTY_THRESHOLD_TOTALS } : totalsFor(input.mode, input.taxYear, input) });
       if (result.ok && result.value !== previous) {
         stored.set(input.orderId, result.value);
         writes.push(result.value);

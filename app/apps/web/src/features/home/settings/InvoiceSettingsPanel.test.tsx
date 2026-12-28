@@ -609,6 +609,61 @@ describe('invoice settings after a save', () => {
     expect(ossRegistered()).toBe(true);
   });
 
+  it('keeps the destination choice locked after reconnect until the slow counter finishes', async () => {
+    const { backend } = installBackend();
+    const answer = gate();
+    const counter = gate();
+    await renderPanel();
+    backend.beforeAnswer = answer.opened;
+    backend.beforeCounter = counter.opened;
+    backend.destinationChoiceBindingEnds = '2999-01-01';
+    await userEvent.click(screen.getByLabelText(copy.destinationTaxationChosen));
+    await waitFor(() => expect(backend.commits).toBe(1));
+    act(() => onlineManager.setOnline(false));
+    answer.open();
+    expect(await screen.findByText(en.billing.settingsReadWaitsForConnection)).toBeVisible();
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(backend.reads).toBe(2));
+    await waitFor(() => expect(screen.getByLabelText(copy.destinationTaxationChosen)).toBeChecked());
+    await act(queuedRenders);
+    expect(screen.getByLabelText(copy.destinationTaxationChosen)).toBeDisabled();
+    counter.open();
+    expect(await screen.findByText(copy.destinationChoiceBinding('2999-01-01'))).toBeVisible();
+  });
+
+  it('keeps the last counter visible during a routine background refetch', async () => {
+    const { backend } = installBackend();
+    const read = gate();
+    const { queryClient } = await renderPanel();
+    backend.beforeCounter = read.opened;
+    act(() => { void queryClient.refetchQueries(actions.ossThresholdCounter); });
+    await waitFor(() => expect(queryClient.isFetching(actions.ossThresholdCounter)).toBe(1));
+    await act(queuedRenders);
+    expect(screen.getByTestId('oss-threshold-counter')).toBeVisible();
+    read.open();
+  });
+
+  it('does not lock invoice editing while a non-invoice setting is saved', async () => {
+    const { backend } = installBackend();
+    const answer = gate();
+    const { queryClient } = await renderPanel();
+    backend.beforeAnswer = answer.opened;
+    let save: Promise<unknown> = Promise.resolve();
+    act(() => { save = queryClient.getMutationCache().build(queryClient, actions.updateTenantSettings).execute({ supportUrl: 'https://support.example.com' }); });
+    await waitFor(() => expect(backend.commits).toBe(1));
+    await act(queuedRenders);
+    expect(screen.getByLabelText(copy.vatUeRegistered)).toBeEnabled();
+    answer.open();
+    await act(async () => { await save; });
+    const read = gate();
+    backend.beforeRead = read.opened;
+    act(() => { void queryClient.invalidateQueries(actions.tenantSettingsInvalidates()); });
+    await waitFor(() => expect(backend.reads).toBe(2));
+    await act(queuedRenders);
+    expect(screen.getByLabelText(copy.vatUeRegistered)).toBeEnabled();
+    read.open();
+  });
+
   it('leaves editing open when only a routine refresh waits for the connection', async () => {
     installBackend();
     const { queryClient } = await renderPanel();
@@ -786,7 +841,7 @@ describe('invoice settings after a save', () => {
 
     const lockChanges: MutationRecord[] = [];
     const lockObserver = new MutationObserver((records) => { lockChanges.push(...records); });
-    lockObserver.observe(document.body, { subtree: true, attributeFilter: ['disabled', 'aria-disabled'] });
+    lockObserver.observe(screen.getByTestId('cross-border-vat-settings'), { subtree: true, childList: true, attributes: true, attributeOldValue: true, attributeFilter: ['disabled', 'aria-disabled'] });
     backend.beforeRead = readAfterSave.opened;
     commit.open();
     await waitFor(() => expect(backend.reads).toBe(3));

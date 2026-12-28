@@ -12,11 +12,15 @@ Cross-border handling is off by default (**Settings → Sales and invoicing →
 Cross-border VAT**). The switch does not change checkout: the hosted payment
 page records whatever billing and shipping country the buyer gives (only the
 platform's own billing form is limited to Polish addresses). While the switch
-is off, no VAT decision is taken and invoices follow the domestic path exactly
-as before. An order that already has a stored decision keeps it after the
+is off and there is no stored decision or continuing choice, no VAT decision is
+taken and invoices follow the domestic path exactly as before. An order that already has a stored decision keeps it after the
 switch is turned off. While a destination choice binds (see
 [Binding period](#oss-threshold)), an order it covers still goes through the
-decision path whatever the switch says, also when it has no stored decision.
+decision path whatever the switch says, also when it has no stored decision. A
+covered sale under a Union OSS registration also keeps the decision path active
+for sales dated from 2027, even after handling is disabled; without a recorded
+registration those sales reach manual handling rather than silently using the
+domestic invoice path.
 
 While the switch is on, a decision is taken for a paid order that is not
 plainly domestic: its currency is not PLN, its billing or shipping country is
@@ -277,8 +281,13 @@ not in the table because sales to Polish buyers are domestic.
   destination taxation was chosen: a final (`decided` or `manual`) decision
   or a `pending` sale that counts. Within two years of that date the setting cannot
   withdraw the choice, switch cross-border handling off or be removed; each
-  such change is refused with `conflict`. Before any such sale the choice can
-  be withdrawn. Two years after 29 February is 1 March. While the choice
+  such change is refused with `conflict`. A manual sale whose positive qualifying
+  value cannot be established also starts this binding: an unsupported currency
+  or an unknown place is not evidence of a zero qualifying value. No PLN amount
+  is invented. A zero allocated amount on a download beside paid virtual
+  education does not start a binding or make that order covered by registration;
+  its unsupported currency still requires manual handling. Before any such sale
+  the choice can be withdrawn. Two years after 29 February is 1 March. While the choice
   binds, a live order whose tax point falls before the end of the period goes
   through the decision path even if the switch is off and the order has no
   stored decision. A registration without the switch does not start this
@@ -331,8 +340,10 @@ not in the table because sales to Polish buyers are domestic.
     virtual education), the reason stays `oss_registration_missing`. Domestic,
     non-EU and business sales, and a workspace with no such covered sale, are
     not affected.
-  - The rule works only while cross-border handling is on and does not lock the
-    setting.
+  - The rule also keeps the decision path active after cross-border handling is
+    disabled, for sales dated from 2027 in the same payment mode. It does not
+    lock the setting. A workspace that never enabled handling and has no covered
+    sale keeps its existing domestic behavior across 1 January 2027.
 
   How long the choice binds and what ends it **needs accountant confirmation**.
 - **Place of dispatch.** Together stores no country of dispatch and assumes that
@@ -411,12 +422,18 @@ not in the table because sales to Polish buyers are domestic.
   read a changed setting; the changed setting then applies to both. The
   opposite order is possible too: an attempt can store the setting it read just
   before a change. The row carries no pending cause (`pendingReason` is `null`) and a threshold amount
-  of 0 until its attempt finishes: it adds nothing to the totals of its year or
+  of 0 until its attempt finishes. Reserving this election reads no threshold
+  aggregates; only storing the outcome needs them. Until then, it adds nothing to the totals of its year or
   of the next, is not shown among the pending sales of the counter, holds no
   other sale, and neither counts as covered by the registration nor starts the
   binding period. An attempt that breaks off leaves this row; the next attempt
-  continues from it under the same election. If another sale was decided in
-  between, the later-sale checks above apply when this one resolves. The 2027 registration rule also uses the stored
+  continues from it under the same election. An auditable billing correction is
+  still allowed while this is only an unfinished reservation (pending cause is
+  absent and the threshold amount is zero), subject to the existing order and
+  invoice eligibility checks. The correction takes the order lock; a lookup
+  resumed with the old billing is refused as `order_changed` and must retry.
+  A pending outcome with a known cause still refuses corrections. If another
+  sale was decided in between, the later-sale checks above apply when this one resolves. The 2027 registration rule also uses the stored
   registration and the sale's own tax point date, not the day of the retry.
   Read again when it is resolved: the exchange rate, the VIES answer (with the
   requester NIP of the current KSeF configuration), the card country, the
@@ -502,9 +519,13 @@ election was stored, or when iFirma refuses a cross-border order (see
 
 The sale counts toward the threshold under the counting rule in
 [OSS threshold](#oss-threshold), so an order with an unknown billing country
-and a card from another member state counts. Staff cannot add the missing
-billing country through Together once a decision is stored: changing the
-billing details of an order with a stored decision is refused.
+and a card from another member state counts. A sale with no billing, card or
+delivery country and a positive non-virtual-education line keeps its qualifying
+amount unknown (`null`), including in a supported currency. It is manual, adds
+no invented amount to the counter and remains potentially covered by a recorded
+choice. Staff cannot add the missing billing country once a final decision or
+a pending outcome with a known cause is stored. An unfinished election-only
+reservation does not itself block an otherwise eligible audited correction.
 
 ## Exchange rate
 
@@ -862,7 +883,8 @@ way. Such a decision is final, and the new release does not rewrite it.
     include qualifying sales in their external threshold calculation. From 2027,
     registration covers such a sale only if it counts or may count toward the
     threshold under the rules in [OSS threshold](#oss-threshold). Such a sale
-    does not start the binding period of the switch, which is a follow-up.
+    starts the explicit choice's binding when its positive qualifying amount is
+    unknown; it never invents a PLN value.
 29. A non-EU buyer (rows N1 and N2) is identified on the invoice by `BrakID` and
     the address country only; Together records no non-EU tax identification
     number, also for a business buyer.
@@ -884,7 +906,8 @@ way. Such a decision is final, and the new release does not rewrite it.
     - Which treatment applies to a sale made under a registration recorded by
       mistake and to the sales after it?
     - Should cross-border handling stay on while the choice may bind? With it
-      off, new orders follow the domestic path.
+      off, new orders still enter the decision path after a covered registration
+      sale; a workspace with no covered sale keeps the domestic path.
 32. The setting holds no start or end date of the registration. A sale paid
     in 2027 before the registration took effect but first decided after it was
     recorded follows the registration, and a sale stored before it was recorded

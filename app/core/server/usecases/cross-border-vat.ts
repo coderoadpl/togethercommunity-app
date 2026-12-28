@@ -339,7 +339,7 @@ const mayCountTowardThreshold = (facts: DecisionFacts): boolean =>
 
 const mayCountAtUnknownPlace = (facts: DecisionFacts): boolean =>
   facts.buyerCountry === null && facts.deliveryCountry === null && facts.card === null
-  && facts.lines.some((line) => line.supplyKind !== 'virtual_education');
+  && facts.lines.some((line) => line.supplyKind !== 'virtual_education' && line.grossCents > 0);
 
 const unsupportedCurrencyDecision = (input: DecideOrderVatInput, facts: DecisionFacts, totals: OssThresholdTotals, now: string): OrderVatDecision => {
   const mayCount = mayCountAtUnknownPlace(facts) || mayCountTowardThreshold(facts);
@@ -389,7 +389,7 @@ const computeDecision = (
     pendingReason: null,
     exchangeRate: facts.rate.ok ? facts.rate.value : null,
     lines: (result.lines ?? []).map((line, index) => ({ index, ...line })),
-    thresholdNetPlnCents: result.thresholdNetPlnCents,
+    thresholdNetPlnCents: mayCountAtUnknownPlace(facts) ? null : result.thresholdNetPlnCents,
     thresholdExceeded: result.thresholdExceeded,
     destinationTaxation: result.destinationTaxation,
     vies: facts.vies,
@@ -410,7 +410,7 @@ const notPaid = () => appError('conflict', 'A VAT decision is taken only for a p
 const withRecordedElection = (input: DecideOrderVatInput, stored: OrderVatDecision | null): DecideOrderVatInput =>
   stored === null ? input : { ...input, settings: stored.settings, sellerVatExempt: stored.sellerVatExempt };
 
-const sameElection = (a: Pick<OrderVatDecision, 'settings' | 'sellerVatExempt'>, b: Pick<DecideOrderVatInput, 'settings' | 'sellerVatExempt'>): boolean =>
+export const sameElection = (a: Pick<OrderVatDecision, 'settings' | 'sellerVatExempt'>, b: Pick<DecideOrderVatInput, 'settings' | 'sellerVatExempt'>): boolean =>
   a.sellerVatExempt === b.sellerVatExempt && crossBorderVatSettingsSchema.keyof().options.every((key) => a.settings[key] === b.settings[key]);
 
 const unchangedPending = (stored: OrderVatDecision | null, computed: Result<OrderVatDecision, AppError>): stored is OrderVatDecision =>
@@ -431,7 +431,7 @@ const reserveElection = async (input: DecideOrderVatInput, deps: CrossBorderVatD
   const { tenantId, order } = input;
   const facts = orderFactsOf(order);
   const { taxPointDate, taxYear, mode } = facts;
-  return deps.decisions.decide(tenantId, { orderId: order.id, taxPointDate, taxYear, mode }, (locked) =>
+  return deps.decisions.decide(tenantId, { orderId: order.id, taxPointDate, taxYear, mode, readThresholdTotals: false }, (locked) =>
     settledUnderLock(locked, order) ?? ok(locked.stored ?? pendingOutsideThreshold(input, facts, deps.clock.nowIso(), null)));
 };
 

@@ -284,12 +284,16 @@ const runCourseCompletion = async (page: Page, baseUrl: string): Promise<void> =
   await advance('next-lesson', 'variables-2');
   await advance('next-lesson', 'functions-1');
   await page.getByTestId('lesson-html').getByText(/first-class values/u).waitFor(visible);
-  const [saved] = await Promise.all([
-    page.waitForResponse((response) => new URL(response.url()).pathname === API_PATHS.studentLastViewed
-      && response.request().postData()?.includes('lesson-js-functions-2') === true),
-    advance('complete-continue', 'functions-2'),
-  ]);
-  assert(saved.ok(), 'Last viewed lesson was not saved');
+  const advanceAndSave = async (button: string, id: string) => {
+    const [saved] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === API_PATHS.studentLastViewed
+        && response.request().postData()?.includes(`lesson-js-${id}`) === true),
+      advance(button, id),
+    ]);
+    assert(saved.ok(), 'Last viewed lesson was not saved');
+  };
+  await advanceAndSave('complete-continue', 'functions-2');
+  await advanceAndSave('skip-to-next-lesson', 'dom-1');
   console.log('member-shell-e2e: lesson list, reading and completion through Functions OK');
 
   await page.getByTestId('member-account-menu').click();
@@ -298,9 +302,10 @@ const runCourseCompletion = async (page: Page, baseUrl: string): Promise<void> =
   await signInMember(page, baseUrl);
   await page.goto(`${baseUrl}/start`);
   await assertText(page.getByTestId('course-progress-course-js'), '50%', 'Saved course progress');
-  await advance('start-continue-cta', 'functions-2');
+  await advance('start-continue-cta', 'dom-1');
+  await advance('prev-lesson', 'functions-2');
   await page.getByTestId('lesson-html').getByText(/A closure lets a function/u).waitFor(visible);
-  console.log('member-shell-e2e: fresh sign-in restores 50% and resumes Closures OK');
+  console.log('member-shell-e2e: fresh sign-in restores 50% and resumes DOM ahead of unfinished Closures OK');
 
   for (const id of ['dom-1', 'dom-2', 'project-1']) await advance('complete-continue', id);
   await page.getByTestId('mark-complete').click();

@@ -26,7 +26,7 @@ import {
 } from '#adapters/auth/e2e-http.js';
 import { uniqueTestDatabaseName } from '#adapters/db/test-database-name.js';
 import { API_PATHS, API_ROUTES } from '#core/contract/index.js';
-import { CART_MAX_LINES, CART_MAX_UNITS, SMOKE_TENANT_COURSE_PRODUCT_ID, SMOKE_TENANT_COURSE_TITLE, SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_MEMBER_EMAIL } from '#core/domain/index.js';
+import { CART_MAX_LINES, CART_MAX_UNITS, DEMO_SEED_PASSWORD, SMOKE_TENANT_COURSE_PRODUCT_ID, SMOKE_TENANT_COURSE_TITLE, SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_MEMBER_EMAIL } from '#core/domain/index.js';
 import { storedStorefrontCart, STOREFRONT_CART_HANDOFF_STORAGE_KEY, STOREFRONT_CART_STORAGE_KEY } from '#core/domain/storefront-cart-lines.js';
 
 import {
@@ -38,7 +38,7 @@ import {
   run,
   tsxBin,
 } from './server-harness.js';
-import { runBuyerJourney } from './buyer-journey-e2e.js';
+import { openFakeCheckout, runBuyerJourney } from './buyer-journey-e2e.js';
 import { withCheckoutPage } from './checkout-e2e-helpers.js';
 import { assertSafeE2eDatabaseReset, resolveE2eDatabaseUrl } from './e2e-config.js';
 import { GOOGLE_FAKE_SERVER_ENTRY, createGoogleSigner, googleFakeEnv } from './google-fake.js';
@@ -349,6 +349,32 @@ const runCustomHostSignIn = async (customBaseUrl: string, tenantBaseUrl: string)
   }
 };
 
+const runMemberLessonVisit = async (browser: Browser, tenantBaseUrl: string, foreignOrigin: URL): Promise<void> => {
+  const context = await browser.newContext();
+  await restrictBrowserToLocalRequests(context);
+  const page = await context.newPage();
+  await page.goto(`${tenantBaseUrl}/login`, { waitUntil: 'networkidle' });
+  await signInWithPassword(page, SMOKE_TENANT_MEMBER_EMAIL, DEMO_SEED_PASSWORD);
+  await page.waitForURL(`${tenantBaseUrl}/start`);
+  const home = meSchema.parse(parseJson((await fetchInPage(page, API_PATHS.me)).body)).data;
+  assert(home.email === SMOKE_TENANT_MEMBER_EMAIL && home.tenant?.memberId === 'member-acme-smoke', 'Expected the enrolled Acme member');
+  const lesson = (id: string) => fetchInPage(page, API_PATHS.studentLesson.replace(':lessonId', id));
+  const own = await lesson('lesson-acme-intro');
+  assert(own.status === 200, 'The enrolled member could not open the Acme lesson');
+  z.object({ data: z.object({ authenticated: z.literal(true), lesson: z.object({ id: z.literal('lesson-acme-intro') }) }) }).parse(parseJson(own.body));
+
+  await page.goto(foreignOrigin.href, { waitUntil: 'networkidle' });
+  await page.getByTestId('foreign-tenant-notice').waitFor({ state: 'visible' });
+  assert(new URL(page.url()).origin === foreignOrigin.origin, 'Expected the Studio community host');
+  const foreign = await lesson('lesson-js-functions-1');
+  const visitor = await fetchInPage(page, API_PATHS.me);
+  assert(visitor.status === 200, 'The visiting member was signed out during the lesson request');
+  z.object({ data: z.object({ email: z.literal(home.email), tenantAccess: z.literal('none'), tenant: z.null() }) }).parse(parseJson(visitor.body));
+  assert(foreign.status === 401, `Expected a locked Studio lesson for the signed-in Acme member, got HTTP ${foreign.status}`);
+  console.log('custom-domain-e2e: signed-in Acme member reads the Acme lesson but not the Studio lesson OK');
+  await context.close();
+};
+
 const runCrossTenantVisitor = async (tenantBaseUrl: string): Promise<void> => {
   const browser = await launchBrowser();
   try {
@@ -375,9 +401,6 @@ const runCrossTenantVisitor = async (tenantBaseUrl: string): Promise<void> => {
       const identity = z.object({ data: z.object({ tenantAccess: z.literal('none'), tenant: z.null() }) }).safeParse(await me.json());
       assert(identity.success, 'foreign-host identity did not resolve as a visitor');
     }
-    const foreignLesson = await page.request.get(new URL(API_PATHS.studentLesson.replace(':lessonId', 'lesson-js-functions-1'), foreignOrigin).href);
-    assert(foreignLesson.status() === 401, 'Expected a locked lesson for the visiting member');
-    console.log('custom-domain-e2e: foreign community member refused a locked lesson (401) OK');
     await page.getByRole('link', { name: en.tenant.visitorOwnCommunity }).click();
     await page.getByRole('link', { name: /Acme Courses/u }).waitFor({ state: 'visible', timeout: 20000 });
     await page.goto(foreignOrigin.href, { waitUntil: 'networkidle' });
@@ -392,6 +415,7 @@ const runCrossTenantVisitor = async (tenantBaseUrl: string): Promise<void> => {
     assert(signedOutMe.status() === 401, `header sign-out left foreign-host /api/me answering HTTP ${signedOutMe.status()}`);
     console.log('custom-domain-e2e: shared session falls back to a foreign-tenant visitor OK');
     await context.close();
+    await runMemberLessonVisit(browser, tenantBaseUrl, foreignOrigin);
   } finally {
     await browser.close();
   }
@@ -1309,10 +1333,11 @@ const runStorefrontCart = async (browser: Browser, port: number): Promise<void> 
   };
   const storedMarker = () => page.evaluate((key) => localStorage.getItem(key), STOREFRONT_CART_HANDOFF_STORAGE_KEY);
   const storeMarker = (value: string) => page.evaluate(([key, stored]) => localStorage.setItem(key, stored), [STOREFRONT_CART_HANDOFF_STORAGE_KEY, value] as const);
+  const checkoutAddress = `https://${SURFACE_HOSTS.checkout}/**`;
+  await page.route(checkoutAddress, (route) => route.fulfill({ contentType: 'text/html', body: '<title>Checkout handoff</title>' }));
   const goToCheckout = async (): Promise<URL> => {
-    const handoff = page.waitForRequest((request) => new URL(request.url()).hostname === SURFACE_HOSTS.checkout, { timeout: 20000 });
-    await checkout.click();
-    return new URL((await handoff).url());
+    await Promise.all([page.waitForURL(checkoutAddress, { timeout: 20000 }), checkout.click()]);
+    return new URL(page.url());
   };
   const assertCartKept = async (after: string) => {
     await line(large.title).waitFor({ state: 'visible', timeout: 20000 });
@@ -1531,10 +1556,7 @@ const runSeparateHostTestPurchase = async (input: { context: BrowserContext; pag
 
   const terms = tab.getByTestId('terms-consent');
   if (await terms.count() > 0) await terms.click();
-  const hostedCheckout = tab.waitForRequest((request) => request.url().startsWith('https://fake.checkout.local/'));
-  await tab.getByTestId('checkout-pay-cta').click();
-  const sessionId = new URL((await hostedCheckout).url()).pathname.slice(1);
-  assert(sessionId.startsWith('cs_fake_'), `the test purchase did not open the fake provider: ${sessionId}`);
+  const sessionId = await openFakeCheckout(tab);
   assert((await markerCookies(context, checkoutBaseUrl)).length === 0, 'the test-mode marker outlived the test checkout session');
   await deliverTestCheckoutCompleted(connectUrl, sessionId);
   const orders = await fetchInPage(page, `${API_PATHS.orders}?mode=test&productId=${encodeURIComponent(SMOKE_TENANT_COURSE_PRODUCT_ID)}`);

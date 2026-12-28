@@ -16,6 +16,19 @@ const couponId = 'coupon-acme-course';
 const total = 7920;
 const discount = 1980;
 
+const fakeCheckout = 'https://fake.checkout.local/**';
+
+export const openFakeCheckout = async (page: Page): Promise<string> => {
+  await page.route(fakeCheckout, (route) => route.fulfill({ contentType: 'text/html', body: '<title>Fake checkout</title>' }), { times: 1 });
+  await Promise.all([
+    page.waitForURL(fakeCheckout),
+    page.getByTestId('checkout-pay-cta').click(),
+  ]);
+  const id = new URL(page.url()).pathname.slice(1);
+  assert.match(id, /^cs_fake_/u);
+  return id;
+};
+
 const hostedSession = async (page: Page) => {
   const terms = page.getByTestId('terms-consent');
   if (await terms.isVisible()) await terms.click();
@@ -23,13 +36,7 @@ const hostedSession = async (page: Page) => {
   const pay = page.getByRole('button', { name: en.checkout.goToPayment({ price: formatPln(total) }), exact: true });
   await pay.waitFor({ state: 'visible' });
   assert.equal(await page.getByTestId('checkout-pay-cta').count(), 1, 'Expected exactly one payment action');
-  const [request] = await Promise.all([
-    page.waitForRequest((candidate) => candidate.url().startsWith('https://fake.checkout.local/')),
-    pay.click(),
-  ]);
-  const id = new URL(request.url()).pathname.slice(1);
-  assert.match(id, /^cs_fake_/u);
-  return id;
+  return openFakeCheckout(page);
 };
 
 // The local adapter generates cs_fake_<uuid>, which is not a provider return ID.
@@ -109,7 +116,6 @@ export const runBuyerJourney = async (page: Page, input: {
     page.on('request', (request) => {
       if (request.method() === 'POST' && new URL(request.url()).pathname === API_PATHS.checkoutSession) submissions++;
     });
-    await page.route('https://fake.checkout.local/**', (route) => route.fulfill({ contentType: 'text/html', body: '<title>Fake checkout</title>' }));
     const product = await page.context().newPage();
     await product.goto(`${input.storefront}/p/acme-course`);
     const host = new URL(input.checkout).hostname;

@@ -33,6 +33,13 @@ describe('erased email event metadata', () => {
     },
   );
 
+  it('retains only validated non-personal failure evidence after erasure', () => {
+    expect(scrubErasedEmailEvent(event('failed', { ...personal, error: 'Private Person', failureKind: 'blocked', retryable: true })).meta)
+      .toEqual({ error: '[erased]', failureKind: 'blocked', retryable: true });
+    expect(scrubErasedEmailEvent(event('failed', { error: 'Private Person', failureKind: 'person@example.test', retryable: 'person@example.test' })).meta)
+      .toEqual({ error: '[erased]' });
+  });
+
   it.each(['mailto:person@example.test', 'not a url', 'https://person:secret@example.test/person%40example.test', 'https://example.test/person%2540example.test'])(
     'does not retain an address hidden in %s', (linkUrl) => {
       expect(scrubErasedEmailEvent(event('clicked', { linkUrl })).meta).toEqual({ linkUrl: '[erased]' });

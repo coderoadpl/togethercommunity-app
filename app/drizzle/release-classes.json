@@ -767,5 +767,8 @@
   },
   "0217_campaign_run_number.sql": {
     "class": "additive-safe"
+  },
+  "0218_email_outbox_clean_attempt.sql": {
+    "class": "additive-safe"
   }
 }

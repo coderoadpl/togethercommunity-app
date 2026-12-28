@@ -41,6 +41,7 @@ export const scrubErasedEmailEvent = (
   const meta = retain(event.meta, {
     sesMessageId: identifier, providerMessageId: identifier, campaignId: identifier,
     sendId: identifier, outboxId: identifier,
+    failureKind: z.enum(['retry_later', 'blocked', 'rejected', 'ambiguous']), retryable: z.boolean(),
   });
   const raw = object.safeParse(event.meta?.['rawProviderPayload']);
   if (raw.success) {

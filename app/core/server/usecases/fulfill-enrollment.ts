@@ -135,6 +135,7 @@ const queueEnrollmentMessage = async (
   const downloadProductId = order?.lines?.find((line) => line.productType === 'digital_download')?.productId
     ?? (product.type === 'digital_download' ? product.id : undefined);
   const callbackURL = `${tenantBaseUrl}${downloadProductId === undefined ? 'start' : `my/course/${downloadProductId}`}`;
+  const tokenIssuedAt = deps.clock.nowIso();
   const created = await deps.authPort.createEnrollmentMagicLink({
     email: member.email,
     callbackURL,
@@ -149,6 +150,7 @@ const queueEnrollmentMessage = async (
     to: member.email,
     payload: {
       kind: 'welcome-sign-in',
+      tokenIssuedAt,
       language,
       tenantName: tenant.name,
       actionUrl: created.url,

@@ -17,6 +17,7 @@
           "canonicalOrigin": "http://studio.localhost:63871",
           "customDomains": [],
           "customDomainTarget": "start.localhost",
+          "expiredCustomDomains": [],
           "storageCorsOrigins": [
             "http://studio.localhost:63871"
           ],

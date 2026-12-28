@@ -94,6 +94,7 @@ export const TENANT_SCOPE_EXCEPTIONS: Readonly<Record<string, string>> = {
   'SchedulerRunRepository.listPage': 'Operator diagnostics list platform scheduler runs.',
   'SchedulerRunRepository.purge': 'A platform worker applies retention to scheduler aggregates across all tenants.',
   'SchedulerRunRepository.start': 'A scheduler run is a platform aggregate spanning tenants.',
+  'TenantDomainRepository.withHostLock': 'The platform-wide hostname lock binds repositories and audit writes to one transaction and serializes attachment changes before a holder is known.',
   'TenantDomainRepository.findByDomain': 'Tenant resolution must look up a tenant before a tenant ID exists.',
   'TenantDomainRepository.findAnyByDomain': 'Domain uniqueness spans the platform, so the check runs before the owning tenant is known.',
   'TenantDomainRepository.listVerifiedDomains': 'Domain routing builds a platform-wide verified-domain index.',

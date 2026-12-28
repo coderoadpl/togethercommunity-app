@@ -69,6 +69,14 @@ transaction's level.
   `EnrollmentTransactionPort.run`, and
   `TenantRepository.createTenantWithOwnerGrant` prevent partial grants,
   members, outbox messages, or ownerless tenants.
+- Host attachment operations: `TenantDomainRepository.withHostLock` takes a
+  transaction-scoped advisory lock for one normalized hostname and supplies its
+  transaction-bound domain and audit repositories at `READ COMMITTED`. Add,
+  reclamation and manual detach share it. A manual detach rechecks the expected
+  attachment id and workspace under the lock before its provider call. Verification
+  and partial proof writes still serialize against deletion through the domain
+  row lock. Older writers do not take the host lock; the upgrade order is in
+  [Pending reservations expire](custom-domains.md#pending-reservations-expire).
 - Pending domain expiry: `TenantDomainRepository.insert` with an expiry input
   locks the existing holder's workspace and domain row before rechecking the
   deadline and all ownership evidence. Expiry deletion, assignment reconciliation,

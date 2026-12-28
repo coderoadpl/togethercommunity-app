@@ -27,6 +27,8 @@ const canWriteDomain = (row: TenantDomain, expected: Parameters<TenantDomainRepo
   expected === undefined ? row.provider !== 'dns'
     : !row.verified && row.provider === expected.provider && row.ownershipToken === expected.ownershipToken;
 
+const hostLocks = new WeakMap<TenantDomain[], Map<string, Promise<void>>>();
+
 export const createInMemoryTenantDomainRepository = (
   rows: TenantDomain[] = [],
   events: TenantDomainEventInput[] = [],
@@ -46,7 +48,23 @@ export const createInMemoryTenantDomainRepository = (
     events.push({ id: change.eventId, tenantId, domain: row.domain, kind: 'domain_removed', actorUserId: null, detail: 'pending_expired', at: change.at });
     return true;
   };
-  return {
+  const repository: TenantDomainRepository = {
+    withHostLock: async (domain, operation) => {
+      const locks = hostLocks.get(rows) ?? new Map<string, Promise<void>>();
+      hostLocks.set(rows, locks);
+      const previous = locks.get(domain) ?? Promise.resolve();
+      let release = (): void => undefined;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      locks.set(domain, previous.then(() => held));
+      await previous;
+      try {
+        return await operation(repository, {
+          append: async (_tenantId, event) => { events.push(event); },
+        });
+      } finally {
+        release();
+      }
+    },
     findByDomain: async (domain) => rows.find((row) => row.domain === domain && row.verified) ?? null,
     findAnyByDomain: async (domain) => rows.find((row) => row.domain === domain) ?? null,
     listVerifiedDomains: async () => rows.filter((row) => row.verified),
@@ -60,7 +78,9 @@ export const createInMemoryTenantDomainRepository = (
       return expiresAt !== null && Date.parse(expiresAt) <= Date.parse(at);
     }).toSorted((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id)).slice(0, limit),
     listExpiredDomains: async (tenantId, limit) => [...new Set(events.filter((event) =>
-      event.tenantId === tenantId && event.kind === 'domain_removed' && event.detail === 'pending_expired',
+      event.tenantId === tenantId && event.kind === 'domain_removed' && event.detail === 'pending_expired' &&
+      !events.some((later, index) => later.tenantId === tenantId && later.domain === event.domain &&
+        (Date.parse(later.at) > Date.parse(event.at) || (later.at === event.at && index > events.indexOf(event)))),
     ).toReversed().map((event) => event.domain))].slice(0, limit),
     insert: async (tenantId, domain, expiry) => {
       const previous = rows.find((row) => row.domain === domain.domain);
@@ -74,7 +94,7 @@ export const createInMemoryTenantDomainRepository = (
       const index = rows.findIndex((row) => row.tenantId === tenantId && row.id === id);
       const existing = rows[index];
       if (existing === undefined || !canWriteDomain(existing, expected)) return null;
-      const next = { ...existing, ...patch, ownershipVerifiedAt: existing.ownershipVerifiedAt ?? patch.ownershipVerifiedAt ?? null, records: expected === undefined ? mergeDomainRecords(existing.records, records ?? []) : existing.records };
+      const next = { ...existing, ...patch, ownershipVerifiedAt: existing.ownershipVerifiedAt ?? (existing.providerVerified ? existing.lastCheckedAt ?? existing.createdAt : null) ?? patch.ownershipVerifiedAt ?? null, records: expected === undefined ? mergeDomainRecords(existing.records, records ?? []) : existing.records };
       rows[index] = next;
       return next;
     },
@@ -84,7 +104,7 @@ export const createInMemoryTenantDomainRepository = (
       );
       const existing = rows[index];
       if (existing === undefined || !canWriteDomain(existing, expected)) return null;
-      const next = { ...existing, ...patch, ownershipVerifiedAt: existing.ownershipVerifiedAt ?? patch.ownershipVerifiedAt ?? null, records: expected === undefined ? mergeDomainRecords(existing.records, records) : existing.records, verified: true };
+      const next = { ...existing, ...patch, ownershipVerifiedAt: existing.ownershipVerifiedAt ?? (existing.providerVerified ? existing.lastCheckedAt ?? existing.createdAt : null) ?? patch.ownershipVerifiedAt ?? null, records: expected === undefined ? mergeDomainRecords(existing.records, records) : existing.records, verified: true };
       events.push({ ...event, tenantId, domain: existing.domain, kind: 'domain_verified', detail: null, at: patch.verifiedAt });
       rows[index] = next;
       if (surfaces !== undefined) {
@@ -103,10 +123,14 @@ export const createInMemoryTenantDomainRepository = (
       rows.splice(index, 1);
       return true;
     },
-    listOldestPendingPerTenant: async (limit, providers) => {
+    listOldestPendingPerTenant: async (limit, providers, at) => {
       const seen = new Set<string>();
       return rows
-        .filter((row) => row.kind === 'custom' && !row.verified && (providers === undefined || providers.includes(row.provider)))
+        .filter((row) => {
+          const expiresAt = pendingCustomDomainExpiresAt(row);
+          return row.kind === 'custom' && !row.verified && (providers === undefined || providers.includes(row.provider)) &&
+            (at === undefined || expiresAt === null || Date.parse(expiresAt) > Date.parse(at));
+        })
         .toSorted((left, right) => (left.lastCheckedAt ?? '').localeCompare(right.lastCheckedAt ?? '') || left.createdAt.localeCompare(right.createdAt))
         .filter((row) => {
           if (seen.has(row.tenantId)) return false;
@@ -116,8 +140,15 @@ export const createInMemoryTenantDomainRepository = (
         .slice(0, limit);
     },
   };
+  return repository;
 };
 
 export const tenantDomainRepositoryStub = (
   overrides: Partial<TenantDomainRepository>,
-): TenantDomainRepository => ({ ...createInMemoryTenantDomainRepository(), ...overrides });
+): TenantDomainRepository => {
+  const base = createInMemoryTenantDomainRepository();
+  const repository = { ...base, ...overrides };
+  repository.withHostLock = overrides.withHostLock ?? ((domain, operation) => base.withHostLock(domain,
+    (_locked, events) => operation(repository, events)));
+  return repository;
+};

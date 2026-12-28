@@ -2783,6 +2783,7 @@ interface DnsPendingDomain {
 }
 
 export interface TenantDomainRepository {
+  withHostLock<T>(domain: string, operation: (repository: TenantDomainRepository, events: TenantDomainEventRepository) => Promise<T>): Promise<T>;
   findByDomain(domain: string): Promise<TenantDomain | null>;
   findAnyByDomain(domain: string): Promise<TenantDomain | null>;
   listVerifiedDomains(): Promise<TenantDomain[]>;
@@ -2832,7 +2833,7 @@ export interface TenantDomainRepository {
     change?: { id: string; actorUserId: string | null; at: string },
   ): Promise<boolean>;
   /** One row per tenant per pass keeps a tenant with three pending domains from starving the rest. */
-  listOldestPendingPerTenant(limit: number, providers?: TenantDomainProvider[]): Promise<TenantDomain[]>;
+  listOldestPendingPerTenant(limit: number, providers?: TenantDomainProvider[], at?: string): Promise<TenantDomain[]>;
 }
 
 export interface TenantDomainEventInput {

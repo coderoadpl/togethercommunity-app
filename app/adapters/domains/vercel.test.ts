@@ -81,6 +81,50 @@ describe('vercel domain provisioner', () => {
     }]);
   });
 
+  it.each([false, true])('reuses a 409 only after reading the same project and hostname (verified=%s)', async (verified) => {
+    const host = 'courses.example.net';
+    const { subject, recorded } = provisioner({
+      'POST /v10/projects/prj_1/domains': { status: 409, payload: { error: { message: 'Domain already exists' } } },
+      [`GET /v9/projects/prj_1/domains/${host}`]: { status: 200, payload: { name: host, projectId: 'prj_1', verified, verification: [] } },
+    }, [], { teamId: 'team_1' });
+    expect(await subject.add(host)).toEqual({ ok: true, value: { verified, verification: [], records: [] } });
+    expect(recorded.map(({ method, url }) => `${method} ${url}`)).toEqual([
+      'POST https://api.vercel.com/v10/projects/prj_1/domains?teamId=team_1',
+      `GET https://api.vercel.com/v9/projects/prj_1/domains/${host}?teamId=team_1`,
+    ]);
+  });
+
+  it.each([
+    { name: 'courses.example.net', projectId: 'prj_other', verified: true },
+    { name: 'other.example.net', projectId: 'prj_1', verified: true },
+    { name: 'courses.example.net', projectId: 'prj_1' },
+    {},
+  ])('refuses reuse without an exact project-domain identity: %j', async (payload) => {
+    const { subject } = provisioner({
+      'POST /v10/projects/prj_1/domains': { status: 409, payload: { error: { message: 'Domain is unavailable' } } },
+      'GET /v9/projects/prj_1/domains/courses.example.net': { status: 200, payload },
+    });
+    expect(await subject.add('courses.example.net')).toEqual({ ok: false,
+      error: { code: 'integration_unavailable', message: 'Vercel: Domain is unavailable' } });
+  });
+
+  it.each([403, 404, 500])('keeps the original conflict when the project-domain read answers %s', async (status) => {
+    const { subject } = provisioner({
+      'POST /v10/projects/prj_1/domains': { status: 409, payload: { error: { message: 'Domain belongs to another project or account' } } },
+      'GET /v9/projects/prj_1/domains/courses.example.net': { status },
+    });
+    expect(await subject.add('courses.example.net')).toEqual({ ok: false,
+      error: { code: 'integration_unavailable', message: 'Vercel: Domain belongs to another project or account' } });
+  });
+
+  it('does not turn a non-conflict refusal into reuse', async () => {
+    const { subject, recorded } = provisioner({
+      'POST /v10/projects/prj_1/domains': { status: 403, payload: { error: { message: 'Domain access denied' } } },
+    });
+    expect(await subject.add('courses.example.net')).toMatchObject({ ok: false });
+    expect(recorded).toHaveLength(1);
+  });
+
   it('lets the caller override the git branch of a single add', async () => {
     const { subject, recorded } = provisioner(
       { 'POST /v10/projects/prj_1/domains': { status: 200, payload: { verified: true, verification: [] } } },

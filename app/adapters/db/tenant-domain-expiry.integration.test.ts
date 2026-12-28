@@ -94,6 +94,44 @@ const raceInOrder = async <First, Second>(first: (tx: Db) => Promise<First>, sec
   return Promise.all([holding, waiting]);
 };
 
+const pausedSelection = (query: object, barrier: ReturnType<typeof gate>): object => new Proxy(query, {
+  get(target, property) {
+    const member: unknown = Reflect.get(target, property);
+    if (typeof member !== 'function') return member;
+    if (property === 'then') return (resolve: unknown, reject: unknown) => Reflect.apply(member, target, [
+      async (value: unknown) => {
+        barrier.arrive();
+        await barrier.released;
+        return typeof resolve === 'function' ? Reflect.apply(resolve, undefined, [value]) : value;
+      }, reject,
+    ]);
+    return (...args: unknown[]) => {
+      const next: unknown = Reflect.apply(member, target, args);
+      return typeof next === 'object' && next !== null ? pausedSelection(next, barrier) : next;
+    };
+  },
+});
+
+const withPausedEligibility = (target: Db, barrier: ReturnType<typeof gate>): Db => new Proxy(target, {
+  get(database, property) {
+    const member: unknown = Reflect.get(database, property);
+    if (typeof member !== 'function') return member;
+    if (property === 'transaction') return (operation: unknown, options: unknown) => Reflect.apply(member, database, [
+      (tx: Db) => {
+        if (typeof operation !== 'function') throw new Error('Missing transaction operation');
+        return Reflect.apply(operation, undefined, [withPausedEligibility(tx, barrier)]);
+      }, options,
+    ]);
+    if (property === 'select') return (...args: unknown[]) => {
+      const query: unknown = Reflect.apply(member, database, args);
+      const fields = args[0];
+      return typeof query === 'object' && query !== null && typeof fields === 'object' && fields !== null &&
+        Object.keys(fields).join(',') === 'domain' ? pausedSelection(query, barrier) : query;
+    };
+    return member.bind(database);
+  },
+});
+
 describe('pending custom domain expiry in PostgreSQL', () => {
   it.each([-1, 0, 1])('reclaims a foreign reservation at boundary offset %i ms', async (offset) => {
     const at = new Date(Date.parse(boundary) + offset).toISOString();
@@ -211,4 +249,71 @@ describe('pending custom domain expiry in PostgreSQL', () => {
     expect(await repository.insert(oldTenant, pending('old-server'))).toBeNull();
     expect(await db.select().from(tenantDomains)).toHaveLength(1);
   });
+  it('keeps an earlier legacy ownership timestamp when a negative check clears the provider flag', async () => {
+    const earlier = '2026-09-02T00:00:00.000Z';
+    const repository = createTenantDomainRepository(db);
+    await db.update(tenantDomains).set({ provider: 'vercel', ownershipToken: null, providerVerified: true, lastCheckedAt: earlier })
+      .where(and(eq(tenantDomains.tenantId, oldTenant), eq(tenantDomains.id, 'old')));
+    await repository.patch(oldTenant, 'old', { providerVerified: false, lastCheckedAt: boundary });
+    expect(await repository.findAnyByDomain(hostname)).toMatchObject({ providerVerified: false, ownershipVerifiedAt: earlier });
+    expect(await replace(db)).toBeNull();
+    await repository.patch(oldTenant, 'old', { ownershipVerifiedAt: boundary, providerVerified: false });
+    expect(await repository.findAnyByDomain(hostname)).toMatchObject({ ownershipVerifiedAt: earlier });
+    expect(await db.select().from(tenantDomainEvents)).toMatchObject([{ kind: 'domain_ownership_verified' }]);
+  });
+
+  it('lets a partial proof committed first protect the name after expiry waits on its row lock', async () => {
+    const [proved, claimed] = await raceInOrder((tx) => createTenantDomainRepository(tx).patch(oldTenant, 'old',
+      { ownershipVerifiedAt: boundary }, { provider: 'dns', ownershipToken: 'token-old' }), () => replace(db));
+    expect(proved?.ownershipVerifiedAt).toBe(boundary);
+    expect(claimed).toBeNull();
+    expect((await createTenantDomainRepository(db).findAnyByDomain(hostname))?.tenantId).toBe(oldTenant);
+  });
+
+  it('holds the domain row from eligibility read through deletion against a partial proof', async () => {
+    const barrier = gate();
+    const expiring = createTenantDomainRepository(withPausedEligibility(db, barrier)).expirePending(oldTenant, 'old', change);
+    await Promise.race([barrier.arrived, expiring.then(() => { throw new Error('Expiry missed its eligibility barrier'); })]);
+    const proving = createTenantDomainRepository(db).patch(oldTenant, 'old', { ownershipVerifiedAt: boundary },
+      { provider: 'dns', ownershipToken: 'token-old' });
+    try { await waitForLock(database.db); } finally { barrier.release(); }
+    expect(await expiring).toBe(true);
+    expect(await proving).toBeNull();
+    expect(await createTenantDomainRepository(db).findAnyByDomain(hostname)).toBeNull();
+  });
+
+  it('filters expired rows before selecting the oldest pending domain of a workspace', async () => {
+    const repository = createTenantDomainRepository(db);
+    await repository.insert(oldTenant, { ...pending('fresh'), domain: 'fresh.example.net', createdAt: boundary });
+    expect((await repository.listOldestPendingPerTenant(25, ['dns'], boundary)).map((row) => row.id)).toEqual(['fresh']);
+  });
+
+  it('hides an expiry notice after later lifecycle events, including events at the same timestamp', async () => {
+    const repository = createTenantDomainRepository(db);
+    await repository.expirePending(oldTenant, 'old', change);
+    expect(await repository.listExpiredDomains(oldTenant, 6)).toEqual([hostname]);
+    await db.insert(tenantDomainEvents).values({ id: 'later-add', tenantId: oldTenant, domain: hostname,
+      kind: 'domain_added', actorUserId: null, detail: 'manual', at: boundary });
+    await db.insert(tenantDomainEvents).values({ id: 'later-removal', tenantId: oldTenant, domain: hostname,
+      kind: 'domain_removed', actorUserId: null, detail: null, at: boundary });
+    expect(await repository.listExpiredDomains(oldTenant, 6)).toEqual([]);
+  });
+
+  it('holds the host advisory lock before any row is changed or locked', async () => {
+    const [existing, entered] = await raceInOrder((tx) => createTenantDomainRepository(tx).withHostLock(hostname,
+      (repository) => repository.findAnyByDomain(hostname)),
+    () => createTenantDomainRepository(db).withHostLock(hostname, async () => 'entered'));
+    expect(existing?.id).toBe('old');
+    expect(entered).toBe('entered');
+  });
+
+  it('serializes host operations across workspaces on the same connection-bound transaction', async () => {
+    const [removed, claimed] = await raceInOrder((tx) => createTenantDomainRepository(tx).withHostLock(hostname,
+      (repository) => repository.remove(oldTenant, 'old', { id: 'host-remove', actorUserId: null, at: boundary })),
+    () => createTenantDomainRepository(db).withHostLock(hostname, (repository) => repository.insert(newTenant, replacement())));
+    expect(removed).toBe(true);
+    expect(claimed?.tenantId).toBe(newTenant);
+  });
+
+
 });

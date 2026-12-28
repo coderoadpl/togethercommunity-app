@@ -695,11 +695,11 @@ describe('checkTenantDomain', () => {
     const result = await checkTenantDomain(ctx, { domain: 'course.acme.example' }, deps);
 
     expect(result).toMatchObject({ ok: true });
-    expect(rows[0]).toMatchObject({ verified: false, providerVerified: true, verification: [TXT_RECORD] });
+    expect(rows[0]).toMatchObject({ verified: false, providerVerified: false, verification: [TXT_RECORD] });
     expect(result).toMatchObject({ ok: true, value: { customDomains: [{ status: 'provider-verification' }] } });
     expect(result.ok && result.value.customDomains[0]?.records).toEqual([
       { type: 'CNAME', name: 'course.acme.example', value: 'cname.vercel-dns.com', purpose: 'routing', status: 'pending' },
-      { ...TXT_RECORD, purpose: 'ownership', status: 'verified' },
+      { ...TXT_RECORD, purpose: 'ownership', status: 'pending' },
     ]);
   });
 
@@ -1061,7 +1061,7 @@ describe('removeTenantDomain', () => {
     expect(result).toEqual({ ok: false, error: notFound('This domain is not connected to your workspace') });
     expect(events).toEqual([]);
     expect(resubscribe).not.toHaveBeenCalled();
-    expect(provisioner.calls).toEqual(['remove:courses.example.org']);
+    expect(provisioner.calls).toEqual([]);
   });
 
   it('keeps the row when the provider refuses to detach the domain', async () => {
@@ -1161,15 +1161,21 @@ describe('runTenantDomainChecks', () => {
   it('leaves the rest of the batch for the next tick once the time budget is spent', async () => {
     const start = Date.parse('2026-09-04T10:00:00.000Z');
     const headroom = TENANT_DOMAIN_CHECK_TIME_BUDGET_MS - TENANT_DOMAIN_REFRESH_BUDGET_MS;
-    let reads = 0;
+    let now = start;
+    const provisioner = new FakeProvisioner();
+    vi.spyOn(provisioner, 'status').mockImplementation(async () => {
+      now = start + headroom + 1;
+      return ok({ verified: false, misconfigured: true, verification: [], records: [] });
+    });
     const { deps, rows } = harness({
+      provisioner,
       rows: ['acme', 'globex', 'initech'].map((tenant, index) => tenantDomainFixture({
         id: `d-${String(index + 1)}`,
         tenantId: `t-${tenant}`,
         domain: `${tenant}.acme.example`,
         createdAt: '2026-09-04T09:00:00.000Z',
       })),
-      clock: { nowIso: () => new Date(start + (reads++) * (headroom / 2)).toISOString() },
+      clock: { nowIso: () => new Date(now).toISOString() },
     });
 
     const result = await runTenantDomainChecks(deps);
@@ -1294,7 +1300,7 @@ describe('retained DNS checklist', () => {
   const host = 'courses.example.org';
   const ownership = { type: 'TXT' as const, name: `_vercel.${host}`, value: 'challenge-one' };
 
-  it('preserves the domain chip when add confirms ownership but still returns its TXT record', async () => {
+  it('does not accept an add-time ownership claim while its TXT record is still required', async () => {
     const { deps, rows } = harness({
       provisioner: new FakeProvisioner({ add: { verified: true, verification: [ownership] } }),
     });
@@ -1302,11 +1308,11 @@ describe('retained DNS checklist', () => {
       ok: true, value: { customDomains: [{
         status: 'provider-verification', verified: false, records: [
           { purpose: 'routing', status: 'pending' },
-          { ...ownership, purpose: 'ownership', status: 'verified' },
+          { ...ownership, purpose: 'ownership', status: 'pending' },
         ],
       }] },
     });
-    expect(rows[0]).toMatchObject({ providerVerified: true, verification: [ownership] });
+    expect(rows[0]).toMatchObject({ providerVerified: false, ownershipVerifiedAt: null, verification: [ownership] });
   });
 
   it('persists the initial records and merges new challenges without dropping or duplicating records', async () => {
@@ -1328,7 +1334,7 @@ describe('retained DNS checklist', () => {
     expect(rows[0]?.records).toHaveLength(3);
     expect(checked).toMatchObject({ ok: true, value: { customDomains: [{ records: [
       { purpose: 'routing', status: 'pending' },
-      { ...ownership, purpose: 'ownership', status: 'verified' },
+      { ...ownership, purpose: 'ownership', status: 'pending' },
       { ...next, purpose: 'ownership', status: 'pending' },
     ] }] } });
   });
@@ -1375,7 +1381,7 @@ describe('retained DNS checklist', () => {
     const result = await getTenantRouting(ctx, deps);
     expect(result).toMatchObject({ ok: true, value: { customDomains: [{ records: [
       { purpose: 'routing', status: state.verified && !state.misconfigured ? 'verified' : 'pending' },
-      { ...ownership, purpose: 'ownership', status: 'verified' },
+      { ...ownership, purpose: 'ownership', status: state.verified && state.verification.length === 0 ? 'verified' : 'pending' },
     ] }] } });
   });
 
@@ -1589,6 +1595,7 @@ describe('surface origins after domain changes', () => {
     const { deps, events } = harness({
       tenantDomains: tenantDomainRepositoryStub({
         listByTenant: async () => connected,
+        findAnyByDomain: async () => connected[0] ?? null,
         remove: async () => {
           connected = [];
           return false;
@@ -1661,7 +1668,7 @@ describe('pending domain expiry', () => {
     expect(rows).toHaveLength(3);
     expect(events).toHaveLength(25);
     expect(events.every((event) => event.detail === 'pending_expired')).toBe(true);
-    expect(provisioner.calls).toEqual([]);
+    expect(provisioner.calls).toHaveLength(provider === 'manual' ? 0 : 25);
   });
 
   it('re-adding an expired DNS reservation starts with a new token and new instructions', async () => {
@@ -1690,4 +1697,153 @@ describe('pending domain expiry', () => {
     expect(provisioner.calls).toEqual([]);
     expect(await getTenantRouting(ctx, deps)).toMatchObject({ ok: true, value: { expiredCustomDomains: [domain] } });
   });
+  it.each([false, true])('re-adds an expired Vercel name while keeping a provider add-time claim pending (verified=%s)', async (verified) => {
+    const provisioner = new FakeProvisioner({ provider: 'vercel', add: { verified, verification: [] } });
+    const { deps, rows } = harness({ now: boundary, provisioner, rows: [pending({ provider: 'vercel' })] });
+    expect(await addTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+    expect(rows).toMatchObject([{ tenantId: 't-acme', verified: false, providerVerified: false, ownershipVerifiedAt: null, createdAt: boundary }]);
+    expect(provisioner.calls).toEqual([`status:${domain}`, `add:${domain}`]);
+  });
+
+  it('expires an add-time Vercel verified flag without configured DNS or a completed challenge', async () => {
+    let now = createdAt;
+    const provisioner = new FakeProvisioner({ provider: 'vercel', add: { verified: true, verification: [] },
+      status: { verified: true, misconfigured: true, verification: [] } });
+    const { deps, rows } = harness({ provisioner, clock: { nowIso: () => now } });
+    expect(await addTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+    expect(await checkTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+    expect(rows[0]).toMatchObject({ providerVerified: false, ownershipVerifiedAt: null });
+    now = boundary;
+    expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true });
+    expect(rows).toEqual([]);
+  });
+
+  it.each([
+    { name: 'configured DNS', verification: [], misconfigured: false },
+    { name: 'a completed ownership challenge', verification: [TXT_RECORD], misconfigured: true },
+  ])('keeps Vercel ownership proved by $name', async ({ verification, misconfigured }) => {
+    const provisioner = new FakeProvisioner({ provider: 'vercel', status: { verified: true, misconfigured, verification: [] } });
+    const { deps, rows } = harness({ now: boundary, provisioner, rows: [pending({ provider: 'vercel', verification })] });
+    expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.ownershipVerifiedAt).toBe(boundary);
+  });
+
+  it('rechecks overdue DNS ownership before allowing reclamation', async () => {
+    const provisioner: DomainProvisioner = {
+      provider: 'dns',
+      add: async () => { throw new Error('A proved hostname must not be reattached'); },
+      verify: async () => ok({ verified: false, misconfigured: true, records: [], verification: [],
+        dnsProof: { ownership: true, routing: false, pendingMessage: 'Routing is pending' } }),
+      status: async () => { throw new Error('DNS ownership uses its token challenge'); },
+      remove: async () => ok(undefined),
+    };
+    const { deps, rows } = harness({ now: boundary, provisioner,
+      rows: [pending({ provider: 'dns', ownershipToken: 'existing-token' })] });
+    expect(await addTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(rows[0]).toMatchObject({ tenantId: 't-globex', ownershipVerifiedAt: boundary, verified: false });
+  });
+
+  it('hides an old expiry notice after re-add, verification and hand removal', async () => {
+    const provisioner = new FakeProvisioner({ provider: 'vercel', status: { verified: true, misconfigured: false, verification: [] } });
+    const { deps, rows } = harness({ now: boundary, provisioner, rows: [pending({ tenantId: 't-acme' })] });
+    await runTenantDomainChecks(deps);
+    expect(await getTenantRouting(ctx, deps)).toMatchObject({ ok: true, value: { expiredCustomDomains: [domain] } });
+    expect(await addTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+    expect(await checkTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+    expect(await removeTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+    expect(rows).toEqual([]);
+    expect(await getTenantRouting(ctx, deps)).toMatchObject({ ok: true, value: { expiredCustomDomains: [] } });
+  });
+
+  it('renews its own expired entry when all six slots are occupied', async () => {
+    const { deps, rows } = harness({ now: boundary, rows: [pending({ tenantId: 't-acme' }), ...Array.from({ length: 5 }, (_, index) =>
+      pending({ id: `slot-${String(index)}`, tenantId: 't-acme', domain: `slot-${String(index)}.example.net`, verified: true }))] });
+    expect(await getTenantRouting(ctx, deps)).toMatchObject({ ok: true, value: { canAddCustomDomain: true } });
+    expect(await addTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+    expect(rows).toHaveLength(6);
+    expect(rows.find((row) => row.domain === domain)?.createdAt).toBe(boundary);
+  });
+
+  it('does not detach a replacement when an old manual removal reaches the host lock late', async () => {
+    const provisioner = new FakeProvisioner();
+    const { deps, rows } = harness({ now: boundary, provisioner, rows: [pending({ provider: 'vercel' })] });
+    const repository = deps.tenantDomains;
+    const reached = deferred();
+    const release = deferred();
+    let calls = 0;
+    deps.tenantDomains = { ...repository, withHostLock: async (name, operation) => {
+      if (calls++ === 0) { reached.resolve(); await release.promise; }
+      return repository.withHostLock(name, operation);
+    } };
+    const removing = removeTenantDomain({ identity: { ...identity, tenantId: 't-globex' } }, { domain }, deps);
+    await reached.promise;
+    try {
+      expect(await addTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+    } finally { release.resolve(); }
+    expect(await removing).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(provisioner.calls.some((call) => call.startsWith('remove:'))).toBe(false);
+    expect(rows[0]?.tenantId).toBe('t-acme');
+  });
+
+  it('serializes a new provider attachment behind a manual detach already in progress', async () => {
+    const provisioner = new FakeProvisioner();
+    const reached = deferred();
+    const release = deferred();
+    vi.spyOn(provisioner, 'remove').mockImplementation(async (name) => {
+      provisioner.calls.push(`remove:${name}`);
+      reached.resolve();
+      await release.promise;
+      return ok(undefined);
+    });
+    const { deps, rows } = harness({ now: boundary, provisioner, rows: [pending({ provider: 'vercel' })] });
+    const repository = deps.tenantDomains;
+    const queued = deferred();
+    let attempts = 0;
+    deps.tenantDomains = { ...repository, withHostLock: async (name, operation) => {
+      if (attempts++ > 0) queued.resolve();
+      return repository.withHostLock(name, operation);
+    } };
+    const removing = removeTenantDomain({ identity: { ...identity, tenantId: 't-globex' } }, { domain }, deps);
+    await reached.promise;
+    const adding = addTenantDomain(ctx, { domain }, deps);
+    await queued.promise;
+    try { expect(provisioner.calls).toEqual([`remove:${domain}`]); } finally { release.resolve(); }
+    expect(await removing).toMatchObject({ ok: true });
+    expect(await adding).toMatchObject({ ok: true });
+    expect(provisioner.calls).toEqual([`remove:${domain}`, `add:${domain}`]);
+    expect(rows[0]?.tenantId).toBe('t-acme');
+  });
+
+  it('keeps the scheduled expiry limit when time crosses another deadline during a check', async () => {
+    let now = boundary;
+    const later = new Date(Date.parse(createdAt) + 1).toISOString();
+    const provisioner = new FakeProvisioner();
+    vi.spyOn(provisioner, 'status').mockImplementation(async () => {
+      now = new Date(Date.parse(boundary) + 1).toISOString();
+      return ok({ verified: false, misconfigured: true, verification: [], records: [] });
+    });
+    const { deps, rows, events } = harness({ provisioner, clock: { nowIso: () => now }, rows: [
+      ...Array.from({ length: 25 }, (_, index) => pending({ id: `expired-${String(index)}`, tenantId: 't-acme', domain: `expired-${String(index)}.example.net` })),
+      pending({ id: 'later', provider: 'vercel', createdAt: later }),
+    ] });
+    await runTenantDomainChecks(deps);
+    expect(events.filter((event) => event.detail === 'pending_expired')).toHaveLength(25);
+    expect(rows.map((row) => row.id)).toEqual(['later']);
+  });
+
+  it('continues the sweep and live checks after one expiry database error', async () => {
+    const { deps, rows } = harness({ now: boundary, rows: [pending(),
+      pending({ id: 'expired-two', domain: 'other.example.net' }),
+      pending({ id: 'fresh', provider: 'vercel', createdAt: boundary, domain: 'fresh.example.net' })] });
+    const repository = deps.tenantDomains;
+    let failed = false;
+    deps.tenantDomains = { ...repository, withHostLock: (name, operation) => {
+      if (!failed) { failed = true; return Promise.reject(new Error('Synthetic database failure')); }
+      return repository.withHostLock(name, operation);
+    } };
+    expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { failed: 1, checked: 1 } });
+    expect(rows.map((row) => row.id)).toEqual(['expired', 'fresh']);
+  });
+
 });

@@ -2198,6 +2198,23 @@ A Stripe status code of 403, `permission_denied` code, or message containing
 failures are `error`, with Stripe's message. `allOk` is true only when every row is
 `ok`. Listing Webhook Endpoints alone does not prove create/delete access.
 
+## Cancelling one subscription
+
+There is no standalone staff cancellation action in Studio, the CLI or the API.
+Staff cancel one subscription in the Stripe Dashboard. Removing a member also
+cancels subscriptions but erases personal data, so it is not an alternative to
+this action. A full refund cancels a subscription only under the existing
+refund-webhook conditions; revoking a grant does not stop provider billing.
+
+The [single-subscription cancellation proposal](staff-subscription-cancellation.md)
+records the smallest durable-operation schema needed for #890, the shared payment
+port extension and the current access consequences. It is design only under the
+no-migration constraint, not an available feature. In particular, immediate
+provider cancellation does not unconditionally remove access immediately:
+webhook processing bounds an unexpired finite grant by the recorded paid period
+and any earlier reported termination, leaves lifetime access unchanged and does
+not revive an expired grant. No access-computation change is proposed.
+
 ## Staff refunds
 
 Owners and admins refund a paid order from Studio or `order refund` with the

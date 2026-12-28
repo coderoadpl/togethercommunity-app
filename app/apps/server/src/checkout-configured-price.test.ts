@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { checkoutSnapshots, orders, productGrants, productPrices, products, tenants, tenantSecrets, user } from '#adapters/db/schema.js';
+import { checkoutSnapshots, coupons, orders, productGrants, productPrices, products, tenants, tenantSecrets, user } from '#adapters/db/schema.js';
 import { API_PATHS, TENANT_HEADER } from '#core/contract/index.js';
 import { ok } from '#core/domain/index.js';
 
@@ -39,7 +39,7 @@ beforeAll(async () => {
 });
 afterAll(async () => { await database?.close(); });
 
-const checkout = async (priceCents: number, price: 'paid' | 'free' | 'inactive' | 'imported' | 'missing' | 'recurring' = 'paid', physical = false) => {
+const checkout = async (priceCents: number, price: 'paid' | 'free' | 'inactive' | 'imported' | 'missing' | 'recurring' = 'paid', physical = false, extra: Record<string, unknown> = {}) => {
   fixture += 1;
   const productId = `00000000-0000-4000-8000-${String(fixture).padStart(12, '0')}`;
   await database.db.insert(products).values({ id: productId, tenantId: 'acme', type: physical ? 'physical' : 'course', slug: `guide-${String(fixture)}`, title: 'Guide', description: '', priceCents, currency: 'PLN', published: true, accessItems: [], vatRate: 23, deliveryMethod: physical ? 'shipping' : 'pickup', createdAt: at });
@@ -47,7 +47,7 @@ const checkout = async (priceCents: number, price: 'paid' | 'free' | 'inactive' 
   const before = calls.length;
   const response = await buildApp(deps).request(`${baseUrl}${API_PATHS.checkoutSession}`, {
     method: 'POST', headers: { [TENANT_HEADER]: 'acme', 'content-type': 'application/json' },
-    body: JSON.stringify({ productId, email: 'buyer@example.test', language: 'en', termsAccepted: true, ...(physical ? { shipping: { rateId: 'courier' } } : {}) }),
+    body: JSON.stringify({ productId, email: 'buyer@example.test', language: 'en', termsAccepted: true, ...(physical ? { shipping: { rateId: 'courier' } } : {}), ...extra }),
   });
   const body: unknown = await response.json();
   return { productId, status: response.status, body, payment: calls.slice(before) };
@@ -100,4 +100,22 @@ it('refuses an unknown checkout currency at the HTTP boundary', async () => {
   });
   expect(response.status).toBe(400);
   expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation' } });
+});
+
+it.each([50, 100])('calculates a %s percent coupon from the configured price', async (value) => {
+  const code = `SAVE${String(value)}`;
+  await database.db.insert(coupons).values({ id: code, tenantId: 'acme', code, kind: 'percent', value, scope: { kind: 'all' }, appliesTo: 'one_time', createdAt: at });
+  const result = await checkout(0, 'paid', false, { couponCode: code });
+  expect(result).toMatchObject({ status: 200, body: { ok: true, data: { coupon: { originalCents: 4900, discountCents: value === 100 ? 4900 : 2450, finalCents: value === 100 ? 0 : 2450 } } } });
+  const snapshots = await database.db.select().from(checkoutSnapshots);
+  expect(snapshots.find((snapshot) => snapshot.lines[0]?.productId === result.productId)?.lines[0])
+    .toMatchObject({ grossCents: 4900, netCents: 3984, vatCents: 916, vatRate: 23 });
+  const recorded = await database.db.select().from(orders).where(eq(orders.productId, result.productId));
+  if (value === 100) {
+    expect(result.payment).toEqual([]);
+    expect(recorded).toMatchObject([{ status: 'paid', amountCents: 0, discountCents: 4900 }]);
+  } else {
+    expect(result.payment).toMatchObject([{ priceCents: 4900 }]);
+    expect(recorded).toEqual([]);
+  }
 });

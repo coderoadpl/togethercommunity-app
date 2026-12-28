@@ -112,7 +112,7 @@ const completedEvent = (overrides?: {
     subscriptionId: overrides?.subscriptionId ?? null,
     paymentIntentId: overrides?.paymentIntentId ?? 'pi-1',
     invoiceId: overrides?.invoiceId ?? null,
-    amountTotalCents: overrides?.amountTotalCents ?? null,
+    amountTotalCents: overrides?.amountTotalCents ?? (overrides?.priceId === 'price-monthly' ? 2900 : 4900),
     discountTotalCents: overrides?.discountTotalCents ?? null,
     metadata: {
       tenantId: overrides?.tenantId ?? 'tenant-a',
@@ -208,7 +208,7 @@ const harness = (
   const warnings: string[] = [];
   const errors: string[] = [];
   const subscriptions = new Map<string, MemberSubscription>();
-  const prices = options.prices ?? [];
+  const prices = options.prices ?? [{ ...monthlyPrice(tenantA.id), id: 'price-one-time', kind: 'one_time' as const, interval: null, amountCents: 4900 }];
   const sent: string[] = [];
   const enrollmentEmails: { id: string; tenantId: string | null; to: string; payload: EmailOutboxPayload }[] = [];
   const queued: { to: string; payload: EmailOutboxPayload }[] = [];
@@ -688,7 +688,7 @@ const couponHarness = (
   } = {},
 ) => {
   const price = options.price;
-  const h = harness({ prices: price === undefined ? [] : [price] });
+  const h = harness(price === undefined ? {} : { prices: [price] });
   const coupon: Coupon = {
     id: 'coupon-1',
     tenantId: tenantA.id,
@@ -1292,7 +1292,7 @@ describe('fulfillStripeWebhook', () => {
   });
 
   it('fulfills a session that required no payment', async () => {
-    const h = harness();
+    const h = harness({ prices: [{ ...monthlyPrice(tenantA.id), kind: 'one_time', interval: null, amountCents: 0 }] });
 
     const fulfilled = await fulfillStripeWebhook(
       tenantA,
@@ -1374,6 +1374,7 @@ describe('fulfillStripeWebhook', () => {
     const event = completedEvent({
       checkoutConsentCaptureId: 'coupon-capture',
       id: 'event-coupon',
+      amountTotalCents: 2450,
       objectId: 'cs-coupon',
       couponCheckoutSessionId: 'coupon-session-1',
     });
@@ -1446,7 +1447,7 @@ describe('fulfillStripeWebhook', () => {
 
   it('refuses a free coupon checkout once the redemption limit is consumed', async () => {
     const h = couponHarness({
-      coupon: { maxRedemptions: 1 },
+      coupon: { value: 100, maxRedemptions: 1 },
       session: {
         providerSessionId: null,
         originalCents: 4900,
@@ -1472,7 +1473,7 @@ describe('fulfillStripeWebhook', () => {
     expect(await fulfillStripeWebhook(tenantA, freeEvent('evt-free-2', 'second@example.com'), h.deps))
       .toEqual({
         ok: false,
-        error: { code: 'validation', message: 'Coupon redemption limit reached' },
+        error: { code: 'validation', message: 'A payment-free checkout requires a full validated discount or zero configured prices' },
       });
     expect(h.grants.size).toBe(1);
     expect(h.orders).toHaveLength(1);
@@ -1481,7 +1482,7 @@ describe('fulfillStripeWebhook', () => {
 
   it('refuses a free coupon checkout when the coupon was archived after its payment page opened', async () => {
     const h = couponHarness({
-      coupon: { status: 'archived' },
+      coupon: { value: 100, status: 'archived' },
       session: { providerSessionId: null, originalCents: 4900, discountCents: 4900, finalCents: 0 },
     });
     const event = completedEvent({
@@ -1490,7 +1491,7 @@ describe('fulfillStripeWebhook', () => {
 
     expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual({
       ok: false,
-      error: { code: 'validation', message: 'Coupon redemption limit reached' },
+      error: { code: 'validation', message: 'A payment-free checkout requires a full validated discount or zero configured prices' },
     });
     expect(h.grants.size).toBe(0);
     expect(h.orders).toHaveLength(0);
@@ -1501,16 +1502,16 @@ describe('fulfillStripeWebhook', () => {
     const h = couponHarness({
       price: monthlyPrice('tenant-a'),
       coupon: { status: 'archived', value: 100, appliesTo: 'recurring', recurringDuration: 'forever' },
-      session: { originalCents: 4900, discountCents: 4900, finalCents: 0 },
+      session: { originalCents: 2900, discountCents: 2900, finalCents: 0 },
     });
     const event = completedEvent({
       id: 'evt-free-sub-archived', objectId: 'cs-coupon', priceId: 'price-monthly', subscriptionId: 'sub-free-archived',
-      invoiceId: 'in-free-archived-1', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 0, discountTotalCents: 4900,
+      invoiceId: 'in-free-archived-1', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 0, discountTotalCents: 2900,
     });
 
     expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual({
       ok: false,
-      error: { code: 'validation', message: 'Coupon redemption limit reached' },
+      error: { code: 'validation', message: 'A payment-free checkout requires a full validated discount or zero configured prices' },
     });
     expect(h.grants.size).toBe(0);
     expect(h.orders).toHaveLength(0);
@@ -3367,7 +3368,7 @@ describe('checkout stock commit in the payment webhook', () => {
   });
 
   it('records a cancelled order paid with zero without a refund job', async () => {
-    const h = harness({ productType: 'physical' });
+    const h = harness({ productType: 'physical', prices: [{ ...monthlyPrice(tenantA.id), kind: 'one_time', interval: null, amountCents: 0 }] });
     const stock = createStockRepositoryFake();
     stock.track(tenantA.id, 'product-1', 0);
     h.deps.stock = stock.repository;
@@ -4352,7 +4353,7 @@ it.each(['stripe', 'simulated'] as const)('binds an unbound checkout snapshot to
 
 it('records a direct coupon redemption for the email collected by Stripe', async () => {
   const h = couponHarness({ session: { memberEmail: null } });
-  const event = completedEvent({ id: 'event-direct-coupon', objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', email: 'direct-buyer@example.com' });
+  const event = completedEvent({ amountTotalCents: 2450, id: 'event-direct-coupon', objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', email: 'direct-buyer@example.com' });
   expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
   expect(h.orders).toMatchObject([{ couponId: h.coupon.id, amountCents: 2450, discountCents: 2450 }]);
   expect(h.redemptions).toMatchObject([{ couponId: h.coupon.id, email: 'direct-buyer@example.com', discountCents: 2450 }]);

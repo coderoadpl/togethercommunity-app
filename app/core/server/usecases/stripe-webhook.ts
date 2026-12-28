@@ -316,6 +316,7 @@ const couponStillAttributable = async (
   context: CouponPaymentContext,
   snapshot: CheckoutSnapshot | null,
   deps: StripeWebhookDeps,
+  requiredDiscountCents?: number,
 ): Promise<boolean> => {
   if (
     deps.coupons === undefined ||
@@ -344,7 +345,8 @@ const couponStillAttributable = async (
       clock: deps.clock,
     },
   );
-  return validated.ok;
+  return validated.ok && (requiredDiscountCents === undefined ||
+    (validated.value.breakdown.discountCents === requiredDiscountCents && validated.value.breakdown.finalCents === 0));
 };
 
 const providerObjectIdsForCheckout = (
@@ -629,20 +631,23 @@ const applyCheckoutCompleted = async (
       ? nextPeriodEnd(deps.clock.nowIso(), price.interval ?? 'month')
       : null;
   const couponContext = event.mode === 'test' ? null : await couponPaymentContext(tenant, event, deps);
-  if (event.checkoutSession.amountTotalCents === 0 || event.checkoutSession.paymentStatus === 'no_payment_required') {
-    if (event.checkoutSession.amountTotalCents !== 0) return err(validation('A payment-free checkout must have a zero total'));
+  const amountCents = event.checkoutSession.amountTotalCents ?? couponContext?.session.finalCents ??
+    (snapshot === null ? price?.amountCents : snapshot.lines.reduce((sum, line) => sum + line.grossCents, 0) - (event.checkoutSession.discountTotalCents ?? 0));
+  if (amountCents === undefined) return err(validation('Checkout total is missing'));
+  if (amountCents === 0 || event.checkoutSession.paymentStatus === 'no_payment_required') {
+    if (amountCents !== 0) return err(validation('A payment-free checkout must have a zero total'));
     const lines = snapshot === null ? [{
       productId: metadata.productId,
       ...(price === null ? {} : { priceId: price.id }),
       grossCents: couponContext?.session.originalCents ?? event.checkoutSession.discountTotalCents ?? 0,
     }] : productLines(snapshot.lines);
-    const currency = snapshot?.currency ?? price?.currency ?? '';
+    const currency = snapshot?.currency ?? price?.currency ?? couponContext?.session.currency ?? (await deps.products.findById(tenant.id, metadata.productId))?.currency ?? '';
     const evidence = await verifyCheckoutPriceEvidence(tenant.id, lines, currency, deps.prices);
     if (!evidence.ok) return evidence;
     const grossCents = lines.reduce((sum, line) => sum + line.grossCents, 0);
     if (grossCents > 0 && (couponContext === null || couponContext.session.finalCents !== 0 ||
       couponContext.session.originalCents !== grossCents || couponContext.session.discountCents !== grossCents ||
-      event.checkoutSession.discountTotalCents !== grossCents || !await couponStillAttributable(tenant, couponContext, snapshot, deps))) {
+      event.checkoutSession.discountTotalCents !== grossCents || !await couponStillAttributable(tenant, couponContext, snapshot, deps, grossCents))) {
       return err(validation('A payment-free checkout requires a full validated discount or zero configured prices'));
     }
   }
@@ -733,10 +738,7 @@ const applyCheckoutCompleted = async (
         priceId: price?.id ?? null,
         kind: price?.kind ?? 'one_time',
         status: 'paid',
-        amountCents:
-          event.checkoutSession.amountTotalCents ??
-          couponContext?.session.finalCents ??
-          (snapshot === null ? price?.amountCents ?? 0 : snapshot.lines.reduce((sum, line) => sum + line.grossCents, 0) - (event.checkoutSession.discountTotalCents ?? 0)),
+        amountCents,
         currency:
           snapshot?.currency ??
           couponContext?.session.currency ??

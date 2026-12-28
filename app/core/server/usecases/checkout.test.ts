@@ -439,6 +439,7 @@ describe('createCheckoutSession', () => {
         productId: 'product-1',
         productName: 'Course One',
         priceCents: 4900,
+        priceId: oneTimePrice.id,
         currency: 'PLN',
         successUrl:
           'https://alpha.example.com/checkout/product-1?status=success&purchase_kind=one_time&session_id={CHECKOUT_SESSION_ID}',

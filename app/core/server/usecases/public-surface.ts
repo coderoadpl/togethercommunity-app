@@ -8,6 +8,7 @@ import {
   ok,
   publicSpaceEventRefSchema,
   publicSpaceThreadInputSchema,
+  resolveSellableOneTimePrice,
   toAnonymousSpaceEvent,
   validation,
   type AppError,
@@ -181,7 +182,9 @@ export const getPublicCourseStructure = async (
     product === undefined ? Promise.resolve([]) : deps.prices.listActiveByProducts(tenant.id, [product.id]),
     deps.tenants.findSettings(tenant.id),
   ]);
-  const price = prices[0];
+  const resolution = resolveSellableOneTimePrice(prices, undefined, product?.currency);
+  const price = resolution.kind === 'selected' ? resolution.price
+    : prices.length === 1 && prices[0]?.kind === 'recurring' ? prices[0] : undefined;
   return ok({
     ...buildCourseStructure(
       course,
@@ -196,11 +199,11 @@ export const getPublicCourseStructure = async (
       imageUrl: course.imageUrl,
       salesUrl: course.salesUrl ?? null,
       supportUrl: settings?.supportUrl ?? null,
-      product: product === undefined ? null : {
+      product: product === undefined || price === undefined ? null : {
         id: product.id,
-        priceCents: price?.amountCents ?? product.priceCents,
-        currency: price?.currency ?? product.currency,
-        interval: price?.interval === 'month' || price?.interval === 'year' ? price.interval : null,
+        priceCents: price.amountCents,
+        currency: price.currency,
+        interval: price.interval === 'month' || price.interval === 'year' ? price.interval : null,
       },
     },
   });

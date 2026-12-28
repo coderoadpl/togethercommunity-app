@@ -239,6 +239,11 @@ export const localizeError = (error: unknown, t: Messages): string => {
 
 export const localizePanelError = (error: unknown, t: Messages): string => {
   const code = errorCodeOf(error);
+  if (code === 'validation') {
+    const reason = reasonOf(error);
+    if (reason === 'api_key_name_reserved') return t.errors.apiKeyNameReserved;
+    if (reason === 'api_key_name_in_use') return t.errors.apiKeyNameInUse;
+  }
   return code === null ? t.errors.messageUnknown : localizeErrorCodeForPanel(code, t);
 };
 

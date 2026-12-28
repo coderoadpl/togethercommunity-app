@@ -23,6 +23,9 @@ export const IMPORT_API_KEY_MAX_LIFETIME_MS = IMPORT_API_KEY_MAX_LIFETIME_DAYS *
 export const isImportApiKeyScope = (scope: TenantApiKeyScope): boolean =>
   scope === 'import:content' || scope === 'import:users';
 
+export const isReservedTenantApiKeyName = (name: string): boolean =>
+  name === 'staff-refunds' || name === 'payment-event-rejections';
+
 export const tenantApiKeySchema = z.object({
   id: z.string(),
   tenantId: z.string(),

@@ -4,6 +4,7 @@ import {
   err,
   integrationNotConfigured,
   isTransactionalSuppressionReason,
+  isReservedTenantApiKeyName,
   m2mTransactionalMessageInputSchema,
   normalizeEmail,
   notFound,
@@ -200,6 +201,7 @@ export const getM2mTransactionalMessage = async (
 ) => {
   const tenantId = authorizeRequiredTenant(ctx, 'transactional:message:read');
   if (!tenantId.ok) return tenantId;
+  if (isReservedTenantApiKeyName(apiKey.name)) return err(notFound('Transactional message was not found'));
   const send = await deps.sends.findById(tenantId.value, 'transactional', input.id);
   if (send === null || send.sourceApp !== apiKey.name) return err(notFound('Transactional message was not found'));
   const events = await deps.events.listByRef(tenantId.value, 'transactional', input.id);

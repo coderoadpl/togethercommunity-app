@@ -28,6 +28,11 @@ describe.each([['en', en], ['pl', pl]] as const)('DNS messages in %s', (_languag
 });
 
 describe('localizeError', () => {
+  it.each([en, pl])('explains key name refusals in the panel language', (t) => {
+    expect(localizePanelError({ appError: { code: 'validation', details: { reason: 'api_key_name_reserved' } } }, t)).toBe(t.errors.apiKeyNameReserved);
+    expect(localizePanelError({ appError: { code: 'validation', details: { reason: 'api_key_name_in_use' } } }, t)).toBe(t.errors.apiKeyNameInUse);
+  });
+
   it('keeps the generic panel message for draft refusal reasons and error codes', () => {
     const otherReason = { appError: { code: 'validation', details: { productDraftRefusal: 'orders' } } };
     const otherCode = { appError: { code: 'internal', details: { productDraftRefusal: 'orders' } } };

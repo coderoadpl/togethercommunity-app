@@ -90,6 +90,33 @@ describe('createTenantApiKey', () => {
     expect('keyHash' in result.value.apiKey).toBe(false);
   });
 
+  it.each(['staff-refunds', 'payment-event-rejections'])('requires an application-owned key name (%s)', async (name) => {
+    const h = harness();
+    expect(await createTenantApiKey(ctx('owner'), { name }, h.deps)).toMatchObject({
+      ok: false, error: { code: 'validation', details: { reason: 'api_key_name_reserved' } },
+    });
+    expect(h.rows).toEqual([]);
+  });
+
+  it('requires a distinct name among active keys in the workspace', async () => {
+    const h = harness();
+    expect((await createTenantApiKey(ctx('owner'), { name: 'example' }, h.deps)).ok).toBe(true);
+    expect(await createTenantApiKey(ctx('owner'), { name: ' example ' }, h.deps)).toMatchObject({
+      ok: false, error: { code: 'validation', details: { reason: 'api_key_name_in_use' } },
+    });
+    expect(h.rows).toHaveLength(1);
+  });
+
+  it.each([
+    { tenantId: 't1', revokedAt: NOW, expiresAt: null },
+    { tenantId: 't1', revokedAt: null, expiresAt: NOW },
+    { tenantId: 't2', revokedAt: null, expiresAt: null },
+  ])('allows a name after revocation or expiry and in another workspace ($tenantId, $revokedAt, $expiresAt)', async (overrides) => {
+    const h = harness([{ id: 'existing', name: 'example', keyHash: 'hash', scopes: null, createdAt: NOW, ...overrides }]);
+    expect((await createTenantApiKey(ctx('owner'), { name: 'example' }, h.deps)).ok).toBe(true);
+    expect(h.rows).toHaveLength(2);
+  });
+
   it('creates a key limited to transactional e-mail', async () => {
     const h = harness();
     const result = await createTenantApiKey(ctx('owner'), {

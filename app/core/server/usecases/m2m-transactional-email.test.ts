@@ -17,7 +17,7 @@ import {
 } from '../testing/marketing-fakes.js';
 import type { Ctx } from '../context.js';
 import type { ApiKeyRateLimitRepository } from '../ports.js';
-import { sendM2mTransactionalMessage, type M2mTransactionalEmailDeps } from './m2m-transactional-email.js';
+import { getM2mTransactionalMessage, sendM2mTransactionalMessage, type M2mTransactionalEmailDeps } from './m2m-transactional-email.js';
 
 const NOW = '1998-08-10T10:15:30.000Z';
 
@@ -103,6 +103,29 @@ const harness = (options: { transport?: boolean; perMinute?: number; perDay?: nu
 };
 
 describe('transactional M2M e-mail', () => {
+  it.each(['staff-refunds', 'payment-event-rejections', 'orders-app'])('reads only application-owned message sources (%s)', async (name) => {
+    const key = { ...apiKey(), id: 'existing-duplicate', name };
+    const send = {
+      id: 'message', tenantId: 'tenant-1', kind: 'transactional' as const, recipient: 'buyer@example.test',
+      sourceKind: 'm2m-transactional' as const, subject: 'Receipt', source: 'm2m-transactional', sourceApp: name,
+      status: 'sent' as const, skipReason: null, failureCode: null, failureMessage: null, deliveryStatus: null,
+      deliveryOccurredAt: null, transport: 'tenant-ses' as const, campaignId: null, campaignName: null,
+      sesMessageId: null, createdAt: NOW, sentAt: NOW,
+    };
+    const result = await getM2mTransactionalMessage(ctx(key), key, { id: send.id }, {
+      sends: {
+        findById: async () => send,
+        listPage: async () => ({ sends: [], nextCursor: null }),
+        listByEmailAcrossKinds: async () => [],
+        listForMember: async () => [],
+      },
+      events: new InMemoryEmailEventRepository(),
+    });
+    expect(result).toEqual(name === 'orders-app'
+      ? { ok: true, value: { send, events: [] } }
+      : { ok: false, error: { code: 'not_found', message: 'Transactional message was not found' } });
+  });
+
   it('refuses blocked inherited mail before enqueueing', async () => {
     const h = harness();
     h.deps.transports.resolveFirst = async () => ({ outcome: 'blocked' });

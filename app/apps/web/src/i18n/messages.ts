@@ -578,6 +578,8 @@ export interface Messages {
     messageImpersonationReadOnly: string;
     messageNotFound: string;
     messageValidation: string;
+    apiKeyNameReserved: string;
+    apiKeyNameInUse: string;
     messageConflict: string;
     messageTenantNotFound: string;
     messageIntegrationNotConfigured: string;

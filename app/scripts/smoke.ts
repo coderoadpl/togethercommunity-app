@@ -741,6 +741,9 @@ const driveCli = async (port: number, homes: string[]): Promise<void> => {
     data: {
       object: {
         id: sessionId,
+        amount_total: 1234,
+        currency: 'pln',
+        payment_status: 'paid',
         customer_details: { email: 'stripe-smoke@together.dev' },
         metadata: {
           tenantId: 'tenant-acme',

@@ -318,7 +318,10 @@ const preserveOverdueOwnership = async (row: TenantDomain, deps: TenantDomainDep
     ? await deps.provisioner.verify(row.domain, { ownershipToken: row.ownershipToken ?? '', signal: deadline })
     : await deps.provisioner.status(row.domain, { signal: deadline });
   if (!observed.ok) return observed;
-  if (deadline.aborted) return err(appError('unavailable', 'The domain ownership check could not be completed.'));
+  if (deadline.aborted || (row.provider === 'dns' && (observed.value.dnsProof === undefined ||
+    (!observed.value.dnsProof.ownership && observed.value.dnsProof.pendingMessage === DNS_DOMAIN_REASONS.unavailable)))) {
+    return err(appError('unavailable', 'The domain ownership check could not be completed.'));
+  }
   const proved = row.provider === 'dns' ? observed.value.dnsProof?.ownership === true
     : observed.value.verified && (!observed.value.misconfigured || (row.verification.length > 0 && observed.value.verification.length === 0));
   if (proved) {

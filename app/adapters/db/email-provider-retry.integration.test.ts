@@ -1,9 +1,9 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, lt, lte, notInArray, or, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import pg from 'pg';
 import * as emailDomain from '#core/domain/email-outbox.js';
 
-import { AUTH_BEARING_EMAIL_KINDS, emailOutboxPayloadSchema, emailSendError, err, internal, ok, type EmailOutboxPayload, type EmailSendFailure, type TransactionalEmailTransport } from '#core/domain/index.js';
+import { AUTH_BEARING_EMAIL_KINDS, REDACTED_AUTH_EMAIL_KINDS, EMAIL_TERMINAL_NEXT_ATTEMPT, EMAIL_USEFUL_AGE_MS_BY_KIND, emailOutboxPayloadSchema, emailSendError, err, internal, ok, type EmailOutboxPayload, type EmailSendFailure, type TransactionalEmailTransport } from '#core/domain/index.js';
 import { emailDeadline } from '#core/server/usecases/email-outbox-policy.js';
 import type { EmailPort, TransactionalEmailSender } from '#core/server/ports.js';
 import { createLayeredTransactionalEmailSender } from '#core/server/usecases/layered-transactional-email.js';
@@ -179,14 +179,24 @@ describe('set-based provider route deferral', () => {
       await expect(createEmailOutboxRepository(database.db).deferTenant('retry-a', { now: NOW, nextAttemptAt: '2026-09-09T11:00:00.000Z', attemptsCap: 5, tenantTransportRequired: false })).rejects.toThrow();
       captureUpdate = undefined;
       if (statement === undefined) throw new Error('Missing deferral statement');
-      const previous = statement.text.replace(' = any(array(', ' in (').replace('for update skip locked))', 'for update skip locked)');
-      expect(previous).not.toBe(statement.text);
+      const age = sql`case ${sql.join(Object.entries(EMAIL_USEFUL_AGE_MS_BY_KIND).map(([kind, milliseconds]) => sql`when ${emailOutbox.kind} = ${kind} then ${milliseconds}::double precision`), sql` `)} end`;
+      const deadline = sql`${emailOutbox.createdAt} + (${age} * interval '1 millisecond')`;
+      const due = database.db.select({ id: emailOutbox.id }).from(emailOutbox).where(and(
+        eq(emailOutbox.tenantId, 'retry-a'), lte(emailOutbox.nextAttemptAt, NOW), lt(emailOutbox.attempts, 2_147_483_647),
+        notInArray(emailOutbox.kind, REDACTED_AUTH_EMAIL_KINDS), notInArray(emailOutbox.kind, AUTH_BEARING_EMAIL_KINDS),
+        sql`${deadline} > ${NOW}::timestamptz`, eq(emailOutbox.tenantTransportRequired, false),
+        or(eq(emailOutbox.status, 'queued'), and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, 5), lt(emailOutbox.nextAttemptAt, EMAIL_TERMINAL_NEXT_ATTEMPT))),
+      )).for('update', { skipLocked: true });
+      const previous = database.db.update(emailOutbox).set({
+        nextAttemptAt: sql`least(${'2026-09-09T11:00:00.000Z'}::timestamptz, ${deadline})`, status: 'queued',
+        cleanThroughAttempt: sql`case when ${emailOutbox.status} = 'failed' then null else ${emailOutbox.cleanThroughAttempt} end`,
+      }).where(and(eq(emailOutbox.tenantId, 'retry-a'), inArray(emailOutbox.id, due))).toSQL();
       await client.query('begin');
       await client.query(statement.text, statement.values);
       const actual = await client.query('select * from email_outbox order by id');
       await client.query('rollback');
       await client.query('begin');
-      await client.query(previous, statement.values);
+      await client.query(previous.sql, previous.params);
       const reference = await client.query('select * from email_outbox order by id');
       expect(actual.rows).toEqual(reference.rows);
     } finally {

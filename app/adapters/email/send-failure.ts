@@ -14,17 +14,21 @@ const failedBeforeSubmission = (value: unknown): boolean => {
 export const sesSendFailure = (value: unknown): EmailSendFailure => {
   const status = field(field(value, '$metadata'), 'httpStatusCode');
   if (typeof status === 'number' && status >= 500) return { kind: 'ambiguous' };
+  if (status === 408 || ['TimeoutError', 'RequestTimeout', 'RequestTimeoutException', 'AbortError'].includes(String(field(value, 'name')))) return { kind: 'ambiguous' };
   if (status === 401) return { kind: 'blocked', scope: 'account' };
   if (['AccessDenied', 'AccessDeniedException'].includes(String(field(value, 'name')))) return { kind: 'blocked', scope: 'message' };
-  if (['AuthFailure', 'InvalidSignatureException', 'EventDestinationDoesNotExistException', 'RequestExpired'].includes(String(field(value, 'name')))) return { kind: 'blocked', scope: 'account' };
+  if (['AuthFailure', 'InvalidSignatureException', 'EventDestinationDoesNotExistException', 'RequestExpired', 'RequestInTheFuture', 'RequestTimeTooSkewed'].includes(String(field(value, 'name')))) return { kind: 'blocked', scope: 'account' };
   const classified = classifySesSendError(value);
-  if (classified.kind === 'throttled') return { kind: 'retry_later', reason: classified.scope === 'daily_quota' ? 'daily_quota' : 'rate', scope: 'account' };
-  if (status === 429) {
+  const sdkThrottling = ['BandwidthLimitExceeded', 'EC2ThrottledException', 'LimitExceededException', 'PriorRequestNotComplete',
+    'ProvisionedThroughputExceededException', 'RequestLimitExceeded', 'RequestThrottled', 'RequestThrottledException', 'SlowDown',
+    'ThrottledException', 'TransactionInProgressException'].includes(String(field(value, 'name'))) || field(field(value, '$retryable'), 'throttling') === true;
+  if (classified.kind === 'throttled' || sdkThrottling || status === 429) {
     const message = field(value, 'message');
     return { kind: 'retry_later', reason: typeof message === 'string' && message.includes('Daily message quota') ? 'daily_quota' : 'rate', scope: 'account' };
   }
   if (classified.kind === 'blocked') return { kind: 'blocked', scope: 'account' };
   const definiteMessageRejection = ['MessageRejected', 'InvalidParameterValue', SES_PRESEND_VALIDATION_ERROR].includes(String(field(value, 'name')));
+  if (!definiteMessageRejection && (field(value, '$retryable') !== undefined || field(field(value, '$metadata'), 'clockSkewCorrected') === true)) return { kind: 'ambiguous' };
   if (classified.kind === 'rejected' && (status !== 403 || definiteMessageRejection)) return { kind: 'rejected' };
   if (status === 403) return { kind: 'blocked', scope: 'message' };
   if (failedBeforeSubmission(value)) return { kind: 'retry_later', reason: 'connection', scope: 'account' };

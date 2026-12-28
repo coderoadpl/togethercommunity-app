@@ -521,8 +521,11 @@ transaction's level.
   locked through settlement. Recovery selects at most the claim limit with
   `FOR UPDATE SKIP LOCKED` and increments each selected lease once. Every
   recovered row already at the calling cap is prioritized and finalized as
-  `failed` with a failure event in the same transaction, before unrelated cap
-  work. Unselected stale leases stay `sending`. A recovered row of an erased owner that can
+  `failed` in the same transaction, before unrelated cap work. Workspace rows
+  also receive a failure event in that transaction. Platform rows without a
+  workspace have no workspace failure event; their failed outbox projection,
+  aggregate scheduler-run totals and address-free terminal row-ID/code log
+  retain visibility without changing platform-log privacy. Unselected stale leases stay `sending`. A recovered row of an erased owner that can
   still be cancelled is cancelled in the same transaction instead and is not
   claimed again. Two claims of one row therefore never share an attempt count,
   even when processes run with different limits. Waiting provider refusals use

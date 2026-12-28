@@ -184,7 +184,11 @@ including consent confirmations. A transactional message may explicitly override
 Transactional adapters return typed send evidence through the ports. A safe
 refusal waits in `queued` while the message remains eligible; a final age or
 ambiguous-attempt limit still ends it. Studio can show waiting without new
-product text. Each applied failed attempt has its history event. Daily quota waits one hour. Other safe refusals and blocked configuration
+product text. Each applied failed attempt of a workspace row has its history
+event. A platform row without a workspace has no workspace event: an ended send
+is visible in its failed `email_outbox` projection, aggregate scheduler-run totals
+and the terminal log containing only row ID and error code, not recipient text.
+Daily quota waits one hour. Other safe refusals and blocked configuration
 use exponential waits from one minute to 15 minutes; configuration is resolved
 again on each send. Only the first block of a workspace row and its terminal
 failure are logged, not every blocked attempt. All failure logs contain only
@@ -209,6 +213,16 @@ the pool allowance and its accounting do not reset or change.
 | SMTP | Explicit SMTP 4xx; documented daily quota (including Gmail 550 5.4.5 and customer relay 550 5.7.1); proven pre-send connection failure | Authentication required (530), invalid credentials including 535 | Other permanent SMTP message rejection | Timeout or disconnect without an explicit rejection |
 | Resend | HTTP 429, named quota or concurrency refusal, proven pre-send connection failure | Missing, invalid or restricted credentials | Other definite client refusal | HTTP 408 and every HTTP 5xx, lost connection, timeout, invalid success response |
 | Sink | None | None | None | A thrown infrastructure failure follows normal lease recovery |
+
+SES HTTP 408, including an empty error body, and named `TimeoutError`,
+`RequestTimeout`, `RequestTimeoutException` or `AbortError` remain ambiguous even
+when a 4xx response is labeled a client fault. Installed SDK throttling names and
+its explicit throttling trait are clean account refusals, while `RequestInTheFuture`
+and `RequestTimeTooSkewed` are repairable account clock failures. A generic retryable
+trait or clock-correction marker alone does not prove non-acceptance and remains
+ambiguous unless stronger named rejection/block evidence applies. The table-driven
+adapter test covers the installed SES model, retry lists, signing/network failures
+and status fallbacks. Marketing's classifier remains unchanged.
 
 SMTP 5xx replies are protocol rejections, not HTTP server errors. Only worker
 SES sends disable SDK retries; API-process redacted auth mail keeps its current
@@ -254,8 +268,8 @@ far-future due time so an old worker cannot revive an early terminal failure.
 Pending lookups exclude those ended rows even below the attempt cap; they do
 not reduce a workspace's marketing campaign budget. Claims also finalize
 uncertain queued rows already at or above the current cap, even before their
-next due time, with a normal `failed` history entry and no provider call or
-attempt increment. This sweep is bounded by the claim limit and uses row locks
+next due time, with a normal `failed` history entry for workspace rows and no
+provider call or attempt increment. This sweep is bounded by the claim limit and uses row locks
 with `SKIP LOCKED`. Lease recovery also selects at most the claim limit with
 `SKIP LOCKED`; every recovered row already at the cap is finalized in that same
 transaction, ahead of unrelated queued cap work. Unselected stale leases stay

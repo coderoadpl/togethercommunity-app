@@ -50,6 +50,12 @@ const sesSdkCases = [
     ...sesCases(['Error'], undefined, { kind: 'retry_later', reason: 'connection', scope: 'account' }, { code, syscall: 'connect' }),
     ...sesCases(['Error'], undefined, { kind: 'ambiguous' }, { code, syscall: 'read' }),
   ]),
+  ...sesCases(['Error'], undefined, { kind: 'ambiguous' }, { code: 'ERR_HTTP2_STREAM_ERROR', message: 'NGHTTP2_REFUSED_STREAM' }),
+  ...sesCases(['InvalidSignatureException'], 400, { kind: 'blocked', scope: 'account' }, { message: 'Signature expired' }),
+  ...sesCases(['CredentialsProviderError'], undefined, { kind: 'blocked', scope: 'account' }),
+  ...sesCases(['SESServiceException'], 400, { kind: 'rejected' }),
+  ...['Failed to fetch', 'NetworkError when attempting to fetch resource', 'The Internet connection appears to be offline', 'Load failed', 'Network request failed']
+    .flatMap((message) => sesCases(['TypeError'], undefined, { kind: 'ambiguous' }, { message })),
   ...['Resolved credential object is not valid', 'The request is not an instance of `HttpRequest` and cannot be signed',
     'Property `signer` is not resolved for AWS SDK SigV4Auth', 'expected `region` to be configured for `aws.auth#sigv4`']
     .flatMap((message) => sesCases(['Error'], undefined, { kind: 'ambiguous' }, { message })),

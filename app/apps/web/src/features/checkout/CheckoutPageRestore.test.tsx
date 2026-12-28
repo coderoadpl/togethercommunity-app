@@ -529,6 +529,32 @@ describe.each(['single', 'cart'] as const)('%s checkout page shown again by the 
     await sessions.succeed(1);
   });
 
+  it.each(['sold out', 'payment unavailable'] as const)('does not start a session when checkout becomes %s during the locker hold', async (change) => {
+    const { pay, sessions, releaseLookup, view } = await openLockerCheckout(kind);
+    fireEvent.click(pay);
+    await waitFor(() => expect(pay).toBeDisabled());
+    if (change === 'sold out') {
+      server.use(http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: {
+        tenant: { slug: 'acme', name: 'Acme School' }, contentVersion: 2,
+        products: [{ id: ebook, type: 'physical', deliveryMethod: 'shipping', slug: 'poster', title: 'Poster', description: '',
+          coverUrl: null, priceCents: 2500, currency: 'PLN', stock: { tracked: true, soldOut: true, low: true, available: 0 }, maxQuantity: 0,
+          prices: [{ id: 'price-poster', kind: 'one_time', interval: null, amountCents: 2500, currency: 'PLN' }] }],
+      } })));
+      await act(async () => { await view.queryClient.refetchQueries({ queryKey: actions.checkoutOffer(ebook).queryKey }); });
+      if (kind === 'cart') await waitFor(() => expect(screen.getByTestId('checkout-pay-reason')).toHaveTextContent(en.checkout.cartPayBlockedLines));
+      else await waitFor(() => expect(pay).toHaveTextContent(en.checkout.soldOut));
+    } else {
+      server.use(http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
+        stripeConfigured: false, simulatedPaymentsEnabled: false,
+        shippingRates: [{ id: 'locker', label: 'Parcel locker', amountCents: 500, carrier: 'inpost', pickupPoint: 'inpost_locker' }],
+      } })));
+      await act(async () => { await view.queryClient.refetchQueries({ queryKey: actions.publicPaymentConfig.queryKey }); });
+    }
+    await releaseLookup(false);
+    expect(pay).toBeDisabled();
+    expect(sessions.requests).toHaveLength(0);
+  });
+
   it('ignores an older successful session after the form and mutation are reset', async () => {
     const sessions = captureSessions();
     const { pay, email, assign, view } = await openCheckout(kind, { url: hostedUrl });
@@ -808,5 +834,52 @@ describe.each(['single', 'cart'] as const)('%s checkout page shown again by the 
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     expect(screen.getByTestId('card-fields')).toBe(card);
     expect(requests).toHaveLength(1);
+  });
+});
+
+describe('cart checkout readiness', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('abandons a locker hold while a mode change is pending without changing the payable request', async () => {
+    const modeChange = deferred<never>();
+    const changeMode = vi.spyOn(actions.stripeTestSession, 'mutationFn').mockImplementation(() => modeChange.promise);
+    const { pay, sessions, releaseLookup, view } = await openLockerCheckout('cart');
+    act(() => { view.queryClient.setQueryData(actions.publicPaymentConfig.queryKey, {
+      ...view.queryClient.getQueryData(actions.publicPaymentConfig.queryKey), canTest: true, testConfigured: true,
+    }); });
+    fireEvent.click(pay);
+    await waitFor(() => expect(pay).toBeDisabled());
+    const toggle = (await screen.findByTestId('checkout-test-mode-switch')).querySelector('input');
+    if (toggle === null) throw new Error('Checkout mode toggle is missing');
+    fireEvent.click(toggle);
+    await waitFor(() => expect(changeMode).toHaveBeenCalledOnce());
+    await releaseLookup();
+    expect(sessions.requests).toHaveLength(0);
+    expect(pay).toBeDisabled();
+    await act(async () => { modeChange.reject(new Error('Mode change refused')); });
+    await waitFor(() => expect(pay).toBeEnabled());
+    expect(sessions.requests).toHaveLength(0);
+  });
+
+  it('abandons a cart locker hold when same-tick coupon validation becomes pending without changing the request key', async () => {
+    const coupon = deferred<never>();
+    const validate = vi.spyOn(actions.validateCartCouponForCheckout, 'mutationFn').mockImplementation(() => coupon.promise);
+    const { pay, sessions, releaseLookup } = await openLockerCheckout('cart');
+    fireEvent.click(screen.getByTestId('checkout-coupon-reveal'));
+    fireEvent.change(screen.getByTestId('checkout-coupon-input'), { target: { value: 'SAVE' } });
+    const apply = screen.getByTestId('checkout-coupon-apply');
+    const form = pay.closest('form');
+    if (form === null) throw new Error('Checkout form is missing');
+    act(() => { fireEvent.submit(form); fireEvent.click(apply); });
+    await waitFor(() => expect(validate).toHaveBeenCalledOnce());
+    await releaseLookup();
+    expect(sessions.requests).toHaveLength(0);
+    expect(pay).toBeDisabled();
+    await act(async () => { coupon.reject(new Error('Coupon refused')); });
+    await waitFor(() => expect(pay).toBeEnabled());
+    expect(sessions.requests).toHaveLength(0);
+    fireEvent.click(pay);
+    await waitFor(() => expect(sessions.requests).toHaveLength(1));
+    await sessions.fail(0);
   });
 });

@@ -416,27 +416,38 @@ transaction's level.
   taken for them; other changes ignore an edit of these two.
   `updateContent` needs a status that allows the edit, and `deleteDraft` a
   draft. No method of `CampaignRepository` stores a whole campaign record after
-  its creation. A staff change that loses such a race answers `conflict`, except
-  for the contact campaign schedule described below, and a tick that loses the
-  start sends nothing. A `transition` to `running` locks the workspace row first
-  and states `READ COMMITTED`. Every other `transition`, `updateContent` and
+  its creation. A staff change that loses such a race answers `conflict`, and a
+  tick that loses the start sends nothing. Resume is accepted only from `paused`,
+  never from `scheduled`, even when the scheduled send time is in the future.
+  A `transition` to `running` locks the workspace row first and states
+  `READ COMMITTED`. Every other `transition`, `updateContent` and
   `deleteDraft` are single statements at the session default: with
   `REPEATABLE READ` there, one that waited for another change of the campaign
   fails with a serialization error instead and writes nothing.
-  Scheduling a contact campaign locks the campaign row and reads the campaign
-  again in its own `REPEATABLE READ` transaction, then takes the recipient
-  snapshot and calls `transition`. An edit committed before the lock is
-  therefore scheduled with its new audience and consent definition, a
-  cancellation committed before it answers `validation`, and a deletion
-  `not_found`. A change still uncommitted when the schedule waits for the lock
-  gives a serialization error once it commits, answered with `conflict`. A
-  refused `transition` also answers `conflict` and rolls back the snapshot with
-  its recipient copies.
+  Contact scheduling shares the first use-case campaign read between audience
+  routing and draft validation. A state already invalid on that read answers
+  `validation`; a later return to draft does not make that request schedulable.
+  Scheduling then locks the campaign row and reads it again under that retained
+  lock in its own `REPEATABLE READ` transaction, takes the recipient snapshot
+  and calls `transition`. An edit committed before the lock is therefore
+  scheduled with its new audience and consent definition. A cancellation or
+  other invalid state committed before the locked read answers `conflict`, and
+  a deletion `not_found`. A change still uncommitted when the schedule waits
+  for the lock gives a serialization error once it commits, answered with
+  `conflict` without retrying. A refused `transition` also answers `conflict`
+  and rolls back the snapshot with its recipient copies.
   Known limits include edits to a scheduled campaign that does not use a
   contact audience. `updateContent` can store a new product filter or consent
   definition without taking a new snapshot: the tick reads recipients with the
   new values, but only up to the last member of the old snapshot, and a campaign
-  whose old snapshot was empty finishes without sending.
+  whose old snapshot was empty finishes without sending. Rewinding a cursor can
+  revisit recipients and distort counters. Send uniqueness is per campaign and
+  address, with an additional contact-ID constraint for contact broadcasts; it
+  is not per person or member ID. After a legacy member's address changes and
+  the new address receives consent, an explicit cursor rewind can create another
+  send record, outbox entry and delivery for that member. Staff pause, resume
+  and cancellation do not copy cursor fields; intentional draft and scheduling
+  resets still clear their pre-run cursor fields.
   `CampaignRepository.acquireLease` leases only a running campaign on which no
   lease is in force. A campaign that is still paused or cancelled when that
   statement runs is not leased. A standalone lease acquisition that waited for
@@ -1696,6 +1707,26 @@ with the rest of the member's data. An attempt that takes the lock after the
 erasure committed records no member, grant or order for a row that the erasure
 closed, even when it was claimed earlier. A row stored after the erasure is a
 new purchase and is fulfilled normally.
+
+## Checkout continuations and repeated free requests
+
+The checkout Pay button and the continuation after a parcel-locker lookup use
+one readiness predicate on each page. The held continuation is invalidated in a
+layout effect when the committed request, delivery selection or readiness
+changes, and on unmount, before passive effects run. This prevents a stale
+lookup from starting payment after the offer sells out or while a payment-mode
+change is pending. It is a browser guard, not server-side request deduplication.
+
+Returning with browser Back releases the checkout submission guard, including
+a free order. Identical repeated free single-product and cart requests, even
+with the same `inlineAttemptId`, currently create distinct consent captures,
+checkout snapshots, free fulfilment event IDs and orders. Free fulfilment is
+idempotent for a stored event ID, not for the browser attempt. The paid attempt
+repository advances its generation on each claim and fences provider sessions;
+its provider-only fields do not persist a free request's original result.
+This change adds no migration or free-attempt result binding, so that limitation
+remains. Giving only the event a deterministic ID would not make the earlier
+consent, coupon and stock-reservation preparation idempotent.
 
 ## Sales links and order lines
 

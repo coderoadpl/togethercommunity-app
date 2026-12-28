@@ -815,7 +815,7 @@ export const scheduleCampaign = async (
   if (campaign.audienceVersion === 2) {
     if (deps.contactAudienceDeps === undefined) return err(validation('Contact audiences are not configured'));
     if (deps.logger === undefined) return err(validation('Marketing campaign scheduling logger is not configured'));
-    const scheduled = await scheduleMarketingContactCampaign(ctx, input, { ...deps.contactAudienceDeps, campaigns: deps.campaigns, logger: deps.logger });
+    const scheduled = await scheduleMarketingContactCampaign(ctx, input, { ...deps.contactAudienceDeps, campaigns: deps.campaigns, logger: deps.logger }, campaign);
     if (!scheduled.ok) return scheduled;
     const queued = await deps.scheduler.scheduleCampaignTick(tenantId.value, campaign.id, input.sendAt);
     return queued.ok ? scheduled : queued;
@@ -854,6 +854,7 @@ export const pauseCampaign = async (
   const tenantId = staffTenantIdFrom(ctx, 'marketing:campaign:write');
   if (!tenantId.ok) return tenantId;
   const campaign = await findCampaignWithRun(deps.campaigns, tenantId.value, input.campaignId);
+  if (input.resume === true && campaign !== null && campaign.status !== 'paused') return err(validation('Only a paused campaign can resume'));
   const transitioned = await transitionCampaign(ctx, campaign, input.resume === true ? 'running' : 'paused', deps, {
     pausedReason: input.resume === true ? null : 'Paused by staff', lockedUntil: null, lockedBy: null,
   });

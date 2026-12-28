@@ -497,11 +497,15 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     simulate();
   };
 
+  const checkoutReady = currencyQuery.success && !priceBlocked && !soldOut && !simulatePurchase.isPending &&
+    !checkoutSession.isPending && !inline.confirming && !testSession.isPending && delivery.status !== 'incomplete' &&
+    !personalization.blocked && !couponResolving && !(testEnabled && payableCents === 0) &&
+    (payableCents === 0 || stripeConfigured || paymentConfig.data?.simulatedPaymentsEnabled === true);
   const lockerHold = useLockerHold({
     state: checkoutState,
     delivery,
     checkLocker,
-    ready: currencyQuery.success && !priceBlocked && !couponResolving && delivery.status !== 'incomplete' && !personalization.blocked,
+    ready: checkoutReady,
     requestKey: JSON.stringify({ email: buyerEmail ?? email, payableCents, currency: selectedCurrency, testEnabled, stripeConfigured, request: purchaseRequest() }),
     proceed,
   });
@@ -767,8 +771,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const pending = simulatePurchase.isPending || checkoutSession.isPending || lockerHold.holding || inline.confirming;
   const paymentUnavailable = payableCents > 0 && !stripeConfigured && !paymentConfig.data.simulatedPaymentsEnabled;
   const testModeFreeOrder = testEnabled && payableCents === 0;
-  const payDisabled = priceBlocked || soldOut || pending || testSession.isPending || delivery.status === 'incomplete' ||
-    personalization.blocked || couponResolving || testModeFreeOrder || paymentUnavailable;
+  const payDisabled = !checkoutReady || lockerHold.holding;
   const payBlockedReason = priceBlockedReason !== null ? priceBlockedReason : soldOut || pending ? null
     : delivery.status === 'incomplete' ? delivery.missing === 'rate' ? t.checkout.payBlockedDelivery
       : delivery.missing === 'locker_phone' ? t.checkout.payBlockedLockerPhone

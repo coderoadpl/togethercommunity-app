@@ -242,8 +242,9 @@ at all.
   row's `FOR NO KEY UPDATE` lock before updating the campaign, as worker start does.
   Contact scheduling retains its transaction-scoped campaign row lock and re-reads
   the draft before building its snapshot and replacing the row. A state invalid
-  on the initial use-case read returns `validation`; a state changed before the
-  locked read, or PostgreSQL serialization failure `40001`, returns `conflict`
+  on the first use-case read, shared by audience routing and contact scheduling
+  validation, returns `validation`; a state changed before the retained locked
+  re-read, or PostgreSQL serialization failure `40001`, returns `conflict`
   without retrying. Resume is accepted only from paused, never from scheduled.
   Same-state edits of the same fields remain last-writer-wins; legacy scheduling
   does not fence a concurrent same-state change to its audience source. There is

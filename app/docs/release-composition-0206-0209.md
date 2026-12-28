@@ -467,9 +467,11 @@ progress rewind requires an OLD whole-row writer or an explicit data rewrite;
 NEW staff pause/resume/cancel no longer copy cursor fields. Intentional draft and
 scheduling resets still clear pre-run cursors. Resume accepts only paused, not a
 campaign scheduled for the future. Contact scheduling returns `conflict` for a
-lost lifecycle race or serialization failure without retrying; an initially wrong
-state remains `validation`. An already admitted dispatch can still leave after a
-stop; all overlap holds above remain.
+lost lifecycle race or serialization failure without retrying; the first campaign
+read is shared by routing and contact validation: an initially wrong state stays
+`validation`, and a concurrent return to draft cannot make that request eligible.
+An already admitted dispatch can still leave after a stop; all overlap holds
+above remain.
 See [the writer inventory and limits](data-atomicity.md#must-atomic-operations).
 
 NEW checkout takes a synchronous hold before awaiting a parcel-locker lookup,

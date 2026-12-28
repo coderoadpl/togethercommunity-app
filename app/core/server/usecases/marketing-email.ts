@@ -813,7 +813,7 @@ export const scheduleCampaign = async (
   if (campaign.audienceVersion === 2) {
     if (deps.contactAudienceDeps === undefined) return err(validation('Contact audiences are not configured'));
     if (deps.logger === undefined) return err(validation('Marketing campaign scheduling logger is not configured'));
-    const scheduled = await scheduleMarketingContactCampaign(ctx, input, { ...deps.contactAudienceDeps, campaigns: deps.campaigns, logger: deps.logger });
+    const scheduled = await scheduleMarketingContactCampaign(ctx, input, { ...deps.contactAudienceDeps, campaigns: deps.campaigns, logger: deps.logger }, campaign);
     if (!scheduled.ok) return scheduled;
     const queued = await deps.scheduler.scheduleCampaignTick(tenantId.value, campaign.id, input.sendAt);
     return queued.ok ? scheduled : queued;

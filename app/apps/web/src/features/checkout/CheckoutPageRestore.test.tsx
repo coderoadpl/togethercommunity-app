@@ -808,3 +808,30 @@ describe.each(['single', 'cart'] as const)('%s checkout page shown again by the 
     expect(requests).toHaveLength(1);
   });
 });
+
+describe('cart checkout readiness', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('abandons a cart locker hold when same-tick coupon validation becomes pending without changing the request key', async () => {
+    const coupon = deferred<never>();
+    const validate = vi.spyOn(actions.validateCartCouponForCheckout, 'mutationFn').mockImplementation(() => coupon.promise);
+    const { pay, sessions, releaseLookup } = await openLockerCheckout('cart');
+    fireEvent.click(screen.getByTestId('checkout-coupon-reveal'));
+    fireEvent.change(screen.getByTestId('checkout-coupon-input'), { target: { value: 'SAVE' } });
+    const apply = screen.getByTestId('checkout-coupon-apply');
+    const form = pay.closest('form');
+    if (form === null) throw new Error('Checkout form is missing');
+    act(() => { fireEvent.submit(form); fireEvent.click(apply); });
+    await waitFor(() => expect(validate).toHaveBeenCalledOnce());
+    await releaseLookup();
+    expect(sessions.requests).toHaveLength(0);
+    expect(pay).toBeDisabled();
+    await act(async () => { coupon.reject(new Error('Coupon refused')); });
+    await waitFor(() => expect(pay).toBeEnabled());
+    expect(sessions.requests).toHaveLength(0);
+    fireEvent.click(pay);
+    await waitFor(() => expect(sessions.requests).toHaveLength(1));
+    await sessions.fail(0);
+  });
+
+});

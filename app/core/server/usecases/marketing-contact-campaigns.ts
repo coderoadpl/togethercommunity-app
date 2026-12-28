@@ -20,10 +20,10 @@ export const setMarketingCampaignAudience = async (ctx: Ctx, input: { campaignId
   return updated === null ? err(appError('conflict', 'Campaign changed; reload and retry the operation')) : ok({ campaign: updated });
 };
 
-export const scheduleMarketingContactCampaign = async (ctx: Ctx, input: { campaignId: string; sendAt: string }, deps: MarketingContactAudienceDeps & { campaigns: CampaignRepository; logger: { warn(message: string): void } }): Promise<Result<Campaign, AppError>> => {
+export const scheduleMarketingContactCampaign = async (ctx: Ctx, input: { campaignId: string; sendAt: string }, deps: MarketingContactAudienceDeps & { campaigns: CampaignRepository; logger: { warn(message: string): void } }, readCampaign?: Campaign): Promise<Result<Campaign, AppError>> => {
   const tenant = authorizeRequiredTenant(ctx, 'marketing:campaign:send');
   if (!tenant.ok) return tenant;
-  const campaign = await deps.campaigns.findById(tenant.value, input.campaignId);
+  const campaign = readCampaign ?? await deps.campaigns.findById(tenant.value, input.campaignId);
   if (campaign === null) return err(notFound('Campaign was not found'));
   if (campaign.status !== 'draft' || campaign.audience === null) return err(validation('A contact campaign must be a draft before scheduling'));
   const audience = normalizeStoredContactCampaignAudience(campaign.audience);

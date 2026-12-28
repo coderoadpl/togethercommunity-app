@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { orderSchema } from '#core/domain/index.js';
 import { createOrderRepository } from './repositories.js';
@@ -172,4 +173,45 @@ describe('order list and unpaged read over more rows than one export page', () =
     expect(invoiced).toMatchObject({ invoice: { id: 'bulk-invoice-issued' }, hasMultipleInvoices: true });
     expect(all?.filter((order) => order.invoice !== null)).toHaveLength(1);
   });
+});
+
+describe('unpaged read over an invoice history longer than the argument limit of a call', () => {
+  const ORDER_COUNT = 60;
+  const FAILED_PER_ORDER = 2500;
+  const orderId = (index: number): string => `history-order-${String(index).padStart(2, '0')}`;
+  const hasIssuedInvoice = (index: number): boolean => index % 2 === 0;
+  const indexes = Array.from({ length: ORDER_COUNT }, (_value, index) => index);
+
+  beforeAll(async () => {
+    const now = '2026-11-01T12:00:00.000Z';
+    await database.db.insert(tenants).values({ id: 'history', slug: 'history', name: 'history', createdAt: now });
+    await database.db.insert(members).values({ id: 'history-member', tenantId: 'history', userId: 'buyer', email: 'buyer@example.com', createdAt: now });
+    await database.db.insert(products).values({ id: 'history-product', tenantId: 'history', slug: 'history-download', type: 'digital_download' as const, title: 'Download', description: '', priceCents: 100, currency: 'PLN', published: true, createdAt: now });
+    const repository = createOrderRepository(database.db);
+    for (const index of indexes) {
+      await repository.create('history', orderSchema.parse({
+        id: orderId(index), tenantId: 'history', memberId: 'history-member', productId: 'history-product', priceId: null, kind: 'one_time', status: 'paid',
+        amountCents: 100, currency: 'PLN', provider: 'simulated', providerObjectIds: { checkoutSession: `cs-${orderId(index)}` }, couponId: null, discountCents: 0,
+        billing: null, createdAt: new Date(Date.parse('2026-08-01T00:00:00.000Z') + index * 60_000).toISOString(),
+      }));
+    }
+    await database.db.execute(sql`
+      INSERT INTO invoices (id, tenant_id, order_id, status, provider, created_at)
+      SELECT orders.id || '-failed-' || attempt, orders.tenant_id, orders.id, 'failed', 'simulated',
+        to_char(timestamp '2026-09-01' + attempt * interval '1 minute', 'YYYY-MM-DD"T"HH24:MI:SS".000Z"')
+      FROM orders CROSS JOIN generate_series(1, ${FAILED_PER_ORDER}::int) AS attempt
+      WHERE orders.tenant_id = 'history'`);
+    await database.db.insert(invoices).values(indexes.filter(hasIssuedInvoice).map((index) => ({
+      id: `${orderId(index)}-issued`, tenantId: 'history', orderId: orderId(index), status: 'issued' as const, provider: 'simulated' as const, createdAt: '2026-08-15T00:00:00.000Z',
+    })));
+  }, 120_000);
+
+  it('returns every order with its issued invoice first, otherwise its newest failed one', async () => {
+    const all = await createOrderRepository(database.db).listAll?.('history', { sortDirection: 'asc' });
+    expect(all?.map((order) => [order.id, order.invoice?.id, order.hasMultipleInvoices])).toEqual(indexes.map((index) => [
+      orderId(index),
+      hasIssuedInvoice(index) ? `${orderId(index)}-issued` : `${orderId(index)}-failed-${String(FAILED_PER_ORDER)}`,
+      true,
+    ]));
+  }, 60_000);
 });

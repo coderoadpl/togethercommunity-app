@@ -3649,38 +3649,32 @@ export const createOrderRepository = (
     if (rows.length === 0) return [];
     const orderIds = rows.map((row) => row.order.id);
     const cancelledOrderIds = rows.flatMap((row) => row.order.cancelReason == null ? [] : [row.order.id]);
-    const fetchInvoices = async () => {
-      const all: Array<typeof invoices.$inferSelect> = [];
+    const primaryInvoiceByOrder = new Map<string, typeof invoices.$inferSelect>();
+    const multipleInvoiceOrders = new Set<string>();
+    const readInvoices = async () => {
       for (let offset = 0; offset < orderIds.length; offset += IN_CHUNK_SIZE) {
         const batch = await db.select().from(invoices)
           .where(and(eq(invoices.tenantId, tenantId), inArray(invoices.orderId, orderIds.slice(offset, offset + IN_CHUNK_SIZE))))
           .orderBy(desc(sql`${invoices.status} <> 'failed'`), desc(invoices.createdAt), desc(invoices.id));
-        all.push(...batch);
+        for (const invoice of batch) {
+          if (primaryInvoiceByOrder.has(invoice.orderId)) multipleInvoiceOrders.add(invoice.orderId);
+          else primaryInvoiceByOrder.set(invoice.orderId, invoice);
+        }
       }
-      return all;
     };
-    const fetchRefundJobs = async () => {
-      const all: Array<{ orderId: string; status: (typeof orderRefundJobs.$inferSelect)['status'] }> = [];
+    const refundJobStatusByOrder = new Map<string, (typeof orderRefundJobs.$inferSelect)['status']>();
+    const readRefundJobs = async () => {
       for (let offset = 0; offset < cancelledOrderIds.length; offset += IN_CHUNK_SIZE) {
         const batch = await db
           .select({ orderId: orderRefundJobs.orderId, status: orderRefundJobs.status })
           .from(orderRefundJobs)
           .where(and(eq(orderRefundJobs.tenantId, tenantId), inArray(orderRefundJobs.orderId, cancelledOrderIds.slice(offset, offset + IN_CHUNK_SIZE))));
-        all.push(...batch);
+        for (const job of batch) {
+          if (!refundJobStatusByOrder.has(job.orderId)) refundJobStatusByOrder.set(job.orderId, job.status);
+        }
       }
-      return all;
     };
-    const [invoiceRows, refundJobRows] = await Promise.all([fetchInvoices(), fetchRefundJobs()]);
-    const primaryInvoiceByOrder = new Map<string, typeof invoices.$inferSelect>();
-    const multipleInvoiceOrders = new Set<string>();
-    for (const invoice of invoiceRows) {
-      if (primaryInvoiceByOrder.has(invoice.orderId)) multipleInvoiceOrders.add(invoice.orderId);
-      else primaryInvoiceByOrder.set(invoice.orderId, invoice);
-    }
-    const refundJobStatusByOrder = new Map<string, (typeof orderRefundJobs.$inferSelect)['status']>();
-    for (const job of refundJobRows) {
-      if (!refundJobStatusByOrder.has(job.orderId)) refundJobStatusByOrder.set(job.orderId, job.status);
-    }
+    await Promise.all([readInvoices(), readRefundJobs()]);
     return rows.map((row) => orderListItemSchema.parse({
       ...normalizeOrderDates(row.order),
       label: orderLabel(row.labelShipment),

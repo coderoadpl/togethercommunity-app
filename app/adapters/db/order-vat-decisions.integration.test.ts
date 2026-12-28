@@ -111,6 +111,10 @@ describe('order VAT decision repository', () => {
       await repository.decide(tenantId, { orderId: tenantId, mode: 'live', taxYear: stored.taxYear, taxPointDate: stored.taxPointDate }, () => ok(stored));
       expect(await repository.thresholdTotals(tenantId, 'live', 2027, null), JSON.stringify(facts)).toEqual(await fake.repository.thresholdTotals(tenantId, 'live', 2027, null));
       expect(await repository.firstDestinationChoiceSaleDate(tenantId), JSON.stringify(facts)).toEqual(await fake.repository.firstDestinationChoiceSaleDate(tenantId));
+      const start = recordedQueries.length;
+      expect(await repository.hasSaleUnderOssRegistration(tenantId, 'live'), JSON.stringify(facts)).toEqual(await fake.repository.hasSaleUnderOssRegistration(tenantId, 'live'));
+      expect(recordedQueries.slice(start).filter((query) => /sum\(|bool_or\(|jsonb_path_query/u.test(query))).toEqual([]);
+      expect(await repository.hasSaleUnderOssRegistration(tenantId, 'test')).toBe(false);
     }
   });
   it('keeps SQL date and C-collation position comparisons equal to the fake across a year boundary', async () => {

@@ -15,7 +15,7 @@ import {
   viesBuyerVatId,
   type OrderVatDecision,
 } from '#core/domain/cross-border-vat.js';
-import { EMPTY_OSS_THRESHOLD_TOTALS, type LedgerPosition, type OrderVatDecisionRepository, type OssThresholdTotals } from '#core/server/index.js';
+import { emptyOssThresholdTotals, type LedgerPosition, type OrderVatDecisionRepository, type OssThresholdTotals } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { orders, orderVatDecisions } from './app-schema.js';
@@ -177,6 +177,11 @@ export const createOrderVatDecisionRepository = (db: Db): OrderVatDecisionReposi
     return row === undefined ? null : orderVatDecisionSchema.parse(row.decision);
   },
   thresholdTotals: async (tenantId, mode, taxYear, position) => thresholdTotals(db, tenantId, mode, taxYear, position),
+  hasSaleUnderOssRegistration: async (tenantId, mode) => {
+    const covered = await db.select({ orderId: orderVatDecisions.orderId }).from(orderVatDecisions)
+      .where(and(eq(orderVatDecisions.tenantId, tenantId), eq(orderVatDecisions.mode, mode), coveredByOssRegistration)).limit(1);
+    return covered.length > 0;
+  },
   firstDestinationChoiceSaleDate: async (tenantId) => {
     const [row] = await db
       .select({ first: sql<string | null>`min(${orderVatDecisions.decision}->>'taxPointDate')` })
@@ -216,7 +221,7 @@ export const createOrderVatDecisionRepository = (db: Db): OrderVatDecisionReposi
         shippingCountry: orderRow.shipping === null ? null : orderShippingSchema.parse(orderRow.shipping).address.country.toUpperCase(),
       },
       stored,
-      totals: input.readThresholdTotals === false ? { ...EMPTY_OSS_THRESHOLD_TOTALS } : await thresholdTotals(tx, tenantId, input.mode, input.taxYear, { orderId: input.orderId, taxPointDate: input.taxPointDate }),
+      totals: input.readThresholdTotals === false ? emptyOssThresholdTotals() : await thresholdTotals(tx, tenantId, input.mode, input.taxYear, { orderId: input.orderId, taxPointDate: input.taxPointDate }),
     });
     if (!result.ok || result.value === stored) return result;
     const decision = result.value;

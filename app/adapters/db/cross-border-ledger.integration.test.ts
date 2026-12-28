@@ -52,7 +52,7 @@ const reverseOverlapTenant = 'overlap-reverse';
 const simultaneousOverlapTenants = Array.from({ length: 8 }, (_, index) => `overlap-simultaneous-${String(index)}`);
 const overlapTenants = [...overlapCases.map(([, id]) => id), ...unaffectedOverlapCases.map(([, id]) => id), reverseOverlapTenant, ...simultaneousOverlapTenants];
 const attemptWorkspaces = ['attempts-second-first', 'attempts-first-first', 'attempts-simultaneous', 'attempt-crashed'] as const;
-const followUpTenants = ['explicit-unsupported', 'supported-unknown', 'free-download'] as const;
+const followUpTenants = ['explicit-unsupported', 'supported-unknown', 'supported-unknown-overlap', 'free-download'] as const;
 const noticeTenant = 'notices';
 const allWorkspaces = [...followUpTenants, ...attemptWorkspaces, noticeTenant, ...workspaces, ...orderedWorkspaces, ...notCountingWorkspaces.map(([id]) => id), ...registrationTenants, ...overlapTenants];
 const settings = { ...CROSS_BORDER_VAT_DISABLED, enabled: true, ossRegistered: true, vatUeRegistered: true };
@@ -355,12 +355,12 @@ describe('OSS threshold ledger through the decision code and the local database'
     expect(results).toEqual(expected);
   });
 
-  const pausedInCardLookup = () => {
+  const pausedInCardLookup = (country: string | null = 'DE') => {
     let reached = () => {};
     let resume = () => {};
     const paused = new Promise<void>((resolve) => { reached = resolve; });
     const resumed = new Promise<void>((resolve) => { resume = resolve; });
-    const h = ledger({ paymentCountry: { cardCountry: async () => { reached(); await resumed; return 'DE'; } } });
+    const h = ledger({ paymentCountry: { cardCountry: async () => { reached(); await resumed; return country; } } });
     h.restoreRate();
     return { run: h.run, paused, resume: () => { resume(); } };
   };
@@ -381,6 +381,27 @@ describe('OSS threshold ledger through the decision code and the local database'
     expect(await quick.run(tenantId, unregistered.order, unregistered.election)).toEqual(overtaking);
     return { overtaking: rowsOrReasons(overtaking), resumed: rowsOrReasons(resumed), quick };
   };
+
+  it('names the later Polish-VAT sale overtaking a registered PLN sale at an unknown place', async () => {
+    const tenantId = 'supported-unknown-overlap';
+    const registered = { ...small(tenantId, 'registered', '2027-01-01T10:00:00.000Z'), billing: null };
+    const later = small(tenantId, 'later', '2027-01-02T10:00:00.000Z');
+    await database.db.insert(orders).values([registered, later]);
+    const slow = pausedInCardLookup(null);
+    const quick = ledger();
+    quick.restoreRate();
+    const started = slow.run(tenantId, registered, settings);
+    await slow.paused;
+    try {
+      expect(rowsOrReasons(await quick.run(tenantId, later, { ...settings, ossRegistered: false }))).toEqual(['E1']);
+    } finally { slow.resume(); }
+    const result = await started;
+    expect(result).toMatchObject({ ok: true, value: { status: 'manual', thresholdNetPlnCents: null, manualReasons: expect.arrayContaining([
+      { reason: 'billing_country_missing', lineIndex: null, country: null },
+      { reason: 'later_sale_decided_first', lineIndex: null, country: null, laterOrderIds: [later.id] },
+    ]) } });
+    expect(await quick.deps.decisions.findByOrder(tenantId, later.id)).toMatchObject({ status: 'decided', lines: [{ row: 'E1' }] });
+  });
 
   it.each(overlapCases)('asks staff to reconcile the first registered sale with %s that got Polish VAT while it was being decided', async (_, tenantId, _registered, _unregistered, overtaking, resumed) => {
     const result = await decideUnregisteredDuringRegistered(tenantId);

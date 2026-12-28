@@ -8,10 +8,16 @@ Together can also submit FA(3) invoices directly to KSeF 2.0. Direct KSeF uses T
 
 Checkout and order ledgers retain the selected currency. iFirma rejects an order
 whose ledger currency is not PLN in `adapters/invoicing/ifirma.ts`. The KSeF
-path issues a non-PLN invoice only when the workspace has enabled cross-border
-VAT: the invoice keeps the order currency and states VAT in PLN at the NBP rate
-described in [Cross-border VAT rules](cross-border-vat.md). With cross-border VAT
-off, the KSeF path rejects a non-PLN order as before.
+path issues a non-PLN invoice when cross-border handling applies: the invoice
+keeps the order currency and states VAT in PLN at the NBP rate described in
+[Cross-border VAT rules](cross-border-vat.md). With handling off, the KSeF path
+rejects a new non-PLN order unless a stored decision or a continuing choice
+keeps it on the decision path. The deemed-choice exception is limited to
+potentially qualifying consumer sales to another member state or an unknown
+place; it does not enable foreign-currency invoices for domestic, non-EU or
+tax-identified orders while handling is off. Those orders keep the previous
+behavior. Requesting an existing non-failed invoice returns it without taking
+a new VAT decision.
 
 ## Connect iFirma
 

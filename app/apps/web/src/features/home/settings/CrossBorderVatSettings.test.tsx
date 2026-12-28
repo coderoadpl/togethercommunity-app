@@ -43,6 +43,16 @@ describe('cross-border VAT settings', () => {
     await waitFor(() => expect(updates).toHaveBeenCalledWith({ crossBorderVat: { enabled: true } }));
   });
 
+  it('can enable handling again when the explicit choice is stored while handling is off', async () => {
+    const updates = recordUpdates();
+    renderWithProviders(<CrossBorderVatSettingsSection canEdit stored={{ ...CROSS_BORDER_VAT_DISABLED, destinationTaxationChosen: true }} />);
+    expect(screen.queryByLabelText(copy.destinationTaxationChosen)).not.toBeInTheDocument();
+    const enabled = screen.getByLabelText(copy.enabled);
+    expect(enabled).toBeEnabled();
+    await userEvent.click(enabled);
+    await waitFor(() => expect(updates).toHaveBeenCalledWith({ crossBorderVat: { enabled: true } }));
+  });
+
   it('saves the destination choice and OSS registration separately and shows pending and manual orders', async () => {
     const updates = recordUpdates();
     const stored = { ...CROSS_BORDER_VAT_DISABLED, enabled: true };

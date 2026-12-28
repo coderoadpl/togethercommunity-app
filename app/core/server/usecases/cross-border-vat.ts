@@ -26,11 +26,13 @@ import {
 import { registrationImpliesDestinationChoice } from '#core/domain/cross-border-settings.js';
 import {
   OSS_THRESHOLD_PLN_CENTS,
+  EU_STATES_OUTSIDE_POLAND,
   countryForVatPrefix,
   decideOrderVat,
   laterSaleDecidedFirst,
   listedLaterSales,
   orderCountsTowardThreshold,
+  orderMayCountAtUnknownPlace,
   ossThresholdExceeded,
   supplyKindOf,
   type ManualHandlingReason,
@@ -165,6 +167,19 @@ const decisionLines = (
     productVat: lineProductVat(line, workspaceVat),
     grossCents: amounts[index] ?? 0,
   }));
+};
+
+const thresholdDestinations: ReadonlySet<string> = new Set(EU_STATES_OUTSIDE_POLAND);
+
+export const potentialThresholdConsumerSale = (order: CrossBorderOrder, settings: CrossBorderVatSettings): boolean => {
+  if (effectiveInvoiceBilling(order)?.nip != null || orderEuVatId(order) !== undefined) return false;
+  const buyerCountry = orderBuyerCountry(order);
+  const deliveryCountry = orderDeliveryCountry(order);
+  return decisionLines(order, settings, null).some((line) => {
+    if (line.grossCents <= 0 || line.supplyKind === 'virtual_education') return false;
+    const place = line.supplyKind === 'goods' ? deliveryCountry : buyerCountry;
+    return place === null || thresholdDestinations.has(place);
+  });
 };
 
 const cardCountry = async (order: CrossBorderOrder, tenantId: string, reader: PaymentCountryReader | undefined): Promise<string | null> => {
@@ -338,8 +353,7 @@ const mayCountTowardThreshold = (facts: DecisionFacts): boolean =>
   orderCountsTowardThreshold({ buyerCountry: facts.buyerCountry, deliveryCountry: facts.deliveryCountry, cardCountry: facts.card, lines: facts.lines, business: false });
 
 const mayCountAtUnknownPlace = (facts: DecisionFacts): boolean =>
-  facts.buyerCountry === null && facts.deliveryCountry === null && facts.card === null
-  && facts.lines.some((line) => line.supplyKind !== 'virtual_education' && line.grossCents > 0);
+  orderMayCountAtUnknownPlace({ ...facts, cardCountry: facts.card });
 
 const unsupportedCurrencyDecision = (input: DecideOrderVatInput, facts: DecisionFacts, totals: OssThresholdTotals, now: string): OrderVatDecision => {
   const mayCount = mayCountAtUnknownPlace(facts) || mayCountTowardThreshold(facts);

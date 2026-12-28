@@ -55,7 +55,7 @@ export const CrossBorderVatSettingsSection = ({ canEdit, stored, outdated = fals
   const queryClient = useQueryClient();
   const counterIsCurrent = !saving && !outdated && !counter.isError && counter.data !== undefined
     && queryClient.getQueryState(actions.ossThresholdCounter.queryKey)?.isInvalidated !== true;
-  const bindingUnknown = current.destinationTaxationChosen && (!counterIsCurrent || counter.fetchStatus !== 'idle');
+  const bindingUnknown = current.enabled && current.destinationTaxationChosen && (!counterIsCurrent || counter.fetchStatus !== 'idle');
   const bindingEnds = counter.data?.destinationChoiceBindingEnds ?? null;
   const bound = current.destinationTaxationChosen && bindingEnds !== null && todayIsoDate() < bindingEnds;
   const save = (edit: CrossBorderVatSettingsInput) => update.mutate({ crossBorderVat: edit });
@@ -64,7 +64,7 @@ export const CrossBorderVatSettingsSection = ({ canEdit, stored, outdated = fals
       <Typography variant="h3" component="h3">{copy.heading}</Typography>
       <Typography variant="body2" color="text.secondary">{copy.intro}</Typography>
       <FormControlLabel
-        control={<Checkbox checked={current.enabled} disabled={disabled || bound || bindingUnknown} onChange={(event) => save({ enabled: event.target.checked })} />}
+        control={<Checkbox checked={current.enabled} disabled={disabled || (current.enabled && (bound || bindingUnknown))} onChange={(event) => save({ enabled: event.target.checked })} />}
         label={copy.enabled}
       />
       {current.enabled ? (

@@ -18,6 +18,12 @@ import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { CheckoutReturnSettingsCard } from './CheckoutReturnSettingsCard.js';
 import { InvoiceSettingsPanel } from './InvoiceSettingsPanel.js';
+import { useInvoiceSettingsSave } from './use-invoice-settings-save.js';
+
+const SaveBillingPortal = () => {
+  const { save } = useInvoiceSettingsSave();
+  return <button disabled={save.isPending} onClick={() => save.mutate({ billingPortalUrl: 'https://billing.example.test/portal' })}>Save billing portal</button>;
+};
 
 const REOPEN = 'Reopen the panel';
 const CLOSE = 'Close the panel';
@@ -643,25 +649,24 @@ describe('invoice settings after a save', () => {
     read.open();
   });
 
-  it('does not lock invoice editing while a non-invoice setting is saved', async () => {
+  it('does not lock invoice editing during a billing-portal save or its refresh through the shared hook', async () => {
     const { backend } = installBackend();
     const answer = gate();
-    const { queryClient } = await renderPanel();
+    const read = gate();
+    await renderPanel(<SaveBillingPortal />);
     backend.beforeAnswer = answer.opened;
-    let save: Promise<unknown> = Promise.resolve();
-    act(() => { save = queryClient.getMutationCache().build(queryClient, actions.updateTenantSettings).execute({ supportUrl: 'https://support.example.com' }); });
+    backend.beforeRead = read.opened;
+    await userEvent.click(screen.getByRole('button', { name: 'Save billing portal' }));
     await waitFor(() => expect(backend.commits).toBe(1));
     await act(queuedRenders);
     expect(screen.getByLabelText(copy.vatUeRegistered)).toBeEnabled();
     answer.open();
-    await act(async () => { await save; });
-    const read = gate();
-    backend.beforeRead = read.opened;
-    act(() => { void queryClient.invalidateQueries(actions.tenantSettingsInvalidates()); });
     await waitFor(() => expect(backend.reads).toBe(2));
     await act(queuedRenders);
     expect(screen.getByLabelText(copy.vatUeRegistered)).toBeEnabled();
+    expect(screen.getByTestId('oss-threshold-counter')).toBeVisible();
     read.open();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save billing portal' })).toBeEnabled());
   });
 
   it('leaves editing open when only a routine refresh waits for the connection', async () => {

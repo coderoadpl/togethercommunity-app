@@ -56,6 +56,7 @@ import {
   destinationChoiceCovers,
   isCrossBorderOrder,
   needsVatDecision,
+  potentialThresholdConsumerSale,
   previewOrderVat,
   storedDecisionGate,
   type CrossBorderVatDeps,
@@ -447,7 +448,9 @@ const vatDecisionContext = async (
   order: OrderListItem,
   crossBorder: InvoiceCrossBorderDeps | null,
 ): Promise<CrossBorderContext | null> => {
-  if (crossBorder === null || !needsVatDecision(order)) return null;
+  if (crossBorder === null) return null;
+  const stored = await crossBorder.decisions.findByOrder(tenantId, order.id);
+  if (stored === null && !needsVatDecision(order)) return null;
   const workspace = await crossBorder.settings.findSettings(tenantId);
   const settings = crossBorderSettingsOf(workspace);
   const workspaceVat = workspace === null ? null : resolveInvoiceVat(workspace);
@@ -459,12 +462,11 @@ const vatDecisionContext = async (
     },
     deps: crossBorder,
   };
-  if (settings.enabled || await crossBorder.decisions.findByOrder(tenantId, order.id) !== null) return context;
+  if (settings.enabled || stored !== null) return context;
   if (settings.destinationTaxationChosen && destinationChoiceCovers(order, settings, await crossBorder.decisions.firstDestinationChoiceSaleDate(tenantId))) return context;
   const taxPointDate = warsawCalendarDate(order.paidAt ?? order.createdAt);
-  if (taxPointDate < OSS_REGISTRATION_IMPLIES_CHOICE_FROM) return null;
-  const totals = await crossBorder.decisions.thresholdTotals(tenantId, order.mode ?? 'live', Number(taxPointDate.slice(0, 4)), null);
-  return totals.soldUnderOssRegistration ? context : null;
+  if (taxPointDate < OSS_REGISTRATION_IMPLIES_CHOICE_FROM || !potentialThresholdConsumerSale(order, settings)) return null;
+  return await crossBorder.decisions.hasSaleUnderOssRegistration(tenantId, order.mode ?? 'live') ? context : null;
 };
 
 const vatDecisionChanged = (message: string) => appError('conflict', message, { reason: 'vat_decision_changed' });
@@ -720,6 +722,8 @@ const issue = async (
     return err(missingInvoiceProvider());
   }
   if (order.mode === 'test' && provider !== 'ksef') return err(validation('Test orders cannot be invoiced'));
+  const existing = await deps.invoices.findCurrentByOrder(tenantId, order.id);
+  if (existing !== null && existing.status !== 'failed') return ok(existing);
   if (provider !== 'ksef') {
     if (await crossBorderContext(tenantId, order, deps.crossBorder) !== null) {
       return err(validation('Cross-border and foreign-currency invoices are issued only through Direct KSeF'));

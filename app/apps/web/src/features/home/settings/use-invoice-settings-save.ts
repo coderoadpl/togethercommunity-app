@@ -18,7 +18,7 @@ const editsInvoiceSettings = (value: unknown): boolean =>
 
 export const useInvoiceSettingsSave = () => {
   const queryClient = useQueryClient();
-  const saving = useIsMutating({ mutationKey: actions.updateTenantSettings.mutationKey, predicate: (mutation) => editsInvoiceSettings(mutation.state.variables) }) > 0;
+  const invoiceSettingsSaving = useIsMutating({ mutationKey: actions.updateTenantSettings.mutationKey, predicate: (mutation) => editsInvoiceSettings(mutation.state.variables) }) > 0;
   const settingsReadRequired = queryClient.getQueryData<InvoiceSettingsData>(actions.tenantSettings.queryKey)?.invoiceSettingsRefreshPending === true;
   const save = useMutation({
     ...actions.updateTenantSettings,
@@ -27,19 +27,22 @@ export const useInvoiceSettingsSave = () => {
       queryClient.setQueryData<TenantSettingsData>(actions.tenantSettings.queryKey, (cached) =>
         cached === undefined ? undefined : { ...cached, settings: { ...cached.settings, ...savedFields } });
     },
-    onSettled: async () => {
-      queryClient.setQueryData<InvoiceSettingsData>(actions.tenantSettings.queryKey, (cached) =>
-        cached === undefined ? undefined : { ...cached, invoiceSettingsRefreshPending: true });
+    onSettled: async (_saved, _error, sent) => {
+      const invoiceSettingsChanged = editsInvoiceSettings(sent);
+      if (invoiceSettingsChanged) {
+        queryClient.setQueryData<InvoiceSettingsData>(actions.tenantSettings.queryKey, (cached) =>
+          cached === undefined ? undefined : { ...cached, invoiceSettingsRefreshPending: true });
+      }
       // Invalidation replaces a running read with cached data; cancellation would release another panel's wait on old data.
       await Promise.all([
         queryClient.cancelQueries({ ...actions.tenantSettingsInvalidates(), predicate: hasNoData }),
-        queryClient.cancelQueries(actions.ossThresholdCounter),
+        ...(invoiceSettingsChanged ? [queryClient.cancelQueries(actions.ossThresholdCounter)] : []),
       ]);
       await Promise.all([
         queryClient.invalidateQueries(actions.tenantSettingsInvalidates()),
-        queryClient.invalidateQueries(actions.ossThresholdCounter),
+        ...(invoiceSettingsChanged ? [queryClient.invalidateQueries(actions.ossThresholdCounter)] : []),
       ]);
     },
   });
-  return { save, saving, settingsReadRequired };
+  return { save, saving: invoiceSettingsSaving || save.isPending, settingsReadRequired };
 };

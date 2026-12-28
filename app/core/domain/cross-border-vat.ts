@@ -413,6 +413,10 @@ const unknownBuyerEvidence = (input: Pick<OrderDecisionInput, 'cardCountry' | 'd
 const domesticByEvidence = (evidence: readonly LocationEvidence[]): boolean =>
   evidence.length > 0 && evidence.every((item) => item.country === 'PL');
 
+export const orderMayCountAtUnknownPlace = (facts: Pick<ThresholdFacts, 'buyerCountry' | 'deliveryCountry' | 'cardCountry' | 'lines'>): boolean =>
+  facts.buyerCountry === null && facts.deliveryCountry === null && facts.cardCountry === null
+  && facts.lines.some((line) => line.supplyKind !== 'virtual_education' && line.grossCents > 0);
+
 export const orderCountsTowardThreshold = (facts: ThresholdFacts): boolean =>
   facts.lines.some((line) => countsTowardThreshold(line, facts));
 
@@ -447,7 +451,8 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
   const manual = (reason: ManualHandlingReasonCode, lineIndex: number | null = null, country: string | null = null) => {
     manualReasons.push({ reason, lineIndex, country });
   };
-  const coveredLaterOrderIds = impliedByRegistration && thresholdNetPlnCents > 0 ? input.threshold.laterPolishVatOrderIds : [];
+  const covered = impliedByRegistration && !vies.business && (thresholdNetPlnCents > 0 || orderMayCountAtUnknownPlace(facts));
+  const coveredLaterOrderIds = covered ? input.threshold.laterPolishVatOrderIds : [];
   if (coveredLaterOrderIds.length > 0 || changesLaterFinalSale(input.threshold, thresholdNetPlnCents, thresholdExceeded)) {
     manualReasons.push(laterSaleDecidedFirst(coveredLaterOrderIds));
   }

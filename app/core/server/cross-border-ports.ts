@@ -24,7 +24,7 @@ export interface OssThresholdTotals {
   laterPolishVatOrderIds: string[];
 }
 
-export const EMPTY_OSS_THRESHOLD_TOTALS: OssThresholdTotals = {
+export const emptyOssThresholdTotals = (): OssThresholdTotals => ({
   currentYearNetPlnCents: 0,
   previousYearNetPlnCents: 0,
   currentYearExceeded: false,
@@ -34,7 +34,7 @@ export const EMPTY_OSS_THRESHOLD_TOTALS: OssThresholdTotals = {
   laterFinalSalesReachPlnCents: null,
   soldUnderOssRegistration: false,
   laterPolishVatOrderIds: [],
-};
+});
 
 export interface LedgerPosition {
   orderId: string;
@@ -60,6 +60,7 @@ export interface OrderVatDecisionRepository {
   findByOrder(tenantId: string, orderId: string): Promise<OrderVatDecision | null>;
   thresholdTotals(tenantId: string, mode: 'live' | 'test', taxYear: number, position: LedgerPosition | null): Promise<OssThresholdTotals>;
   firstDestinationChoiceSaleDate(tenantId: string): Promise<string | null>;
+  hasSaleUnderOssRegistration(tenantId: string, mode: 'live' | 'test'): Promise<boolean>;
   decide(
     tenantId: string,
     input: LedgerPosition & { mode: 'live' | 'test'; taxYear: number; readThresholdTotals?: boolean },

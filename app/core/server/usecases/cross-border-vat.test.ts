@@ -12,7 +12,7 @@ import {
 } from '#core/domain/index.js';
 import type { OrderVatDecision, ViesConsultation } from '#core/domain/cross-border-vat.js';
 
-import type { InvoiceExchangeRatePort, LedgerPosition, OssThresholdTotals, ViesPort } from '../cross-border-ports.js';
+import { emptyOssThresholdTotals, type InvoiceExchangeRatePort, type LedgerPosition, type OssThresholdTotals, type ViesPort } from '../cross-border-ports.js';
 import { EMPTY_THRESHOLD_TOTALS, createOrderVatDecisionsFake } from '../testing/order-vat-decisions-fake.js';
 import {
   decideStoredOrderVat,
@@ -138,6 +138,16 @@ const harness = (options: {
     setRateOnlyFor: (taxPointDate: string) => { rateAvailable = (date) => date === taxPointDate; },
   };
 };
+
+describe('emptyOssThresholdTotals', () => {
+  it('does not share mutable later-sale identifiers between reservations', () => {
+    const first = emptyOssThresholdTotals();
+    const second = emptyOssThresholdTotals();
+    first.laterPolishVatOrderIds.push('reported-sale');
+    expect(second.laterPolishVatOrderIds).toEqual([]);
+    expect(emptyOssThresholdTotals().laterPolishVatOrderIds).toEqual([]);
+  });
+});
 
 describe('sameElection', () => {
   const election = { settings: enabled, sellerVatExempt: false };

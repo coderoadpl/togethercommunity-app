@@ -1760,6 +1760,9 @@ describe('cross-border KSeF invoices', () => {
   const crossBorderHarness = (options: {
     provider?: 'ksef' | 'ifirma';
     enabled?: boolean;
+    ossRegistered?: boolean;
+    coveredHistory?: boolean;
+    courseSupplyClassification?: 'electronic_service' | 'virtual_education';
     rate?: 'ok' | 'down';
     previousYearNetPlnCents?: number;
     submissionMode?: 'automatic' | 'manual';
@@ -1779,8 +1782,8 @@ describe('cross-border KSeF invoices', () => {
         crossBorderVat: {
           enabled: options.enabled ?? true,
           destinationTaxationChosen: false,
-          ossRegistered: true,
-          courseSupplyClassification: 'electronic_service',
+          ossRegistered: options.ossRegistered ?? true,
+          courseSupplyClassification: options.courseSupplyClassification ?? 'electronic_service',
           vatUeRegistered: true,
         },
       };
@@ -1788,7 +1791,7 @@ describe('cross-border KSeF invoices', () => {
     const cardCountryReads: string[] = [];
     const fake = createOrderVatDecisionsFake({
       findOrder: async () => current,
-      totals: { previousYearNetPlnCents: options.previousYearNetPlnCents ?? 0 },
+      totals: { previousYearNetPlnCents: options.previousYearNetPlnCents ?? 0, soldUnderOssRegistration: options.coveredHistory ?? false },
     });
     h.deps.crossBorder = {
       settings: h.deps.tenants,
@@ -2225,6 +2228,49 @@ describe('cross-border KSeF invoices', () => {
     const h = crossBorderHarness({ enabled });
     await requestInvoice(ctx, 'order-1', h.deps);
     expect(h.cardCountryReads).toEqual(enabled ? ['pi_1'] : []);
+  });
+
+  it.each([
+    ['a non-EU consumer in PLN', { currency: 'PLN', billing: { ...foreignBilling, country: 'US' } }, false],
+    ['a Polish consumer in EUR', { billing: { ...foreignBilling, country: 'PL' } }, true],
+    ['an EU business in PLN', { currency: 'PLN', billing: { ...foreignBilling, companyName: 'Example GmbH', euVatId: 'DE123456789' } }, false],
+    ['an EU business in EUR', { billing: { ...foreignBilling, companyName: 'Example GmbH', euVatId: 'DE123456789' } }, true],
+  ] as const)('keeps the disabled-handling result for %s despite covered history', async (_label, fields, refused) => {
+    const sold = euroOrder({ ...fields, paidAt: '2027-01-02T10:00:00.000Z' });
+    const h = crossBorderHarness({ enabled: false, coveredHistory: true, ossRegistered: false, order: sold });
+    const result = await requestInvoice(ctx, sold.id, h.deps);
+    if (refused) expect(result).toEqual(err(validation('KSeF invoices require an order ledger amount in PLN')));
+    else {
+      expect(result).toMatchObject({ ok: true });
+      expect(h.frozenXml()).toContain('<P_13_1>');
+      expect(h.frozenXml()).not.toContain('<P_13_8>');
+      expect(h.frozenXml()).not.toContain('<P_13_9>');
+    }
+    expect(h.fake.writes).toEqual([]);
+    expect(h.cardCountryReads).toEqual([]);
+  });
+
+  it('keeps virtual education outside the disabled-handling binding override', async () => {
+    const sold = euroOrder({ currency: 'PLN', paidAt: '2027-01-02T10:00:00.000Z' });
+    const h = crossBorderHarness({ enabled: false, coveredHistory: true, ossRegistered: false, courseSupplyClassification: 'virtual_education', order: sold });
+    expect(await requestInvoice(ctx, sold.id, h.deps)).toMatchObject({ ok: true });
+    expect(h.fake.writes).toEqual([]);
+    expect(h.frozenXml()).toContain('<P_13_1>');
+  });
+
+  it('returns an existing invoice without taking a new decision when a covered sale is recorded later', async () => {
+    const sold = euroOrder({ currency: 'PLN', paidAt: '2027-01-02T10:00:00.000Z' });
+    const h = crossBorderHarness({ enabled: false, ossRegistered: false, order: sold });
+    const first = await requestInvoice(ctx, sold.id, h.deps);
+    expect(first).toMatchObject({ ok: true });
+    const covered = crossBorderHarness({ order: euroOrder({ id: 'covered', paidAt: '2027-01-01T10:00:00.000Z' }) });
+    await issueAutoInvoiceOnPayment('tenant-1', euroOrder({ id: 'covered', paidAt: '2027-01-01T10:00:00.000Z' }), covered.deps);
+    const registered = covered.fake.stored.get('covered');
+    if (registered === undefined) throw new Error('Missing covered sale');
+    h.fake.stored.set('covered', registered);
+    expect(await requestInvoice(ctx, sold.id, h.deps)).toEqual(first);
+    expect(h.fake.stored.has(sold.id)).toBe(false);
+    expect(h.invoices).toHaveLength(1);
   });
 
   it.each(['2026-12-31T22:59:59.000Z', '2026-12-31T23:00:00.000Z'])('keeps domestic invoice treatment with handling off and no covered history at %s', async (paidAt) => {

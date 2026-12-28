@@ -2,11 +2,11 @@ import type { OrderListItem } from '#core/domain/index.js';
 import { registrationImpliesDestinationChoice } from '#core/domain/cross-border-settings.js';
 import { countriesRuleOutThresholdSale, OSS_THRESHOLD_PLN_CENTS, type OrderVatDecision } from '#core/domain/cross-border-vat.js';
 
-import { EMPTY_OSS_THRESHOLD_TOTALS, type DecisionLockedOrder, type LedgerPosition, type OrderVatDecisionRepository, type OssThresholdTotals } from '../cross-border-ports.js';
+import { emptyOssThresholdTotals, type DecisionLockedOrder, type LedgerPosition, type OrderVatDecisionRepository, type OssThresholdTotals } from '../cross-border-ports.js';
 
 type LockableOrder = Pick<OrderListItem, 'status' | 'mode' | 'paidAt' | 'billing' | 'billingCorrection' | 'shipping'>;
 
-export const EMPTY_THRESHOLD_TOTALS = EMPTY_OSS_THRESHOLD_TOTALS;
+export const EMPTY_THRESHOLD_TOTALS = emptyOssThresholdTotals();
 
 const lockedOrderOf = (order: LockableOrder | null): DecisionLockedOrder | null => order === null ? null : {
   status: order.status,
@@ -85,7 +85,7 @@ export const createOrderVatDecisionsFake = (options: {
 }) => {
   const stored = new Map<string, OrderVatDecision>();
   const writes: OrderVatDecision[] = [];
-  const base = { ...EMPTY_THRESHOLD_TOTALS, ...options.totals };
+  const base = { ...emptyOssThresholdTotals(), ...options.totals };
   const totalsFor = (mode: 'live' | 'test', taxYear: number, position: LedgerPosition | null): OssThresholdTotals => {
     const ledger = [...stored.values()].filter((row) => row.mode === mode);
     const year = ledger.filter((row) => row.taxYear === taxYear);
@@ -106,12 +106,14 @@ export const createOrderVatDecisionsFake = (options: {
   const repository: OrderVatDecisionRepository = {
     findByOrder: async (_tenantId, orderId) => stored.get(orderId) ?? null,
     thresholdTotals: async (_tenantId, mode, taxYear, position) => totalsFor(mode, taxYear, position),
+    hasSaleUnderOssRegistration: async (_tenantId, mode) => base.soldUnderOssRegistration
+      || [...stored.values()].some((row) => row.mode === mode && coveredByOssRegistration(row)),
     firstDestinationChoiceSaleDate: async () => options.firstDestinationChoiceSaleDate === undefined
       ? firstDestinationChoiceSale([...stored.values()])
       : options.firstDestinationChoiceSaleDate,
     decide: async (_tenantId, input, compute) => {
       const previous = stored.get(input.orderId) ?? null;
-      const result = compute({ order: lockedOrderOf(await options.findOrder(input.orderId)), stored: previous, totals: input.readThresholdTotals === false ? { ...EMPTY_THRESHOLD_TOTALS } : totalsFor(input.mode, input.taxYear, input) });
+      const result = compute({ order: lockedOrderOf(await options.findOrder(input.orderId)), stored: previous, totals: input.readThresholdTotals === false ? emptyOssThresholdTotals() : totalsFor(input.mode, input.taxYear, input) });
       if (result.ok && result.value !== previous) {
         stored.set(input.orderId, result.value);
         writes.push(result.value);

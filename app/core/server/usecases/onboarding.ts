@@ -42,10 +42,11 @@ export const getCreatorOnboarding = async (
   if (!tenant.ok) return tenant;
   const tenantId = tenant.value;
 
+  const stripeKeyRead = deps.tenantSecrets.findByKey(tenantId, 'stripe.restrictedKey');
   if (deps.onboardingState.findSignals !== undefined) {
     const [signals, stripeKey, livePaymentSource] = await Promise.all([
       deps.onboardingState.findSignals(tenantId),
-      deps.tenantSecrets.findByKey(tenantId, 'stripe.restrictedKey'),
+      stripeKeyRead,
       deps.paymentSource.read(tenantId, 'live'),
     ]);
     return ok(
@@ -69,7 +70,7 @@ export const getCreatorOnboarding = async (
     deps.courses.list(tenantId),
     deps.lessons.list(tenantId),
     deps.members.listWithProductIds(tenantId, deps.clock.nowIso()),
-    deps.tenantSecrets.findByKey(tenantId, 'stripe.restrictedKey'),
+    stripeKeyRead,
     deps.paymentSource.read(tenantId, 'live'),
     deps.onboardingState.findDismissedAt(tenantId),
   ]);

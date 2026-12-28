@@ -21,6 +21,7 @@ import {
   headingIds,
   lessonEditionNumberSchema,
   resolveVideoAutoplay,
+  resolveSellableOneTimePrice,
   withVideoAutoplay,
   type LessonContentGroup,
   type RenderableLessonBlock,
@@ -35,7 +36,7 @@ import { LESSON_READING_COLUMN_SX, LESSON_TEXT_REVEAL_EVENT, LessonReadingConten
 import { lessonHeadingDocument } from '../../components/ui/lesson-heading-document.js';
 import { localizeError, useLanguage, useTranslations, type Messages } from '../../i18n/index.js';
 import { useRedirectToLogin } from './use-login-redirect.js';
-import { formatOfferPriceTerms, type OfferPriceTerms } from '../../lib/format.js';
+import { formatOfferPriceTerms } from '../../lib/format.js';
 import {
   Eyebrow,
   LessonActionLabel,
@@ -335,12 +336,9 @@ const LockedView = ({
     const description = plainText(product.description);
     return description === '' ? t.salesLinks.lineTypes[product.type] : description;
   }, [product, t]);
-  const price = product === undefined ? null : product.prices[0] ?? ({
-    kind: 'one_time',
-    interval: null,
-    amountCents: product.priceCents,
-    currency: product.currency,
-  } satisfies OfferPriceTerms);
+  const resolution = resolveSellableOneTimePrice(product?.prices ?? [], undefined, product?.currency);
+  const price = resolution.kind === 'selected' ? resolution.price
+    : product?.prices.every((candidate) => candidate.kind === 'recurring') === true ? product.prices[0] ?? null : null;
   const priceTerms = price === null
     ? null
     : formatOfferPriceTerms(price, language, {

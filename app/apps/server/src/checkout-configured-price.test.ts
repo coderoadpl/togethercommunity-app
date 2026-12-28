@@ -1,4 +1,3 @@
-import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
@@ -56,8 +55,8 @@ const checkout = async (priceCents: number, price: 'paid' | 'free' | 'inactive' 
 it.each([0, 1100, 9900])('uses the configured price through HTTP when the product base amount is %s', async (priceCents) => {
   const result = await checkout(priceCents);
   expect(result).toMatchObject({ status: 200, body: { ok: true }, payment: [{ priceCents: 4900, currency: 'PLN' }] });
-  expect(await database.db.select().from(orders).where(eq(orders.productId, result.productId))).toEqual([]);
-  expect(await database.db.select().from(productGrants).where(eq(productGrants.productId, result.productId))).toEqual([]);
+  expect((await database.db.select().from(orders)).filter((order) => order.productId === result.productId)).toEqual([]);
+  expect((await database.db.select().from(productGrants)).filter((grant) => grant.productId === result.productId)).toEqual([]);
   const snapshots = await database.db.select().from(checkoutSnapshots);
   expect(snapshots.find((snapshot) => snapshot.lines[0]?.productId === result.productId)?.lines[0]?.grossCents).toBe(4900);
 });
@@ -65,8 +64,8 @@ it.each([0, 1100, 9900])('uses the configured price through HTTP when the produc
 it.each(['missing', 'inactive', 'imported', 'recurring'] as const)('refuses HTTP checkout with only %s prices', async (price) => {
   const result = await checkout(0, price);
   expect(result).toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation' } }, payment: [] });
-  expect(await database.db.select().from(orders).where(eq(orders.productId, result.productId))).toEqual([]);
-  expect(await database.db.select().from(productGrants).where(eq(productGrants.productId, result.productId))).toEqual([]);
+  expect((await database.db.select().from(orders)).filter((order) => order.productId === result.productId)).toEqual([]);
+  expect((await database.db.select().from(productGrants)).filter((grant) => grant.productId === result.productId)).toEqual([]);
 });
 
 it('charges the configured physical product price as well as delivery', async () => {
@@ -76,8 +75,8 @@ it('charges the configured physical product price as well as delivery', async ()
 it('keeps an active zero price available through HTTP and records the free order', async () => {
   const result = await checkout(0, 'free');
   expect(result).toMatchObject({ status: 200, body: { ok: true }, payment: [] });
-  expect(await database.db.select().from(orders).where(eq(orders.productId, result.productId))).toMatchObject([{ status: 'paid', amountCents: 0 }]);
-  expect(await database.db.select().from(productGrants).where(eq(productGrants.productId, result.productId))).toHaveLength(1);
+  expect((await database.db.select().from(orders)).filter((order) => order.productId === result.productId)).toMatchObject([{ status: 'paid', amountCents: 0 }]);
+  expect((await database.db.select().from(productGrants)).filter((grant) => grant.productId === result.productId)).toHaveLength(1);
 });
 
 it('rechecks configured price evidence before completing a payment-free order', async () => {
@@ -86,8 +85,8 @@ it('rechecks configured price evidence before completing a payment-free order', 
   try {
     const result = await checkout(0);
     expect(result).toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation' } }, payment: [] });
-    expect(await database.db.select().from(orders).where(eq(orders.productId, result.productId))).toEqual([]);
-    expect(await database.db.select().from(productGrants).where(eq(productGrants.productId, result.productId))).toEqual([]);
+    expect((await database.db.select().from(orders)).filter((order) => order.productId === result.productId)).toEqual([]);
+    expect((await database.db.select().from(productGrants)).filter((grant) => grant.productId === result.productId)).toEqual([]);
   } finally {
     deps.prices.listActiveByProducts = list;
   }
@@ -110,7 +109,7 @@ it.each([50, 100])('calculates a %s percent coupon from the configured price', a
   const snapshots = await database.db.select().from(checkoutSnapshots);
   expect(snapshots.find((snapshot) => snapshot.lines[0]?.productId === result.productId)?.lines[0])
     .toMatchObject({ grossCents: 4900, netCents: 3984, vatCents: 916, vatRate: 23 });
-  const recorded = await database.db.select().from(orders).where(eq(orders.productId, result.productId));
+  const recorded = (await database.db.select().from(orders)).filter((order) => order.productId === result.productId);
   if (value === 100) {
     expect(result.payment).toEqual([]);
     expect(recorded).toMatchObject([{ status: 'paid', amountCents: 0, discountCents: 4900 }]);

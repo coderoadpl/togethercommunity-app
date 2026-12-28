@@ -1,14 +1,14 @@
 import { and, eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 import { err } from '#core/domain/index.js';
-import { addMarketingListContacts, campaignTick, cancelCampaign, createCampaign, createMarketingList, dispatchMarketingOutbox, pauseCampaign, scheduleCampaign } from '#core/server/index.js';
+import { addMarketingListContacts, campaignTick, cancelCampaign, createCampaign, createMarketingList, dispatchMarketingOutbox, pauseCampaign, scheduleCampaign, updateMarketingCampaign, setMarketingCampaignAudience } from '#core/server/index.js';
 import type { CampaignRepository } from '#core/server/index.js';
 import { withWorkspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { InMemoryCampaignRepository } from '#core/server/testing/marketing-fakes.js';
 import { campaignBarrier, createContactCampaignFixture } from './marketing-contact-campaign-test-fixture.js';
 import { directoryValue } from './marketing-contact-test-fixture.js';
 import { deliveryCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
-import { campaigns, campaignSends, marketingOutbox, tenantSesSettings } from './schema.js';
+import { campaigns, campaignSends, marketingOutbox, tenantSesSettings, members } from './schema.js';
 
 let fixture: Awaited<ReturnType<typeof createContactCampaignFixture>>;
 afterEach(async () => { await fixture?.close(); });
@@ -49,6 +49,28 @@ const heldRead = (reached: ReturnType<typeof campaignBarrier>, resume: ReturnTyp
 };
 
 describe('campaign worker state writes on PostgreSQL', () => {
+  it('can send a legacy campaign to a changed member address after a cursor rewind and new consent', async () => {
+    fixture = await createContactCampaignFixture();
+    await fixture.db.insert(members).values({ id: 'legacy-member', tenantId: 'delivery-a', userId: 'legacy-user', email: 'first@example.test', displayName: 'Member', createdAt: DELIVERY_NOW });
+    await fixture.consent('first@example.test', 'legacy-member');
+    const draft = directoryValue(await createCampaign(deliveryCtx(), { name: 'Legacy', subject: 'Hello', bodyHtml: '<p>Hello</p>', consentDefinitionId: 'consent' }, fixture.deps));
+    const scheduled = directoryValue(await scheduleCampaign(deliveryCtx(), { campaignId: draft.id, sendAt: DELIVERY_NOW }, fixture.deps));
+    const tick = () => campaignTick(deliveryWorkerCtx(), { campaignId: draft.id, workerId: crypto.randomUUID(), tickSeconds: 50 }, withWorkspaceEmailTransport({ ...fixture.deps, marketingOutbox: { ...fixture.deps.marketingOutbox, claim: async () => null } }));
+    directoryValue(await tick());
+    directoryValue(await dispatch());
+    expect(fixture.sent).toHaveLength(1);
+    await fixture.db.update(members).set({ email: 'second@example.test' }).where(eq(members.id, 'legacy-member'));
+    await fixture.consent('second@example.test', 'legacy-member');
+    await fixture.deps.campaigns.update('delivery-a', { ...scheduled, status: 'running', cursorMemberId: null, lockedBy: null, lockedUntil: null });
+    directoryValue(await tick());
+    directoryValue(await dispatch());
+    const sends = await fixture.db.select().from(campaignSends);
+    expect(sends).toHaveLength(2);
+    expect(sends.every((send) => send.memberId === 'legacy-member')).toBe(true);
+    expect(await fixture.db.select().from(marketingOutbox)).toHaveLength(2);
+    expect(fixture.sent.map((message) => message.to).sort()).toEqual(['first@example.test', 'second@example.test']);
+  });
+
   it('does not enqueue or deliver a second message when a cursor is rewound', async () => {
     const scheduled = await setup();
     const tickDeps = withWorkspaceEmailTransport({ ...fixture.deps, marketingOutbox: { ...fixture.deps.marketingOutbox, claim: async () => null } });
@@ -243,6 +265,46 @@ describe.each(['PostgreSQL', 'memory'] as const)('staff campaign races on %s', (
     await reached.promise;
     return { repository, initial, action, resume };
   };
+
+  it('refuses resume of a campaign scheduled for tomorrow without starting delivery', async () => {
+    const scheduled = await setup();
+    const initial = { ...scheduled, sendAt: '2026-09-10T10:00:00.000Z' };
+    await fixture.deps.campaigns.update('delivery-a', initial);
+    const repository = backend === 'PostgreSQL' ? fixture.deps.campaigns : new InMemoryCampaignRepository([initial]);
+    const deps = { ...fixture.deps, campaigns: { ...fixture.deps.campaigns, findById: repository.findById.bind(repository), update: repository.update.bind(repository), transition: repository.transition.bind(repository) } };
+    expect(await pauseCampaign(deliveryCtx(), { campaignId: initial.id, resume: true }, deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(await repository.findById('delivery-a', initial.id)).toEqual(initial);
+    directoryValue(await campaignTick(deliveryWorkerCtx(), { campaignId: initial.id, workerId: 'early', tickSeconds: 50 }, withWorkspaceEmailTransport(deps)));
+    expect(fixture.sent).toHaveLength(0);
+  });
+
+  it.each(['content edit', 'audience change'] as const)('rejects a stale %s after the worker starts without losing progress', async (actionKind) => {
+    const scheduled = await setup();
+    const initial = actionKind === 'content edit' ? { ...scheduled, audienceVersion: 1 as const, audience: null }
+      : { ...scheduled, status: 'draft' as const, sendAt: null };
+    await fixture.deps.campaigns.update('delivery-a', initial);
+    const repository = backend === 'PostgreSQL' ? fixture.deps.campaigns : new InMemoryCampaignRepository([initial]);
+    const reached = campaignBarrier();
+    const resume = campaignBarrier();
+    const deps = { ...fixture.deps, campaigns: { ...fixture.deps.campaigns,
+      update: repository.update.bind(repository), transition: repository.transition.bind(repository),
+      findById: async (tenantId: string, campaignId: string) => {
+        const read = await repository.findById(tenantId, campaignId);
+        reached.resolve();
+        await resume.promise;
+        return read;
+      },
+    } };
+    const action = actionKind === 'content edit'
+      ? updateMarketingCampaign(deliveryCtx(), { campaignId: initial.id, name: 'Edited', subject: 'Edited', bodyHtml: '<p>Edited</p>', consentDefinitionId: 'consent', productIds: [], layoutId: null }, deps)
+      : setMarketingCampaignAudience(deliveryCtx(), { campaignId: initial.id, audience: { version: 2, includeLists: [], excludeLists: [], excludeProductIds: [], includeMembersWithConsent: false } }, { ...fixture.deps.contactAudienceDeps, campaigns: deps.campaigns });
+    await reached.promise;
+    await repository.update('delivery-a', { ...initial, status: 'running', cursorContactId: 'advanced', sent: 7, skipped: 3 });
+    const stored = await repository.findById('delivery-a', initial.id);
+    resume.resolve();
+    expect(await action).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await repository.findById('delivery-a', initial.id)).toEqual(stored);
+  });
 
   it('preserves cursor and counters when staff pause crosses worker progress', async () => {
     const { repository, initial, action, resume } = await staffRace('running');

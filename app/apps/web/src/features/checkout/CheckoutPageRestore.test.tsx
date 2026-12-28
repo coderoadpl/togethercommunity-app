@@ -506,6 +506,47 @@ describe.each(['single', 'cart'] as const)('%s checkout page shown again by the 
     await sessions.succeed(1);
   });
 
+  it('ignores the active session redirect after the form changes without resetting its observer', async () => {
+    const sessions = captureSessions();
+    const { pay, email, assign } = await openCheckout(kind, { url: hostedUrl });
+    fireEvent.click(pay);
+    await waitFor(() => expect(sessions.requests).toHaveLength(1));
+    fireEvent.change(email, { target: { value: 'updated@example.test' } });
+    await sessions.succeed(0);
+    expect(assign).not.toHaveBeenCalled();
+    await waitFor(() => expect(pay).toBeEnabled());
+    fireEvent.click(pay);
+    await waitFor(() => expect(sessions.requests).toHaveLength(2));
+    await sessions.succeed(1);
+    expect(assign).toHaveBeenCalledExactlyOnceWith(`${hostedUrl}/2`);
+  });
+
+  it.each(['sold out', 'payment unavailable'] as const)('does not start a session when checkout becomes %s during the locker hold', async (change) => {
+    const { pay, sessions, releaseLookup, view } = await openLockerCheckout(kind);
+    fireEvent.click(pay);
+    await waitFor(() => expect(pay).toBeDisabled());
+    if (change === 'sold out') {
+      server.use(http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: {
+        tenant: { slug: 'acme', name: 'Acme School' }, contentVersion: 2,
+        products: [{ id: ebook, type: 'physical', deliveryMethod: 'shipping', slug: 'poster', title: 'Poster', description: '',
+          coverUrl: null, priceCents: 2500, currency: 'PLN', stock: { tracked: true, soldOut: true, low: true, available: 0 }, maxQuantity: 0,
+          prices: [{ id: 'price-poster', kind: 'one_time', interval: null, amountCents: 2500, currency: 'PLN' }] }],
+      } })));
+      await act(async () => { await view.queryClient.refetchQueries({ queryKey: actions.checkoutOffer(ebook).queryKey }); });
+      if (kind === 'cart') await waitFor(() => expect(screen.getByTestId('checkout-pay-reason')).toHaveTextContent(en.checkout.cartPayBlockedLines));
+      else await waitFor(() => expect(pay).toHaveTextContent(en.checkout.soldOut));
+    } else {
+      server.use(http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
+        stripeConfigured: false, simulatedPaymentsEnabled: false,
+        shippingRates: [{ id: 'locker', label: 'Parcel locker', amountCents: 500, carrier: 'inpost', pickupPoint: 'inpost_locker' }],
+      } })));
+      await act(async () => { await view.queryClient.refetchQueries({ queryKey: actions.publicPaymentConfig.queryKey }); });
+    }
+    await releaseLookup(false);
+    expect(pay).toBeDisabled();
+    expect(sessions.requests).toHaveLength(0);
+  });
+
   it('ignores an older successful session after the form and mutation are reset', async () => {
     const sessions = captureSessions();
     const { pay, email, assign, view } = await openCheckout(kind, { url: hostedUrl });

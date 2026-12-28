@@ -241,7 +241,10 @@ at all.
   `conflict` without changing the row. A transition to running takes the workspace
   row's `FOR NO KEY UPDATE` lock before updating the campaign, as worker start does.
   Contact scheduling retains its transaction-scoped campaign row lock and re-reads
-  the draft before building its snapshot and replacing the row.
+  the draft before building its snapshot and replacing the row. A state invalid
+  on the initial use-case read returns `validation`; a state changed before the
+  locked read, or PostgreSQL serialization failure `40001`, returns `conflict`
+  without retrying. Resume is accepted only from paused, never from scheduled.
   Same-state edits of the same fields remain last-writer-wins; legacy scheduling
   does not fence a concurrent same-state change to its audience source. There is
   no run number or revision fence against a state that changes away and back.
@@ -250,10 +253,15 @@ at all.
   a stale whole record, undo progress or a stop, or restart a cancelled campaign;
   the new writer cannot protect against that later old write. The release's
   marketing dispatch hold therefore remains required until old work drains.
-  Rewinding a cursor can revisit recipients and distort counters, but the campaign
-  send uniqueness constraint prevents a second send record and outbox enqueue for
-  the same recipient. A message whose dispatcher already passed its status check
-  can still leave after a stop.
+  Rewinding a cursor can revisit recipients and distort counters. Uniqueness is
+  per campaign and address, with an additional contact-ID constraint for contact
+  broadcasts; it is not per person or member ID. After a legacy member's address
+  changes and the new address receives consent, a rewind can create another send
+  record, outbox entry and delivery for that member. The reproduced progress
+  rewind requires an OLD whole-row writer or an explicit data rewrite; NEW staff
+  pause, resume and cancellation no longer copy cursor fields. Intentional draft
+  and scheduling resets still clear their pre-run cursor fields. A message whose
+  dispatcher already passed its status check can still leave after a stop.
 - Transactional e-mail: `EmailOutboxRepository.enqueue`,
   `EmailOutboxRepository.claimBatch`, `EmailOutboxRepository.markSent`,
   `EmailOutboxRepository.markFailed`, and

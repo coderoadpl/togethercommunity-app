@@ -852,6 +852,7 @@ export const pauseCampaign = async (
   const tenantId = staffTenantIdFrom(ctx, 'marketing:campaign:write');
   if (!tenantId.ok) return tenantId;
   const campaign = await deps.campaigns.findById(tenantId.value, input.campaignId);
+  if (input.resume === true && campaign !== null && campaign.status !== 'paused') return err(validation('Only paused campaigns can be resumed'));
   return transitionCampaign(ctx, campaign, input.resume === true ? 'running' : 'paused', deps, {
     pausedReason: input.resume === true ? null : 'Paused by staff', lockedUntil: null, lockedBy: null,
   });

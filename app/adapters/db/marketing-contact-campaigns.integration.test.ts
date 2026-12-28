@@ -1,6 +1,6 @@
 import { withWorkspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
-import { and, eq } from 'drizzle-orm';
-import { afterEach, describe, expect, it } from 'vitest';
+import { and, eq, sql } from 'drizzle-orm';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { addMarketingListContacts, createMarketingList, createCampaign, scheduleCampaign, campaignTick, dispatchMarketingOutbox, updateMarketingCampaign, pauseCampaign, cancelCampaign } from '#core/server/index.js';
 import type { ContactCampaignAudience } from '#core/domain/index.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
@@ -24,6 +24,53 @@ const setup = async (eligible = true) => {
 const enumerate = (id: string) => campaignTick(deliveryWorkerCtx(), { campaignId: id, workerId: crypto.randomUUID(), tickSeconds: 50 }, withWorkspaceEmailTransport({ ...fixture.deps, marketingOutbox: { ...fixture.deps.marketingOutbox, claim: async () => null } }));
 
 describe('contact campaign materialization and delivery', () => {
+  it('reports a lost scheduling race as conflict but refuses an initially invalid state as validation', async () => {
+    const { campaign } = await setup();
+    expect(await scheduleCampaign(deliveryCtx(), { campaignId: campaign.id, sendAt: DELIVERY_NOW }, fixture.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    await fixture.db.update(campaigns).set({ status: 'draft' }).where(eq(campaigns.id, campaign.id));
+    const original = fixture.deps.contactAudienceDeps.contactCampaigns.schedule;
+    const reached = campaignBarrier();
+    const resume = campaignBarrier();
+    fixture.deps.contactAudienceDeps.contactCampaigns = { schedule: async (tenantId, input) => {
+      reached.resolve();
+      await resume.promise;
+      return original(tenantId, input);
+    } };
+    const scheduling = scheduleCampaign(deliveryCtx(), { campaignId: campaign.id, sendAt: DELIVERY_NOW }, fixture.deps);
+    await reached.promise;
+    directoryValue(await cancelCampaign(deliveryCtx(), { campaignId: campaign.id }, fixture.deps));
+    const stored = await fixture.deps.campaigns.findById('delivery-a', campaign.id);
+    resume.resolve();
+    expect(await scheduling).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await fixture.deps.campaigns.findById('delivery-a', campaign.id)).toEqual(stored);
+  });
+
+  it('reports PostgreSQL serialization loss during scheduling as conflict without retrying', async () => {
+    const { campaign } = await setup();
+    await fixture.db.update(campaigns).set({ status: 'draft' }).where(eq(campaigns.id, campaign.id));
+    const transaction = fixture.db.transaction.bind(fixture.db);
+    const reached = campaignBarrier();
+    const resume = campaignBarrier();
+    let attempts = 0;
+    const intercepted = vi.spyOn(fixture.db, 'transaction').mockImplementationOnce((operation, config) => transaction(async (tx) => {
+      attempts += 1;
+      await tx.execute(sql`select id from campaigns where id = ${campaign.id}`);
+      reached.resolve();
+      await resume.promise;
+      return operation(tx);
+    }, config));
+    const scheduling = scheduleCampaign(deliveryCtx(), { campaignId: campaign.id, sendAt: DELIVERY_NOW }, fixture.deps).catch((cause: unknown) => ({ rejected: cause }));
+    await reached.promise;
+    await fixture.db.update(campaigns).set({ status: 'cancelled' }).where(eq(campaigns.id, campaign.id));
+    const stored = await fixture.deps.campaigns.findById('delivery-a', campaign.id);
+    resume.resolve();
+    try {
+      expect(await scheduling).toMatchObject({ ok: false, error: { code: 'conflict' } });
+      expect(attempts).toBe(1);
+      expect(await fixture.deps.campaigns.findById('delivery-a', campaign.id)).toEqual(stored);
+    } finally { intercepted.mockRestore(); }
+  });
+
   it('rolls back payload, token, send and cursor together, then resumes after the lease expires', async () => {
     const { campaign } = await setup();
     const delivery = fixture.deps.delivery;

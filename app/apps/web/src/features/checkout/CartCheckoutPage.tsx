@@ -425,11 +425,14 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     }
     setInlineError(null);
   }, [checkoutRequestKey, checkoutSession, inline]);
+  const checkoutReady = allReady && currency !== null && delivery.status !== 'incomplete' && !testSession.isPending &&
+    !checkoutSession.isPending && !inline.confirming && !couponResolving && !(testEnabled && payableCents === 0) &&
+    (payableCents === 0 || stripeConfigured);
   const lockerHold = useLockerHold({
     state: checkoutState,
     delivery,
     checkLocker,
-    ready: !couponResolving && delivery.status !== 'incomplete' && allReady && currency !== null,
+    ready: checkoutReady,
     requestKey: JSON.stringify({ payableCents, currency, testEnabled, stripeConfigured, request: checkoutRequest() }),
     proceed: startCheckout,
   });
@@ -521,8 +524,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
           : delivery.missing === 'locker_phone' ? t.checkout.payBlockedLockerPhone
             : t.checkout.payBlockedLockerRejected;
 
-  const payDisabled = !allReady || currency === null || delivery.status === 'incomplete' || testSession.isPending || pending ||
-    couponResolving || (testEnabled && payableCents === 0) || (payableCents > 0 && !stripeConfigured);
+  const payDisabled = !checkoutReady || lockerHold.holding;
   const hosted = stripeConfigured && payableCents > 0 && allReady && currency !== null;
   const price = currency === null ? '—' : formatPrice(payableCents, currency, language);
   const payLabel = inlineSessionMatches ? inline.confirming ? t.checkout.payPending : t.checkout.payIdle({ price }) : inlineAvailable && checkoutSession.isPending ? t.checkout.inlineLoading : currency === null ? t.checkout.cartPay : payableCents === 0

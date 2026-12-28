@@ -1,8 +1,9 @@
 import { and, eq } from 'drizzle-orm';
-import { err, normalizeStoredContactCampaignAudience, notFound, ok, validation, type AppError } from '#core/domain/index.js';
+import { appError, err, normalizeStoredContactCampaignAudience, notFound, ok, type AppError } from '#core/domain/index.js';
 import type { MarketingContactCampaignTransaction } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { serializationFailure } from './pg-errors.js';
 import { campaigns } from './schema.js';
 import type { DirectoryRepositoryDeps } from './marketing-contact-repositories.js';
 import { createMarketingContactAudienceRepository } from './marketing-contact-audience.js';
@@ -19,7 +20,7 @@ export const createMarketingContactCampaignTransaction = (db: Db, deps: Director
         const repo = createCampaignRepository(tx);
         const campaign = await repo.findById(tenantId, input.campaignId);
         if (campaign === null) return err(notFound('Campaign was not found'));
-        if (campaign.status !== 'draft' || campaign.audienceVersion !== 2 || campaign.audience === null) return err(validation('A contact campaign must be a draft before scheduling'));
+        if (campaign.status !== 'draft' || campaign.audienceVersion !== 2 || campaign.audience === null) return err(appError('conflict', 'Campaign changed; reload and retry the operation'));
         const audience = normalizeStoredContactCampaignAudience(campaign.audience);
         if (!audience.ok) return audience;
         if (audience.value.changed) deps.logger.warn(`[marketing] normalized overlapping contact audience campaign=${campaign.id}`);
@@ -31,6 +32,7 @@ export const createMarketingContactCampaignTransaction = (db: Db, deps: Director
       }, { isolationLevel: 'repeatable read' });
     } catch (cause) {
       if (cause instanceof SnapshotRollback) return err(cause.failure);
+      if (serializationFailure(cause)) return err(appError('conflict', 'Campaign changed; reload and retry the operation'));
       throw cause;
     }
   },

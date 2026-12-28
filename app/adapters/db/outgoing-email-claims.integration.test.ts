@@ -23,9 +23,9 @@ import { createPaymentTransactionPort } from './payment-transaction.js';
 import { createRefundJobQueue } from './refund-job-queue.js';
 import {
   createMemberRepository, createOrderRepository, createPaymentRefundRepository, createProcessedPaymentEventRepository,
-  createProductRepository, createTenantAccessReader, createTenantRepository,
+  createProductRepository, createProductPriceRepository, createTenantAccessReader, createTenantRepository,
 } from './repositories.js';
-import { emailOutbox, marketingConsents, marketingContacts, members, orders, products, suppressions, tenants, user } from './schema.js';
+import { emailOutbox, marketingConsents, marketingContacts, members, orders, productPrices, products, suppressions, tenants, user } from './schema.js';
 import { createStockRepository } from './stock.js';
 import { createTestDatabase } from './test-database-name.js';
 
@@ -110,13 +110,14 @@ const refund = (mode: 'live' | 'test') => async (email: string) => {
 
 const cancelUnchargedCheckout = async (email: string) => {
   const { db } = database;
+  await db.insert(productPrices).values({ id: 'price-free-poster', tenantId, productId, kind: 'one_time', amountCents: 0, currency: 'PLN', active: true, createdAt: legacyNow });
   const stock = createStockRepository(db);
   const { webhookDeps } = createLegacyCheckoutHarness({ stock });
   directoryValue(await stock.enableTracking(tenantId, { productId, onHand: 0, lowStockThreshold: null, actorUserId: ctx.identity.userId, now: legacyNow }));
   const paymentRefunds = createPaymentRefundRepository(db);
   const orderRefundJobs = createOrderRefundJobRepository(db);
   const deps = {
-    ...webhookDeps, paymentRefunds, orderRefundJobs, products: createProductRepository(db), tenants: createTenantRepository(db),
+    ...webhookDeps, prices: createProductPriceRepository(db), paymentRefunds, orderRefundJobs, products: createProductRepository(db), tenants: createTenantRepository(db),
     paymentTransaction: createPaymentTransactionPort(db), processedPaymentEvents: createProcessedPaymentEventRepository(db),
     members: createMemberRepository(db), emailOutbox: createEmailOutboxRepository(db),
   };
@@ -124,7 +125,7 @@ const cancelUnchargedCheckout = async (email: string) => {
   directoryValue(await fulfillStripeWebhook(legacyTenant, {
     id: 'evt_uncharged', type: 'checkout.session.completed', objectId: sessionId, tenantIds: [tenantId], livemode: true,
     checkoutSession: {
-      email, subscriptionId: null, paymentStatus: 'no_payment_required', amountTotalCents: 0, discountTotalCents: paidCents,
+      email, subscriptionId: null, paymentStatus: 'no_payment_required', amountTotalCents: 0, discountTotalCents: 0,
       metadata: { tenantId, productId, priceId: null, memberEmail: email, language: 'en' },
     },
   }, deps));

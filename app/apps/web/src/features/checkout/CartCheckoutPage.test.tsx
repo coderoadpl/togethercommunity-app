@@ -344,23 +344,28 @@ describe('hosted cart checkout', () => {
   });
 
   it.each([
-    { name: 'duplicate base-currency prices', slug: 'bag', id: bag, prices: products[bag].prices, expected: 'price-bag-small' },
+    { name: 'duplicate base-currency prices', slug: 'bag', id: bag, prices: products[bag].prices, expected: null },
     { name: 'a one-time price in another currency listed before the base-currency prices', slug: 'bag', id: bag,
-      prices: [{ id: 'bag-eur', kind: 'one_time', interval: null, amountCents: 500, currency: 'EUR' }, ...products[bag].prices], expected: 'bag-eur' },
+      prices: [{ id: 'bag-eur', kind: 'one_time', interval: null, amountCents: 500, currency: 'EUR' }, ...products[bag].prices], expected: null },
     { name: 'a one-time price in another currency listed before a recurring base-currency price', slug: 'journal', id: journal,
       prices: [{ id: 'journal-eur', kind: 'one_time', interval: null, amountCents: 500, currency: 'EUR' }, ...products[journal].prices.slice(0, 1)], expected: 'journal-eur' },
-    { name: 'a recurring price listed before a one-time price', slug: 'journal', id: journal, prices: products[journal].prices, expected: 'price-journal-monthly' },
-  ])('preselects the first listed price without a named currency: $name', async ({ slug, id, prices, expected }) => {
+    { name: 'a recurring price listed before a one-time price', slug: 'journal', id: journal, prices: products[journal].prices, expected: 'price-journal' },
+  ])('uses the configured default or requires a choice without a named currency: $name', async ({ slug, id, prices, expected }) => {
     const bodies: unknown[] = [];
     serve({ onSession: (body) => bodies.push(body), overrides: { [id]: { prices } } });
     renderCheckoutRoutes(`/checkout/${slug}`);
     await screen.findByRole('radiogroup', { name: en.checkout.priceChoiceLabel });
-    expect(within(screen.getByTestId(`checkout-price-${expected}`)).getByRole('radio')).toBeChecked();
-    expect(screen.queryByText(en.checkout.priceSelectionRequired)).not.toBeInTheDocument();
+    const selected = expected ?? prices[0]?.id;
+    if (expected === null) {
+      expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+      expect(screen.getByText(en.checkout.priceSelectionRequired)).toBeVisible();
+      await userEvent.click(within(screen.getByTestId(`checkout-price-${selected}`)).getByRole('radio'));
+    }
+    expect(within(screen.getByTestId(`checkout-price-${selected}`)).getByRole('radio')).toBeChecked();
     await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
     await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
     await userEvent.click(screen.getByTestId('checkout-pay-cta'));
-    await waitFor(() => expect(bodies[0]).toMatchObject({ priceId: expected }));
+    await waitFor(() => expect(bodies[0]).toMatchObject({ priceId: selected }));
     expect(bodies[0]).not.toHaveProperty('currency');
   });
 
@@ -540,12 +545,12 @@ describe('hosted cart checkout', () => {
     expect(bodies[0]).not.toHaveProperty('currency');
   });
 
-  it('retains the first recurring plan as the default in a mixed-price standalone offer', async () => {
+  it('uses the configured one-time default in a mixed-price standalone offer', async () => {
     serve();
     renderCheckoutRoutes('/checkout/journal');
     const monthly = await screen.findByTestId('checkout-price-price-journal-monthly');
-    expect(within(monthly).getByRole('radio')).toBeChecked();
-    expect(within(screen.getByTestId('checkout-price-price-journal')).getByRole('radio')).not.toBeChecked();
+    expect(within(monthly).getByRole('radio')).not.toBeChecked();
+    expect(within(screen.getByTestId('checkout-price-price-journal')).getByRole('radio')).toBeChecked();
     expect(screen.queryByRole('radiogroup', { name: en.checkout.currencyChoiceLabel })).not.toBeInTheDocument();
   });
 

@@ -2748,12 +2748,12 @@ describe('LessonPlayerPage', () => {
     }
   });
 
-  it('falls back to the product price when the locked product has no active price rows', async () => {
+  it('does not advertise a base amount when the locked product has no active price rows', async () => {
     server.use(forbiddenLesson(), okStructureOf(lockedStructure), okOffer({ prices: [] }), okProgress());
     await renderPage(<LessonPlayerPage courseId="course-1" lessonId="l1" />);
 
     expect(await screen.findByTestId('unlock-lesson-cta')).toHaveTextContent(
-      en.courseTree.unlockAccessWithPrice({ price: en.common.priceOneTime({ price: 'PLN 199.00' }) }),
+      en.courseTree.unlockAccess,
     );
   });
 

@@ -85,6 +85,7 @@ const courseInput: PortInput = {
   productName: 'Course One',
   checkoutSnapshotId: 'checkout-id-1',
   priceCents: 4900,
+  priceId: 'price-course-1',
   currency: 'PLN',
   successUrl: 'https://acme.example.com/checkout/course-1?status=success&purchase_kind=one_time&session_id={CHECKOUT_SESSION_ID}',
   cancelUrl: 'https://acme.example.com/checkout/course-1?status=cancelled',
@@ -106,7 +107,7 @@ const courseParams = {
     checkoutSnapshotId: 'checkout-id-1',
     tenantId: 'tenant-a',
     productId: 'course-1',
-    priceId: '',
+    priceId: 'price-course-1',
     memberEmail: 'buyer@example.com',
     language: 'pl',
     checkoutConsentCaptureId: 'capture-1',
@@ -114,7 +115,7 @@ const courseParams = {
 };
 
 const courseBody = [
-  'branding_settings[display_name]=Acme&branding_settings[button_color]=%23112233&mode=payment&payment_intent_data[metadata][tenantId]=tenant-a&success_url=https%3A%2F%2Facme.example.com%2Fcheckout%2Fcourse-1%3Fstatus%3Dsuccess%26purchase_kind%3Done_time%26session_id%3D%7BCHECKOUT_SESSION_ID%7D&cancel_url=https%3A%2F%2Facme.example.com%2Fcheckout%2Fcourse-1%3Fstatus%3Dcancelled&customer_email=buyer%40example.com&locale=pl&line_items[0][quantity]=1&line_items[0][price_data][currency]=pln&line_items[0][price_data][unit_amount]=4900&line_items[0][price_data][product_data][name]=Course%20One&metadata[checkoutSnapshotId]=checkout-id-1&metadata[tenantId]=tenant-a&metadata[productId]=course-1&metadata[priceId]=&metadata[memberEmail]=buyer%40example.com&metadata[language]=pl&metadata[checkoutConsentCaptureId]=capture-1',
+  'branding_settings[display_name]=Acme&branding_settings[button_color]=%23112233&mode=payment&payment_intent_data[metadata][tenantId]=tenant-a&success_url=https%3A%2F%2Facme.example.com%2Fcheckout%2Fcourse-1%3Fstatus%3Dsuccess%26purchase_kind%3Done_time%26session_id%3D%7BCHECKOUT_SESSION_ID%7D&cancel_url=https%3A%2F%2Facme.example.com%2Fcheckout%2Fcourse-1%3Fstatus%3Dcancelled&customer_email=buyer%40example.com&locale=pl&line_items[0][quantity]=1&line_items[0][price_data][currency]=pln&line_items[0][price_data][unit_amount]=4900&line_items[0][price_data][product_data][name]=Course%20One&metadata[checkoutSnapshotId]=checkout-id-1&metadata[tenantId]=tenant-a&metadata[productId]=course-1&metadata[priceId]=price-course-1&metadata[memberEmail]=buyer%40example.com&metadata[language]=pl&metadata[checkoutConsentCaptureId]=capture-1',
 ];
 
 const courseEvent: PaymentWebhookEvent = {
@@ -140,7 +141,7 @@ const courseEvent: PaymentWebhookEvent = {
       attribution: null,
       tenantId: 'tenant-a',
       productId: 'course-1',
-      priceId: null,
+      priceId: 'price-course-1',
       memberEmail: 'buyer@example.com',
       language: 'pl',
       checkoutConsentCaptureId: 'capture-1',
@@ -157,7 +158,7 @@ const courseOrders: Order[] = [
     mode: 'live',
     memberId: 'webhook-id-2',
     productId: 'course-1',
-    priceId: null,
+    priceId: 'price-course-1',
     kind: 'one_time',
     status: 'paid',
     amountCents: 4900,
@@ -170,6 +171,7 @@ const courseOrders: Order[] = [
     lines: [
       {
         productId: 'course-1',
+        priceId: 'price-course-1',
         name: 'Course One',
         productType: 'course',
         grossCents: 4900,
@@ -323,6 +325,7 @@ const printedOrders: Order[] = [
     lines: [
       {
         productId: 'printed-1',
+        priceId: 'price-printed-1',
         name: 'Printed book',
         productType: 'physical',
         grossCents: 2100,
@@ -707,7 +710,7 @@ describe('Stripe parameters of legacy checkout requests', () => {
 });
 
 describe('legacy checkout through the Stripe adapter and a signed completion', () => {
-  it('pins a single-product checkout without a price', async () => {
+  it('pins a single-product checkout with its automatically selected price', async () => {
     const h = createLegacyCheckoutHarness();
     const stripe = withStripeAdapter(h);
     captureConsent(h);

@@ -74,7 +74,7 @@ const checkoutHarness = (items: Product[] = [poster]) => {
   const deps: CheckoutDeps = {
     paymentSource: workspaceOnlyPaymentSource,
     products: productRepository(items),
-    prices: { listByProduct: async () => [], listActiveByProducts: async () => [], findById: async () => null, create: async () => undefined, setActive: async () => null },
+    prices: { listByProduct: async () => [], listActiveByProducts: async () => items.map((item) => ({ id: `price-${item.id}`, tenantId: item.tenantId, productId: item.id, kind: 'one_time', interval: null, amountCents: item.priceCents, currency: item.currency, active: true, createdAt: now })), findById: async () => null, create: async () => undefined, setActive: async () => null },
     tenantSecrets: { listByTenant: async () => [], findByKey: async (_tenantId, key) => secret(key), upsert: async (_tenantId, value) => value, upsertMany: async (_tenantId, values) => [...values], delete: async () => false },
     payment: {
       test: async () => ok({ code: 'payment.available', message: 'ok' }),

@@ -531,8 +531,15 @@ transaction's level.
   account-scoped refusal. Missing required integration matches only required
   rows; exhausted lifetime starter-pool admission matches only pool-eligible
   rows; workspace-provider refusal matches both ordinary kinds. Message-scoped
-  refusals never group siblings. It does not
-  increment their attempts or restore erased rows. Both this update and the
+  refusals never group siblings. SMTP 4xx at `MAIL FROM` and authentication
+  commands, including `AUTH PLAIN`, are account-scoped; `RCPT TO` remains
+  message-scoped. A documented daily customer relay limit is account quota even
+  with a 550/5.7.1 response. Unknown SES 403 client faults wait as message-scoped
+  `blocked`: a repairable permission denial is not a permanent content rejection
+  or proof that every send is affected. Unreachable SMTP hosts/networks are clean
+  only with `syscall = connect`; nodemailer's `CONN` label also occurs after DATA
+  and is not sufficient. Deferral does not increment attempts or restore erased
+  rows. Both this update and the
   same-pass claim exclusion exempt auth-bearing kinds from the shared routing
   classification: those messages always use the platform transport and bypass
   pool admission. Pool refusal is a clean `blocked` result without provider

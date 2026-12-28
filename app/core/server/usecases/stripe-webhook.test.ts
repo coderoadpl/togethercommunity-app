@@ -637,7 +637,7 @@ const harness = (
             return ok({ id: message.id });
           },
           deferTenant: async () => undefined,
-    claimBatch: async () => ok([]),
+          claimBatch: async () => ok([]),
           markSent: async () => ok(undefined),
           markFailed: async () => ok({ redacted: false }),
         },
@@ -649,7 +649,7 @@ const harness = (
         return ok({ id: message.id });
       },
       deferTenant: async () => undefined,
-    claimBatch: async () => ok([]),
+      claimBatch: async () => ok([]),
       markSent: async () => ok(undefined),
       markFailed: async () => ok({ redacted: false }),
     },

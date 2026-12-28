@@ -106,7 +106,7 @@ const harness = (supportEmail: string | null, defaultLanguage?: Language, routin
         return ok({ id: message.id });
       },
       deferTenant: async () => undefined,
-    claimBatch: async () => ok([]),
+      claimBatch: async () => ok([]),
       markSent: async () => ok(undefined),
       markFailed: async () => ok({ redacted: false }),
     },

@@ -181,7 +181,7 @@ describe('member erasure requests', () => {
           return ok({ id: input.id });
         },
         deferTenant: async () => undefined,
-    claimBatch: async () => ok([]),
+        claimBatch: async () => ok([]),
         markSent: async () => ok(undefined),
         markFailed: async () => ok({ redacted: false }),
       },
@@ -247,7 +247,7 @@ describe('member erasure requests', () => {
       emailOutbox: {
         enqueue: async () => err(integrationUnavailable('outbox unavailable')),
         deferTenant: async () => undefined,
-    claimBatch: async () => ok([]),
+        claimBatch: async () => ok([]),
         markSent: async () => ok(undefined),
         markFailed: async () => ok({ redacted: false }),
       },

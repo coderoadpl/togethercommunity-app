@@ -111,7 +111,6 @@ const enqueueTransportSiblings = async (run: Awaited<ReturnType<typeof harness>>
   return { ordinaryId, authIds };
 };
 
-
 describe.each(['memory', 'postgres'] as const)('service provider retry policy (%s)', (repository) => {
   it('documents the finite platform backlog delay without claiming next-pass fairness', async () => {
     const run = await harness(repository);

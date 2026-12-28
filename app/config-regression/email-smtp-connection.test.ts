@@ -53,7 +53,7 @@ describe('real SMTP failure evidence', () => {
   });
 
   it.each(['EHOSTUNREACH', 'ENETUNREACH'])('requires connect-phase proof for %s', (originalCode) => {
-    expect(smtpSendFailure({ code: 'ESOCKET', originalCode, command: 'CONN' })).toMatchObject({ kind: 'retry_later', reason: 'connection' });
+    expect(smtpSendFailure({ code: 'ESOCKET', originalCode, syscall: 'connect', command: 'CONN' })).toMatchObject({ kind: 'retry_later', reason: 'connection' });
     expect(smtpSendFailure({ code: 'ESOCKET', originalCode, command: 'DATA' })).toEqual({ kind: 'ambiguous' });
     expect(sesSendFailure({ code: originalCode })).toEqual({ kind: 'ambiguous' });
   });

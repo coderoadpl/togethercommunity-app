@@ -197,7 +197,7 @@ the pool allowance and its accounting do not reset or change.
 | Transport | Safe refusal (`retry_later`) | Repairable (`blocked`) | Definite rejection | Ambiguous result |
 |---|---|---|---|---|
 | Tenant and platform SES | Throttling, daily quota, proven pre-send connection failure | Credentials, paused account, missing configuration or MAIL FROM identity | `MessageRejected`, invalid message | Every HTTP 5xx, timeout, lost connection, missing message ID |
-| SMTP | Explicit SMTP 4xx; documented daily quota (including Gmail 550 5.4.5); proven pre-send connection failure | Authentication required (530), invalid credentials including 535 | Other permanent SMTP message rejection | Timeout or disconnect without an explicit rejection |
+| SMTP | Explicit SMTP 4xx; documented daily quota (including Gmail 550 5.4.5 and customer relay 550 5.7.1); proven pre-send connection failure | Authentication required (530), invalid credentials including 535 | Other permanent SMTP message rejection | Timeout or disconnect without an explicit rejection |
 | Resend | HTTP 429, named quota or concurrency refusal, proven pre-send connection failure | Missing, invalid or restricted credentials | Other definite client refusal | Every HTTP 5xx, lost connection, timeout, invalid success response |
 | Sink | None | None | None | A thrown infrastructure failure follows normal lease recovery |
 
@@ -241,11 +241,18 @@ with `SKIP LOCKED`. The member-erasure attempt marker is never dispatchable.
 
 The worker claims one row at a time. Typed clean-refusal evidence distinguishes
 `account` from `message` scope. Only an account-scoped refusal can group other
-waiting work. SMTP `RCPT TO` and `DATA` refusals are message-scoped unless a
+waiting work. SMTP `MAIL FROM` and authentication-stage 4xx responses are
+account-scoped, including nodemailer commands such as `AUTH PLAIN`, `AUTH LOGIN`
+and `AUTH XOAUTH2`. SMTP `RCPT TO` and `DATA` refusals are message-scoped unless a
 documented account quota is present; a bad recipient cannot defer another
 buyer or consent confirmation. SES account throttles and credential failures
 are account-scoped, but potentially recipient-constrained access denials are
-message-scoped. Resend account quotas/rates are account-scoped; request or
+message-scoped. An unlisted SES 403 remains repairable `blocked`, even when the
+SDK labels it a client fault: permission may be repaired and a client fault alone
+is not proof of permanently invalid message content. Its conservative message
+scope avoids deferring unrelated sends. Known message rejections and other
+client-validation responses retain their existing final classification.
+Resend account quotas/rates are account-scoped; request or
 resource locks are message-scoped. Unknown permission denials are not assumed
 to affect an entire account.
 
@@ -284,13 +291,17 @@ provider calls, one expiry attempt and 100 dispatch history entries. No attempts
 or history entries are reset or reused to hide that operational cost.
 
 SMTP connection evidence reads nodemailer's `originalCode`. Unreachable-network
-or host errors count as pre-send only with `CONN`/connect-syscall evidence;
-a drop after DATA remains ambiguous. The local-socket tests exercise the real
+or host errors count as pre-send only when `syscall` is `connect` (directly or
+on the nested cause). Nodemailer also labels socket errors after DATA as `CONN`,
+so that command alone proves no phase. A `read EHOSTUNREACH` or `read ENETUNREACH`
+with `CONN`, and a drop after DATA, remain ambiguous. The local-socket tests exercise the real
 installed nodemailer, a closed port, a reserved `.invalid` name and a server
 that drops after receiving DATA. Gmail's quota and authentication classifications
 follow [Google's SMTP error reference](https://knowledge.workspace.google.com/admin/support/troubleshooting/gmail-smtp-errors-and-codes):
 `550 5.4.5 Daily user sending limit exceeded` (including the SMTP-relay variant)
-is daily quota; `530 5.7.0 Authentication required` is blocked, not final rejection.
+and `550 5.7.1 Daily SMTP relay sending limit exceeded for this customer` are
+daily account quotas. Other `550 5.7.1` refusals remain final message rejections.
+`530 5.7.0 Authentication required` is blocked, not final rejection.
 Resend scopes follow its [API error reference](https://resend.com/docs/api-reference/errors).
 
 Old binaries can still parse all rows and claim a waiting row below their own

@@ -94,8 +94,10 @@ closes when the provider expires it, at most 60 minutes after its claim. A payme
 completed in such a session is fulfilled by the previous release: the order is paid,
 access is granted and the attempt row stays unchanged. See
 [payments across a rollback](promotion-preparation-staging-next.md#payments-and-vat-ids-across-a-rollback)
-for the evidence and the operator steps. The server refuses the inline flag in
-production.
+for the evidence and the operator steps. Server environment validation refuses
+`STRIPE_ELEMENTS_ENABLED=true` unless `NODE_ENV` is not `production` and `APP_ENV`
+is unset, empty or `development`. Staging, preview and production therefore all refuse
+the flag; only local development and automated tests can enable it.
 
 This table has no scheduled purge in the reviewed code. A row goes away with its
 workspace or with a fixture reseed.

@@ -631,9 +631,22 @@ foreign-currency lines (`P_14_2W`, `P_14_3W`), a Greek business (`KodUE` = `EL`,
   `true` once a live sale that counts or may count toward the threshold, dated
   2027-01-01 or later, was stored with the Union OSS registration recorded.
 - **Card country.** The second item of location evidence is read from the
-  order's Stripe payment when the decision is taken. A restricted Stripe key
-  needs read access to PaymentIntents and Charges for it; without that access
-  a consumer service goes to manual handling (`location_evidence_incomplete`).
+  order's Stripe payment when a decision or invoice preview needs fresh facts,
+  for hosted checkout as well as local inline checkout. The reader retrieves
+  the PaymentIntent with `latest_charge` expanded and reads its card country;
+  it makes no separate Charges request. A restricted Stripe key needs read
+  access to PaymentIntents and Charges for that expansion. The go-live
+  [Charges and Refunds write grant](go-live-checklist.md#5-stripe-payment-provider)
+  already includes Charges reads; add PaymentIntents (read) when this handling
+  is used. **Check key permissions** does not probe these conditional reads.
+  Without the evidence a consumer service goes to manual handling
+  (`location_evidence_incomplete`). With the switch off, no stored decision
+  and no continuing destination-taxation choice covering the order, invoice
+  handling does not call the card-country reader. Existing pending decisions
+  and a continuing choice can still need it after the switch is off. A completed
+  stored decision is reused without a new card-country read. No SetupIntent is
+  needed for hosted checkout; that permission is only for the local inline
+  key-pair check.
 - **Tax authority adapters.** The NBP and VIES adapters call the live services
   only in deployed environments with a real payment provider. Local
   development, tests and the fake payment provider use in-process fakes; the

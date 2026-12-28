@@ -480,7 +480,7 @@ const apiKeyDeps = (rows: TenantApiKey[]): {
 } => ({
   tenantApiKeys: {
     listByTenant: async (tenantId) => rows.filter((r) => r.tenantId === tenantId),
-    create: async () => undefined,
+    create: async () => true,
     findActiveByHash: async (tenantId, keyHash) =>
       rows.find((r) => r.tenantId === tenantId && r.keyHash === keyHash && r.revokedAt === null) ?? null,
     revoke: async () => null,

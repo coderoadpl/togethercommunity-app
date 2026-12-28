@@ -74,12 +74,6 @@ export const createTenantApiKey = async (
   if (isReservedTenantApiKeyName(parsed.data.name)) {
     return err(validation('This API key name is reserved for platform messages', { reason: 'api_key_name_reserved' }));
   }
-  const keys = await deps.tenantApiKeys.listByTenant(tenant.value);
-  if (keys.some((key) => key.name === parsed.data.name && key.revokedAt === null
-    && (key.expiresAt === null || Date.parse(key.expiresAt) > Date.parse(createdAt)))) {
-    return err(validation('An active API key already uses this name', { reason: 'api_key_name_in_use' }));
-  }
-
   const secret = deps.apiKeyCrypto.generateSecret();
   const apiKey: TenantApiKey = {
     id: deps.ids.nextId(),
@@ -91,7 +85,9 @@ export const createTenantApiKey = async (
     expiresAt,
     revokedAt: null,
   };
-  await deps.tenantApiKeys.create(tenant.value, apiKey);
+  if (!await deps.tenantApiKeys.create(tenant.value, apiKey)) {
+    return err(validation('An active API key already uses this name', { reason: 'api_key_name_in_use' }));
+  }
   return ok({ apiKey: toTenantApiKeyPublic(apiKey), secret });
 };
 

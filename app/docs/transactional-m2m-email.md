@@ -4,7 +4,9 @@ Create a tenant API key with the `transactional` scope. Existing unscoped keys k
 
 An owner can create the limited key through `POST /api/api-keys` with `{"name":"orders-app","scopes":["transactional"]}`. The secret is returned once.
 New tenant API keys need a name not used by an active, unexpired key in the
-workspace. A revoked or expired key frees its name. The names `staff-refunds`
+workspace. The name check and insertion share one transaction under the existing
+workspace row lock, so simultaneous creations cannot both claim an active name.
+A revoked or expired key frees its name. The names `staff-refunds`
 and `payment-event-rejections` are reserved for platform messages and cannot be
 issued; existing keys with either name receive `404` on message-status reads.
 
@@ -71,10 +73,9 @@ suppression for the address counts, whether or not the suppression has been
 lifted.
 
 Status ownership is still the source application name, not a stored key id.
-Existing duplicate names keep their current status access, and simultaneous
-creations can still choose the same name. Revoking a key and reusing its name
-also reuses that source's status access. A stored key id would be needed for
-per-key ownership; the creation checks do not provide that guarantee.
+Existing duplicate names keep their current status access. Revoking a key and
+reusing its name also reuses that source's status access. A stored key id would be
+needed for per-key ownership; serializing creation does not provide that guarantee.
 
 ## Message language
 

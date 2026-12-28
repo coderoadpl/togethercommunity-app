@@ -1111,7 +1111,7 @@ export interface ProductGrantRepository {
 
 export interface TenantApiKeyRepository {
   listByTenant(tenantId: string): Promise<TenantApiKey[]>;
-  create(tenantId: string, apiKey: TenantApiKey): Promise<void>;
+  create(tenantId: string, apiKey: TenantApiKey): Promise<boolean>;
   findActiveByHash(tenantId: string, keyHash: string): Promise<TenantApiKey | null>;
   revoke(tenantId: string, id: string, revokedAt: string): Promise<TenantApiKey | null>;
 }

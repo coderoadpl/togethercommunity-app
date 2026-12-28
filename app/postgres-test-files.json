@@ -1,4 +1,5 @@
 [
+  "adapters/db/api-key-names.integration.test.ts",
   "adapters/db/marketing-campaign-state.integration.test.ts",
   "adapters/db/shop-management-key-events.integration.test.ts",
   "apps/server/src/marketing-quota.integration.test.ts"

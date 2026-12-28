@@ -1844,7 +1844,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
   it.each(['subscriptions:read', 'subscriptions:adopt'] as const)('round-trips explicit %s API key scopes within the tenant', async (scope) => {
     const repo = createTenantApiKeyRepository(db);
     const apiKey: TenantApiKey = {
-      id: `key-${scope}`, tenantId: ACME, name: 'Subscriptions', keyHash: `hash-${scope}`,
+      id: `key-${scope}`, tenantId: ACME, name: `Subscriptions ${scope}`, keyHash: `hash-${scope}`,
       scopes: [scope], createdAt: NOW, expiresAt: null, revokedAt: null,
     };
     await repo.create(ACME, apiKey);

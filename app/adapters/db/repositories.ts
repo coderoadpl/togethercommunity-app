@@ -4173,8 +4173,15 @@ export const createTenantApiKeyRepository = (db: Db): TenantApiKeyRepository => 
         .where(eq(tenantApiKeys.tenantId, tenantId))
         .orderBy(asc(tenantApiKeys.createdAt))
     ).map(parseApiKey),
-  create: async (tenantId, apiKey) => {
-    await db.insert(tenantApiKeys).values({
+  create: async (tenantId, apiKey) => db.transaction(async (tx) => {
+    const [workspace] = await tx.select({ id: tenants.id }).from(tenants)
+      .where(eq(tenants.id, tenantId)).for('no key update');
+    if (workspace === undefined) throw new Error('Workspace not found');
+    const active = await tx.select({ expiresAt: tenantApiKeys.expiresAt }).from(tenantApiKeys).where(and(
+      eq(tenantApiKeys.tenantId, tenantId), eq(tenantApiKeys.name, apiKey.name), isNull(tenantApiKeys.revokedAt),
+    ));
+    if (active.some((key) => key.expiresAt === null || Date.parse(key.expiresAt) > Date.parse(apiKey.createdAt))) return false;
+    await tx.insert(tenantApiKeys).values({
       id: apiKey.id,
       tenantId,
       name: apiKey.name,
@@ -4184,7 +4191,8 @@ export const createTenantApiKeyRepository = (db: Db): TenantApiKeyRepository => 
       expiresAt: apiKey.expiresAt,
       revokedAt: apiKey.revokedAt,
     });
-  },
+    return true;
+  }, { isolationLevel: 'read committed' }),
   findActiveByHash: async (tenantId, keyHash) => {
     const rows = await db
       .select()

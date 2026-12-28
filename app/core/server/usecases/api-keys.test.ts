@@ -54,8 +54,11 @@ const harness = (rows: TenantApiKey[] = []): { deps: ApiKeyDeps; rows: TenantApi
   let seq = 0;
   const tenantApiKeys: TenantApiKeyRepository = {
     listByTenant: async (tenantId) => store.filter((r) => r.tenantId === tenantId),
-    create: async (_t, apiKey) => {
+    create: async (tenantId, apiKey) => {
+      if (store.some((key) => key.tenantId === tenantId && key.name === apiKey.name && key.revokedAt === null
+        && (key.expiresAt === null || Date.parse(key.expiresAt) > Date.parse(apiKey.createdAt)))) return false;
       store.push(apiKey);
+      return true;
     },
     findActiveByHash: async () => null,
     revoke: async (tenantId, id, revokedAt) => {

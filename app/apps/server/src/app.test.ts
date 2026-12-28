@@ -477,7 +477,7 @@ const deps = (input: {
     },
     tenantApiKeys: {
       listByTenant: async () => [],
-      create: async () => undefined,
+      create: async () => true,
       findActiveByHash: async () => null,
       revoke: async () => null,
     },
@@ -1684,7 +1684,7 @@ const marketingApp = (
   configured.marketing = marketing;
   configured.tenantApiKeys = {
     listByTenant: async () => [],
-    create: async () => undefined,
+    create: async () => true,
     findActiveByHash: async (tenantId, hash) => tenantId === 't-acme' && hash === 'hash:marketing-key' ? {
       id: 'api-key-1', tenantId, name: 'Marketing', keyHash: hash,
       scopes,
@@ -1710,7 +1710,7 @@ const transactionalM2mApp = (options: {
   configured.emailOutbox = outbox;
   configured.tenantApiKeys = {
     listByTenant: async () => [],
-    create: async () => undefined,
+    create: async () => true,
     findActiveByHash: async (tenantId, hash) => {
       if (tenantId !== 't-acme' || !['hash:transactional-key', 'hash:other-transactional-key'].includes(hash)) return null;
       return {
@@ -1755,7 +1755,7 @@ const importM2mApp = (options: {
   const redirectMutations: Parameters<AppDeps['redirects']['commit']>[1][] = [];
   configured.tenantApiKeys = {
     listByTenant: async () => [],
-    create: async () => undefined,
+    create: async () => true,
     findActiveByHash: async (tenantId, hash) => tenantId === 't-acme' && hash === 'hash:import-key' ? {
       id: 'import-key-id',
       tenantId,
@@ -2394,7 +2394,7 @@ describe('marketing HTTP surfaces', () => {
     const configured = deps();
     configured.tenantApiKeys = {
       listByTenant: async () => [],
-      create: async () => undefined,
+      create: async () => true,
       findActiveByHash: async (tenantId, hash) => tenantId === acme.id && hash === 'hash:marketing-key' ? {
         id: 'api-key-1', tenantId, name: 'Marketing', keyHash: hash,
         scopes: null,

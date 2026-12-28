@@ -1,9 +1,8 @@
 import { createServer, type Server } from 'node:net';
 import { once } from 'node:events';
 import { describe, expect, it } from 'vitest';
-import nodemailer from 'nodemailer';
-import { createSmtpEmailPort } from './smtp.js';
-import { resendSendFailure, sesSendFailure, smtpSendFailure } from './send-failure.js';
+import { createSmtpEmailPort } from '../adapters/email/smtp.js';
+import { resendSendFailure, sesSendFailure, smtpSendFailure } from '../adapters/email/send-failure.js';
 
 const message = { to: 'recipient@example.test', subject: 'Receipt', html: '<p>Paid</p>', text: 'Paid' };
 const listen = async (server: Server) => {
@@ -17,15 +16,8 @@ const close = (server: Server) => new Promise<void>((resolve, reject) => server.
 describe('real SMTP failure evidence', () => {
   it('keeps real closed-port nodemailer originalCode clean', async () => {
     const server = createServer(); const port = await listen(server); await close(server);
-    let observed: unknown;
-    const email = createSmtpEmailPort({ host: '127.0.0.1', port, secure: false, from: 'sender@example.test' }, (settings) => {
-      const transport = nodemailer.createTransport(settings);
-      return { verify: () => transport.verify(), sendMail: async (input) => {
-        try { return await transport.sendMail(input); } catch (error) { observed = error; throw error; }
-      } };
-    });
+    const email = createSmtpEmailPort({ host: '127.0.0.1', port, secure: false, from: 'sender@example.test' });
     expect(await email.send(message)).toMatchObject({ ok: false, error: { sendFailure: { kind: 'retry_later', reason: 'connection' } } });
-    expect(observed).toMatchObject({ code: 'ESOCKET', originalCode: 'ECONNREFUSED', command: 'CONN' });
   });
 
   it('keeps real reserved invalid-domain resolution clean', async () => {

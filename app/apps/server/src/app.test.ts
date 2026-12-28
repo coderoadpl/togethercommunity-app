@@ -9859,12 +9859,12 @@ describe('anonymous public surface routes', () => {
     const revalidate = (courseId: string) => anonymousRequest(
       app,
       API_PATHS.publicCourseStructure.replace(':courseId', courseId),
-      { 'if-none-match': `W/"pubcourse-${acme.id}-${courseId}-${acme.contentVersion}"` },
+      { 'if-none-match': `W/"pubcourse-v2-${acme.id}-${courseId}-${acme.contentVersion}"` },
     );
 
     const known = await revalidate(publicCourse.id);
     expect(known.status).toBe(304);
-    expect(known.headers.get('etag')).toBe(`W/"pubcourse-${acme.id}-${publicCourse.id}-${acme.contentVersion}"`);
+    expect(known.headers.get('etag')).toBe(`W/"pubcourse-v2-${acme.id}-${publicCourse.id}-${acme.contentVersion}"`);
     for (const courseId of [hiddenCourse.id, 'course-missing']) {
       const refused = await revalidate(courseId);
       expect(refused.status).toBe(404);

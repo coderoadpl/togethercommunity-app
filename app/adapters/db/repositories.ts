@@ -1,3 +1,4 @@
+import { isSameMoment } from '#core/domain/index.js';
 import { SES_CREDENTIAL_KEYS } from '#core/domain/index.js';
 import { applySpaceEventChange } from '#core/domain/index.js';
 import { lockSurfaceWorkspace, reconcileSurfaceAssignments } from './surface-assignment-repository.js';
@@ -3449,6 +3450,9 @@ export const createProductGrantRepository = (db: Db): ProductGrantRepository => 
       .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, grantId)))
       .for('update');
     if (current === undefined) return null;
+    const { expected } = window;
+    if (expected !== undefined && (current.memberId !== expected.memberId
+      || !isSameMoment(current.startsAt, expected.startsAt) || !isSameMoment(current.expiresAt, expected.expiresAt))) return 'changed';
     if (current.startsAt === window.startsAt && current.expiresAt === window.expiresAt) {
       return parseGrant(current);
     }

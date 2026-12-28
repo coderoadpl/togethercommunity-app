@@ -182,6 +182,22 @@ settings in that prohibited area; the local compiler uses an 8 GiB heap instead.
 partially applied: release 3 retains its inherited staging smoke interface.
 Those workflow changes require a separate authorized change, not a push from this task.
 
+## Composition verification adaptations
+
+- Preserve finished release 2's `pubcourse-v2` validator and its deliberately older
+  stored-body fixture; new cache-boundary regressions use the current validator.
+- Force repeatable-read isolation only in the serialization-error injection test.
+  The actual repaired writes remain explicitly read committed, where a concurrent
+  row update normally waits and continues instead of generating SQLSTATE 40001.
+- Compare the expected grant with the row locked by `setGrantWindow` before an
+  adoption updates its dates; a concurrent lifetime grant must remain intact.
+- Wait for the course-switch discard dialog to leave the document before querying
+  the replacement editor's accessible controls. No production transition changes.
+- Local gates use the worker's existing Python 3.13, a canonical temporary directory
+  and an independently migrated disposable base database. The legacy development
+  email test reads that base directly rather than creating its own schema.
+  These are local harness prerequisites, not deployment configuration changes.
+
 ## Verification boundary
 
 The [0210 release record](release-composition-0210.md) contains PostgreSQL 17

@@ -253,7 +253,11 @@ SELECT (SELECT count(*) FROM oauth_subjects) AS subjects, (SELECT count(*) FROM 
    domains and enforceable holds: nobody creates a sign-in client, requests/approves
    activation or adds a custom domain until the last OLD server, request, worker
    and job is gone. OLD and NEW enforce different domain limits. Pause corresponding
-   automation too. Until 0210 commits, also enforce the migration-only write holds
+   automation too. Also hold staff, keyed and automated workspace-settings writes
+   for the entire mixed-version interval: NEW's partial settings forms and stale-copy
+   checks are not a compatible write contract for OLD. Keep those forms closed until
+   OLD is fully drained; do not infer NEW refusal semantics from a request that can
+   reach OLD. Until 0210 commits, also enforce the migration-only write holds
    from [release 2](release-composition-0206-0209.md#rolling), including published
    product/price/content changes and organization-link changes. A separate content
    version write can wait after an underlying change has committed on OLD.
@@ -276,7 +280,11 @@ SELECT (SELECT count(*) FROM oauth_subjects) AS subjects, (SELECT count(*) FROM 
 Keep NEW with the provider unset and repair forward whenever rollback checks fail.
 Before an application rollback, freeze/drain domain and client changes, retain their
 inventories, stop/drain NEW and recheck immediately before OLD serves:
-**zero active clients and no workspace above three custom domains**. OLD cannot
+**zero active clients and no workspace above three custom domains**. Keep the
+settings-write hold until NEW browser forms and API clients have been closed/drained
+and replaced with the OLD request contract; reloading the application is required
+before staff resumes editing. If that cannot be enforced, do not roll back the
+application while those clients can write. OLD cannot
 parse active clients; it lists domains but enforces its three-domain add limit.
 Do not delete domains, activation evidence or client history with ad hoc SQL to
 make a check pass; that loses intent or OAuth cleanup.
@@ -311,9 +319,10 @@ product were used. The provider was unset in both processes.
 | OLD and NEW after commit | The same complete functional matrix passed on both versions, including free orders and every dormant OIDC route. |
 | Application rollback | NEW was stopped; OLD alone passed the same functional matrix with the 0210 schema and journal retained. Active clients and workspaces over three custom domains were both zero; the exact migration hash occurred once. |
 | Fresh processes on retained 0210 | Both were ready. OLD reported expected/applied 210/211 and fingerprint mismatch; NEW reported 211/211 and fingerprint match. |
+| Settings contract on exact OLD/NEW | OLD accepted a whole-value write while ignoring its new `startedFrom` field, and rejected a partial sign-in-notice write with 400. NEW accepted the supported partial form and refused an outdated starting point with 409. This is why settings writes are held during overlap and NEW forms must be drained before application rollback. |
 
 The first sequence recorded 65 HTTP checks plus ten during-lock probes; the fresh
-process sequence recorded another 32 checks. This is local HTTP/CLI-compatible
+process sequence recorded another 39 checks, including settings-contract probes. This is local HTTP/CLI-compatible
 application behavior, not a browser/rendering or external payment-provider test.
 The schema fingerprint is cached per process: an OLD process started before the
 DDL continued reporting its earlier matching fingerprint, while NEW started too

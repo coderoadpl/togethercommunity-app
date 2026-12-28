@@ -1,5 +1,8 @@
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import pg from 'pg';
+import { z } from 'zod';
+import * as emailDomain from '#core/domain/email-outbox.js';
 
 import { AUTH_BEARING_EMAIL_KINDS, emailOutboxPayloadSchema, emailSendError, err, internal, ok, type EmailOutboxPayload, type EmailSendFailure, type TransactionalEmailTransport } from '#core/domain/index.js';
 import { emailDeadline } from '#core/server/usecases/email-outbox-policy.js';
@@ -18,6 +21,7 @@ import { emailEvents, emailOutbox, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const queries: string[] = [];
+let captureUpdate: ((query: string, params: unknown[]) => void) | undefined;
 const NOW = '2026-09-09T10:00:00.000Z';
 const payload: EmailOutboxPayload = { kind: 'm2m-transactional', subject: 'Receipt', text: 'Your order was accepted.' };
 const purchase = (language: 'en' | 'pl'): EmailOutboxPayload => ({ kind: 'welcome-sign-in', language, tenantName: 'Example',
@@ -28,7 +32,7 @@ const purchase = (language: 'en' | 'pl'): EmailOutboxPayload => ({ kind: 'welcom
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let sequence = 0;
 beforeAll(async () => {
-  database = await createTestDatabase('together_provider_retry_test', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together', undefined, { logQuery: (query) => { queries.push(query); } });
+  database = await createTestDatabase('together_provider_retry_test', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together', undefined, { logQuery: (query, params) => { queries.push(query); if (query.startsWith('update "email_outbox"')) captureUpdate?.(query, params); } });
   await database.db.insert(tenants).values([{ id: 'retry-a', slug: 'retry-a', name: 'Example A', createdAt: NOW }, { id: 'retry-b', slug: 'retry-b', name: 'Example B', createdAt: NOW }]);
 }, 60_000);
 afterAll(async () => { await database.close(); });
@@ -114,6 +118,47 @@ const enqueueTransportSiblings = async (run: Awaited<ReturnType<typeof harness>>
 };
 
 describe('set-based provider route deferral', () => {
+  it('executes the locking subquery once with stale statistics and 300,000 older foreign rows', async () => {
+    const client = new pg.Client({ connectionString: database.url });
+    await client.connect();
+    try {
+      await client.query('alter table email_outbox set (autovacuum_enabled = false)');
+      await client.query(`insert into email_outbox (id, tenant_id, kind, "to", payload, next_attempt_at, created_at)
+        select 'older-' || n, 'retry-b', 'm2m-transactional', 'recipient@example.test', $1::jsonb, $2::timestamptz, $2::timestamptz - interval '7 days'
+        from generate_series(1, 300000) n`, [JSON.stringify(payload), NOW]);
+      await client.query('analyze email_outbox');
+      await client.query(`insert into email_outbox (id, tenant_id, kind, "to", payload, next_attempt_at, created_at)
+        select 'stale-' || n, 'retry-a', 'm2m-transactional', 'recipient@example.test', $1::jsonb, $2::timestamptz, $2::timestamptz
+        from generate_series(1, 10000) n`, [JSON.stringify(payload), NOW]);
+      let statement: { text: string; values: unknown[] } | undefined;
+      captureUpdate = (text, values) => { statement = { text, values }; throw new Error('Statement captured'); };
+      await expect(createEmailOutboxRepository(database.db).deferTenant('retry-a', { now: NOW, nextAttemptAt: '2026-09-09T11:00:00.000Z', attemptsCap: 5 })).rejects.toThrow();
+      captureUpdate = undefined;
+      if (statement === undefined) throw new Error('Missing deferral statement');
+      await client.query('begin');
+      const explained = await client.query(`explain (analyze, format json) ${statement.text}`, statement.values);
+      const parsed = z.array(z.object({ 'QUERY PLAN': z.array(z.object({ Plan: z.unknown(), 'Execution Time': z.number() })) })).parse(explained.rows);
+      const plan = parsed[0]?.['QUERY PLAN'][0];
+      if (plan === undefined) throw new Error('Missing execution plan');
+      const lockingLoops: number[] = [];
+      const visit = (value: unknown): void => {
+        const node = z.object({ 'Node Type': z.string(), 'Actual Loops': z.number(), Plans: z.array(z.unknown()).optional() }).parse(value);
+        if (node['Node Type'] === 'LockRows') lockingLoops.push(node['Actual Loops']);
+        node.Plans?.forEach(visit);
+      };
+      visit(plan.Plan);
+      process.stdout.write(`route-deferral stale statistics: execution=${String(plan['Execution Time'])}ms locking-loops=${JSON.stringify(lockingLoops)}\n`);
+      const updated = await client.query(`select count(*)::integer as count from email_outbox where tenant_id = 'retry-a' and next_attempt_at = '2026-09-09T11:00:00.000Z'`);
+      expect(z.array(z.object({ count: z.number() })).parse(updated.rows)).toEqual([{ count: 10000 }]);
+      expect(lockingLoops).toEqual([1]);
+    } finally {
+      captureUpdate = undefined;
+      await client.query('rollback');
+      await client.query('alter table email_outbox reset (autovacuum_enabled)');
+      await client.end();
+    }
+  }, 240_000);
+
   it('uses a constant number of statements for 10,000 rows without selecting payloads', async () => {
     await database.db.execute(sql`insert into email_outbox (id, tenant_id, kind, "to", payload, next_attempt_at, created_at)
       select 'bulk-' || n, 'retry-a', 'm2m-transactional', 'recipient@example.test', ${JSON.stringify(payload)}::jsonb, ${NOW}::timestamptz, ${NOW}::timestamptz
@@ -147,6 +192,39 @@ describe('set-based provider route deferral', () => {
 });
 
 describe.each(['memory', 'postgres'] as const)('service provider retry policy (%s)', (repository) => {
+  it('finds a statement timeout in the Drizzle cause chain without logging personal text', async () => {
+    const run = await harness(repository);
+    const cause = new Error('Failed query with recipient@example.test token=private', {
+      cause: new Error('Database operation failed', { cause: new Error('canceling statement due to statement timeout') }),
+    });
+    run.send.mockRejectedValue(cause);
+    await expect(run.dispatch()).rejects.toBe(cause);
+    expect(run.logger.error).toHaveBeenCalledWith('[email-outbox] infrastructure failure operation=send code=internal diagnostic=canceling statement due to statement timeout');
+    expect(JSON.stringify(run.logger.error.mock.calls)).not.toContain('recipient@example.test');
+    expect(JSON.stringify(run.logger.error.mock.calls)).not.toContain('token=private');
+  });
+
+  it.each(['start', 'finalize'] as const)('logs scheduler %s failures with their own operation', async (method) => {
+    const run = await harness(repository);
+    const cause = new Error('Scheduler unavailable recipient@example.test', { cause: new Error('Connection terminated unexpectedly') });
+    vi.spyOn(run.deps.runs, method).mockRejectedValue(cause);
+    await expect(run.dispatch()).rejects.toBe(cause);
+    expect(run.logger.error).toHaveBeenCalledWith(`[email-outbox] infrastructure failure operation=run-${method} code=internal diagnostic=Connection terminated unexpectedly`);
+    expect(JSON.stringify(run.logger.error.mock.calls)).not.toContain('recipient@example.test');
+  });
+
+  it('labels an initial render exception as render rather than claim', async () => {
+    const run = await harness(repository);
+    const cause = new Error('Renderer unavailable recipient@example.test');
+    const render = vi.spyOn(emailDomain, 'renderEmailOutboxPayload').mockImplementation(() => { throw cause; });
+    try {
+      await expect(run.dispatch()).rejects.toBe(cause);
+      expect(run.logger.error).toHaveBeenCalledWith('[email-outbox] infrastructure failure operation=render code=internal diagnostic=Unexpected infrastructure error');
+      expect(run.send).not.toHaveBeenCalled();
+      expect(JSON.stringify(run.logger.error.mock.calls)).not.toContain('recipient@example.test');
+    } finally { render.mockRestore(); }
+  });
+
   it.each(['markSent', 'markFailed'] as const)('counts the send when %s settlement fails or throws', async (method) => {
     for (const mode of ['returned', 'thrown'] as const) {
       const run = await harness(repository, { failures: method === 'markFailed' ? [rate] : [] });

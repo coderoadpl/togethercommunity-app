@@ -255,6 +255,9 @@ const viesOutcome = (vies: ViesConsultation, buyerName: string | null): ViesOutc
   }
 };
 
+export const viesConfirmsBusinessBuyer = (vies: ViesConsultation, buyerName: string | null): boolean =>
+  viesOutcome(vies, buyerName).business;
+
 const orderVatDecisionLineSchema = z.object({
   index: z.number().int().min(0),
   row: z.enum(DECISION_ROWS),
@@ -339,6 +342,7 @@ export interface OssThresholdState {
   currentYearExceeded: boolean;
   previousYearExceeded: boolean;
   pendingOrders: number;
+  pendingRegistrationOrders?: number;
   laterFinalSalesReachPlnCents: number | null;
   soldUnderOssRegistration: boolean;
   laterPolishVatOrderIds: string[];
@@ -436,6 +440,8 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
   const vies = viesOutcome(input.vies, input.buyerName);
   const facts: ThresholdFacts = { ...input, business: vies.business };
   if (orderCountsTowardThreshold(facts) && input.threshold.pendingOrders > 0) return { status: 'blocked' };
+  if (!input.settings.enabled && (input.threshold.pendingRegistrationOrders ?? 0) > 0
+    && (orderCountsTowardThreshold(facts) || orderMayCountAtUnknownPlace(facts))) return { status: 'blocked' };
   const settled = thresholdSettled(input.settings, input.threshold);
   const impliedByRegistration = registrationImpliesDestinationChoice(input.settings, input.taxPointDate);
   const baseCents = orderThresholdBaseCents(facts, impliedByRegistration && !settled);
@@ -522,6 +528,7 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
 
 export const ossRegistrationHistorySchema = z.object({
   soldUnderOssRegistration: z.boolean(),
+  pendingRegistrationOrders: z.number().int().nonnegative(),
   laterPolishVatOrderIds: z.array(z.string()),
 });
 

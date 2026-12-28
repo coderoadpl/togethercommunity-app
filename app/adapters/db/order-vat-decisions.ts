@@ -108,12 +108,21 @@ const coveredByOssRegistration = and(
   countedOrAmountUnknown,
   not(amountUnknownOutsideThreshold),
 );
+const reservedUnderOssRegistration = and(
+  eq(orderVatDecisions.status, 'pending'),
+  sql`${orderVatDecisions.decision}->>'pendingReason' is null`,
+  sql`${orderVatDecisions.decision}->>'thresholdNetPlnCents' = '0'`,
+  sql`${orderVatDecisions.decision} @> '{"settings": {"ossRegistered": true}}'::jsonb`,
+  sql`${taxPointDate} collate "C" >= ${OSS_REGISTRATION_IMPLIES_CHOICE_FROM}`,
+  not(countriesRuleOutThresholdSale),
+);
 const keptPolishVat = sql`${orderVatDecisions.decision} @> '{"lines": [{"treatment": {"kind": "domestic", "procedure": "WSTO_EE"}}]}'::jsonb`;
 
 const registrationHistory = async (db: Db, tenantId: string, mode: 'live' | 'test', position: LedgerPosition | null) => {
   const result = await db.execute(sql`
     with history as materialized (
       select coalesce(bool_or(${coveredByOssRegistration}), false) as sold,
+             count(*) filter (where ${reservedUnderOssRegistration} and ${orderVatDecisions.orderId} <> ${position?.orderId ?? ''})::int as pending,
              coalesce(array_agg(${orderVatDecisions.orderId} order by ${ledgerOrder}) filter (
                where ${position === null ? sql`false` : keptPolishVat}
                  and ${orderVatDecisions.orderId} <> ${position?.orderId ?? ''}
@@ -126,14 +135,14 @@ const registrationHistory = async (db: Db, tenantId: string, mode: 'live' | 'tes
     ), reported as materialized (
       select distinct jsonb_path_query(history.reported, '$[*][*]') #>> '{}' as order_id from history
     )
-    select history.sold as "soldUnderOssRegistration",
+    select history.sold as "soldUnderOssRegistration", history.pending as "pendingRegistrationOrders",
            array(select candidate.order_id from unnest(history.candidates) with ordinality as candidate(order_id, position)
              where candidate.order_id not in (select reported.order_id from reported)
              order by candidate.position) as "laterPolishVatOrderIds"
     from history
   `);
   if (typeof result !== 'object' || result === null || !('rows' in result)) throw new Error('VAT registration history query returned no rows');
-  return ossRegistrationHistorySchema.array().parse(result.rows)[0] ?? { soldUnderOssRegistration: false, laterPolishVatOrderIds: [] };
+  return ossRegistrationHistorySchema.array().parse(result.rows)[0] ?? { soldUnderOssRegistration: false, pendingRegistrationOrders: 0, laterPolishVatOrderIds: [] };
 };
 
 const thresholdTotals = async (
@@ -152,9 +161,11 @@ const thresholdTotals = async (
     currentYearExceeded: current.exceeded,
     previousYearExceeded: previous.exceeded,
     pendingOrders: current.pending + previous.pending,
+    ...(history.pendingRegistrationOrders === 0 ? {} : { pendingRegistrationOrders: history.pendingRegistrationOrders }),
     manualOrders: current.manual + previous.manual,
     laterFinalSalesReachPlnCents: position === null ? null : await laterFinalSalesReach(db, tenantId, mode, taxYear, position),
-    ...history,
+    soldUnderOssRegistration: history.soldUnderOssRegistration,
+    laterPolishVatOrderIds: history.laterPolishVatOrderIds,
   };
 };
 
@@ -177,9 +188,9 @@ export const createOrderVatDecisionRepository = (db: Db): OrderVatDecisionReposi
     return row === undefined ? null : orderVatDecisionSchema.parse(row.decision);
   },
   thresholdTotals: async (tenantId, mode, taxYear, position) => thresholdTotals(db, tenantId, mode, taxYear, position),
-  hasSaleUnderOssRegistration: async (tenantId, mode) => {
+  hasOssRegistrationExposure: async (tenantId, mode) => {
     const covered = await db.select({ orderId: orderVatDecisions.orderId }).from(orderVatDecisions)
-      .where(and(eq(orderVatDecisions.tenantId, tenantId), eq(orderVatDecisions.mode, mode), coveredByOssRegistration)).limit(1);
+      .where(and(eq(orderVatDecisions.tenantId, tenantId), eq(orderVatDecisions.mode, mode), or(coveredByOssRegistration, reservedUnderOssRegistration))).limit(1);
     return covered.length > 0;
   },
   firstDestinationChoiceSaleDate: async (tenantId) => {

@@ -1,12 +1,13 @@
 import { eq, and } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { ok, type Identity } from '#core/domain/index.js';
+import { CROSS_BORDER_VAT_DISABLED, ok, orderSchema, type Identity } from '#core/domain/index.js';
 import type { Ctx, OrganizationCtx } from '#core/server/context.js';
 import { createEffectiveKsefCredentialResolver } from '#core/server/invoicing-settings.js';
 import { dispatchKsefJob } from '#core/server/usecases/dispatch-ksef-job.js';
 import {
   downloadInvoice,
+  issueAutoInvoiceOnPayment,
   previewKsefInvoice,
   refreshInvoiceStatus,
   requestInvoice,
@@ -27,6 +28,7 @@ import { createSecretCrypto } from '../crypto/secret-crypto.js';
 import { createFakeInvoicing } from '../invoicing/fake.js';
 import type { Db } from './client.js';
 import { createInvoiceRepository } from './invoice-repositories.js';
+import { createOrderVatDecisionRepository } from './order-vat-decisions.js';
 import { createFiscalArtifactRepository, createKsefNumberRepository, createKsefSubmissionJobRepository } from './ksef-repositories.js';
 import { createEffectiveTenantConfigReader } from './organizations.js';
 import { createOrderRepository, createTenantRepository, createTenantSecretRepository } from './repositories.js';
@@ -525,6 +527,70 @@ describe('organization invoicing over the database', () => {
         expect(ifirmaUser).toEqual(ok('ws-ifirma-user'));
       }
       await db.delete(tenantConfigSources).where(and(eq(tenantConfigSources.tenantId, 'acme'), eq(tenantConfigSources.configGroup, 'invoicing')));
+    }
+  });
+
+  it.each([[true, 2027], [false, 2027], [true, 2030], [false, 2030]] as const)('holds a later invoice behind a reserved OSS election with registration retained %s in %s', async (ossRegistered, year) => {
+    const tenantId = `reserved-${ossRegistered ? 'registered' : 'ended'}-${String(year)}`;
+    const chosen = { ...CROSS_BORDER_VAT_DISABLED, enabled: true, ossRegistered: true, vatUeRegistered: true };
+    await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Workspace', createdAt: at, invoicingProvider: 'ksef', ksefSubmissionMode: 'automatic', invoiceVatRatePercent: 23, invoiceSellerName: 'Example Seller', invoiceSellerAddress: 'Seller Street 1', crossBorderVat: chosen });
+    for (const [key, value] of [['ksef.token', 'workspace-token'], ['ksef.contextNip', workspaceNip]] as const) {
+      await createTenantSecretRepository(db).upsert(tenantId, { id: `${tenantId}-${key}`, tenantId, key, ...crypto.encrypt(value), maskedPreview: '***', updatedAt: at });
+    }
+    await db.insert(members).values({ id: `${tenantId}-buyer`, tenantId, userId: `${tenantId}-buyer`, email: 'buyer@example.test', createdAt: at });
+    await db.insert(products).values({ id: `${tenantId}-product`, tenantId, type: 'digital_download', slug: 'download', title: 'Download', description: '', priceCents: 10_000, currency: 'PLN', createdAt: at });
+    const sold = (suffix: string, paidAt: string) => orderSchema.parse({
+      id: `${tenantId}-${suffix}`, tenantId, memberId: `${tenantId}-buyer`, productId: `${tenantId}-product`, priceId: null, kind: 'one_time', status: 'paid', amountCents: 10_000, currency: 'PLN', provider: 'simulated', providerObjectIds: { paymentIntent: suffix }, couponId: null, discountCents: 0, createdAt: paidAt, paidAt,
+      billing: { nip: null, companyName: '', address: 'Example Street 1', postalCode: '10115', city: 'Berlin', country: 'DE' },
+      lines: [{ productId: `${tenantId}-product`, name: 'Download', productType: 'digital_download', quantity: 1, grossCents: 10_000, netCents: 8130, vatCents: 1870, vatRate: 23, vatExemptionBasis: null, issuedCount: 0 }],
+    });
+    const first = sold('first', '2027-01-01T10:00:00.000Z');
+    const later = sold('later', `${String(year)}-01-02T10:00:00.000Z`);
+    const existing = sold('existing', `${String(year)}-01-03T10:00:00.000Z`);
+    await db.insert(orders).values([first, later, existing]);
+    await db.update(tenants).set({ crossBorderVat: { ...chosen, enabled: false } }).where(eq(tenants.id, tenantId));
+    const frozen = await requestInvoice(staffCtx(tenantId), existing.id, invoiceDeps());
+    if (!frozen.ok) throw new Error(frozen.error.message);
+    await db.update(tenants).set({ crossBorderVat: chosen }).where(eq(tenants.id, tenantId));
+    let entered = () => {};
+    let release = () => {};
+    const paused = new Promise<void>((resolve) => { entered = resolve; });
+    const resumed = new Promise<void>((resolve) => { release = resolve; });
+    const dependencies = invoiceDeps();
+    const decisions = createOrderVatDecisionRepository(db);
+    dependencies.crossBorder = {
+      settings: createTenantRepository(db), decisions,
+      exchangeRates: { midRateBefore: unexpectedTransport }, vies: { checkVatNumber: unexpectedTransport },
+      paymentCountry: { cardCountry: async (_tenant, _mode, paymentIntent) => { if (paymentIntent === 'first') { entered(); await resumed; } return 'DE'; } },
+    };
+    const running = requestInvoice(staffCtx(tenantId), first.id, dependencies);
+    let blocked: Awaited<ReturnType<typeof requestInvoice>>;
+    try {
+      await paused;
+      expect(await decisions.findByOrder(tenantId, first.id)).toMatchObject({ status: 'pending', pendingReason: null, thresholdNetPlnCents: 0 });
+      await db.update(tenants).set({ crossBorderVat: { ...chosen, enabled: false, ossRegistered } }).where(eq(tenants.id, tenantId));
+      blocked = await requestInvoice(staffCtx(tenantId), later.id, dependencies);
+      expect(await issueAutoInvoiceOnPayment(tenantId, later, dependencies)).toMatchObject({ status: 'retry' });
+    } finally { release(); }
+    expect(await running).toMatchObject({ ok: true });
+    expect(blocked).toMatchObject({ ok: false, error: { code: 'exchange_rate_unavailable' } });
+    expect(await dependencies.invoices.findCurrentByOrder(tenantId, later.id)).toBeNull();
+    expect(await decisions.findByOrder(tenantId, later.id)).toMatchObject({ status: 'pending', pendingReason: 'earlier_sale_pending' });
+    expect(await issueAutoInvoiceOnPayment(tenantId, existing, dependencies)).toEqual({ status: 'done' });
+    expect(await requestInvoice(staffCtx(tenantId), existing.id, dependencies)).toEqual(frozen);
+    expect(await dependencies.invoices.findCurrentByOrder(tenantId, existing.id)).toEqual(frozen.value);
+    expect(await decisions.findByOrder(tenantId, existing.id)).toBeNull();
+    const retry = await requestInvoice(staffCtx(tenantId), later.id, dependencies);
+    if (ossRegistered) {
+      expect(retry).toMatchObject({ ok: true });
+      expect(await decisions.findByOrder(tenantId, later.id)).toMatchObject({ status: 'decided', lines: [{ row: 'E2', vatCents: 1597 }] });
+      if (!retry.ok || retry.value.ksef?.xmlArtifactKey == null || dependencies.ksef === undefined) throw new Error('Missing frozen invoice');
+      const artifact = await dependencies.ksef.artifacts.findByKey(tenantId, retry.value.ksef.xmlArtifactKey);
+      if (artifact === null) throw new Error('Missing frozen XML');
+      expect(artifact.content).toContain('<P_14_5>15.97</P_14_5>');
+    } else {
+      expect(retry).toMatchObject({ ok: false, error: { code: 'cross_border_manual_handling' } });
+      expect(await dependencies.invoices.findCurrentByOrder(tenantId, later.id)).toBeNull();
     }
   });
 

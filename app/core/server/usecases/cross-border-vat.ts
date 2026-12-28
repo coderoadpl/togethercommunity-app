@@ -172,7 +172,7 @@ const decisionLines = (
 const thresholdDestinations: ReadonlySet<string> = new Set(EU_STATES_OUTSIDE_POLAND);
 
 export const potentialThresholdConsumerSale = (order: CrossBorderOrder, settings: CrossBorderVatSettings): boolean => {
-  if (effectiveInvoiceBilling(order)?.nip != null || orderEuVatId(order) !== undefined) return false;
+  if (effectiveInvoiceBilling(order)?.nip != null) return false;
   const buyerCountry = orderBuyerCountry(order);
   const deliveryCountry = orderDeliveryCountry(order);
   return decisionLines(order, settings, null).some((line) => {

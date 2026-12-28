@@ -2250,6 +2250,31 @@ describe('cross-border KSeF invoices', () => {
     expect(h.cardCountryReads).toEqual([]);
   });
 
+  it.each(['request', 'preview'] as const)('does not bypass uncertain EU VAT evidence in a disabled-handling %s', async (entry) => {
+    for (const euVatId of ['FR123456789', 'DE123456789']) {
+      const sold = euroOrder({ currency: 'PLN', paidAt: '2027-01-02T10:00:00.000Z', billing: { ...foreignBilling, companyName: 'Example GmbH', euVatId } });
+      const h = crossBorderHarness({ enabled: false, coveredHistory: true, ossRegistered: false, order: sold });
+      if (h.deps.crossBorder === null) throw new Error('Missing decision dependencies');
+      h.deps.crossBorder.vies = { checkVatNumber: async ({ prefix, number }) => ({ status: 'invalid', countryCode: prefix, vatNumber: number, name: null, requestIdentifier: null, requestDate: now, checkedAt: now }) };
+      const result = entry === 'request' ? await requestInvoice(ctx, sold.id, h.deps) : await previewKsefInvoice(ctx, sold.id, h.deps);
+      expect(result).toMatchObject({ ok: false, error: { code: 'cross_border_manual_handling' } });
+      expect(h.frozenXml()).toBeNull();
+      expect(h.invoices).toHaveLength(0);
+      if (entry === 'request') expect(h.fake.stored.get(sold.id)).toMatchObject({ status: 'manual', manualReasons: expect.arrayContaining([expect.objectContaining({ reason: 'oss_registration_ended' })]) });
+    }
+  });
+
+  it('retains the historical binding when the current setting was removed', async () => {
+    const sold = euroOrder({ currency: 'PLN', paidAt: '2027-01-02T10:00:00.000Z' });
+    const h = crossBorderHarness({ enabled: false, coveredHistory: true, ossRegistered: false, order: sold });
+    const read = h.deps.tenants.findSettings;
+    h.deps.tenants.findSettings = async (tenantId) => {
+      const settings = await read(tenantId);
+      return settings === null ? null : { ...settings, crossBorderVat: null };
+    };
+    expect(await requestInvoice(ctx, sold.id, h.deps)).toMatchObject({ ok: false, error: { code: 'cross_border_manual_handling' } });
+  });
+
   it('keeps virtual education outside the disabled-handling binding override', async () => {
     const sold = euroOrder({ currency: 'PLN', paidAt: '2027-01-02T10:00:00.000Z' });
     const h = crossBorderHarness({ enabled: false, coveredHistory: true, ossRegistered: false, courseSupplyClassification: 'virtual_education', order: sold });
@@ -2258,9 +2283,9 @@ describe('cross-border KSeF invoices', () => {
     expect(h.frozenXml()).toContain('<P_13_1>');
   });
 
-  it('returns an existing invoice without taking a new decision when a covered sale is recorded later', async () => {
+  it.each([true, false])('keeps an existing invoice unchanged on manual and automatic retries with registration %s', async (ossRegistered) => {
     const sold = euroOrder({ currency: 'PLN', paidAt: '2027-01-02T10:00:00.000Z' });
-    const h = crossBorderHarness({ enabled: false, ossRegistered: false, order: sold });
+    const h = crossBorderHarness({ enabled: false, ossRegistered, order: sold });
     const first = await requestInvoice(ctx, sold.id, h.deps);
     expect(first).toMatchObject({ ok: true });
     const covered = crossBorderHarness({ order: euroOrder({ id: 'covered', paidAt: '2027-01-01T10:00:00.000Z' }) });
@@ -2268,9 +2293,20 @@ describe('cross-border KSeF invoices', () => {
     const registered = covered.fake.stored.get('covered');
     if (registered === undefined) throw new Error('Missing covered sale');
     h.fake.stored.set('covered', registered);
+    const xml = h.frozenXml();
+    const eventCount = h.events.length;
     expect(await requestInvoice(ctx, sold.id, h.deps)).toEqual(first);
+    expect(await issueAutoInvoiceOnPayment('tenant-1', sold, h.deps)).toEqual({ status: 'done' });
+    expect(h.frozenXml()).toBe(xml);
     expect(h.fake.stored.has(sold.id)).toBe(false);
     expect(h.invoices).toHaveLength(1);
+    expect(h.events).toHaveLength(eventCount);
+    h.fake.stored.set(sold.id, { ...registered, orderId: sold.id, status: 'manual', manualReasons: [{ reason: 'oss_registration_ended', lineIndex: 0, country: 'DE' }] });
+    expect(await requestInvoice(ctx, sold.id, h.deps)).toEqual(first);
+    expect(await issueAutoInvoiceOnPayment('tenant-1', sold, h.deps)).toEqual({ status: 'done' });
+    expect(await previewKsefInvoice(ctx, sold.id, h.deps)).toMatchObject({ ok: false, error: { code: 'cross_border_manual_handling' } });
+    expect(h.frozenXml()).toBe(xml);
+    expect(h.events).toHaveLength(eventCount);
   });
 
   it.each(['2026-12-31T22:59:59.000Z', '2026-12-31T23:00:00.000Z'])('keeps domestic invoice treatment with handling off and no covered history at %s', async (paidAt) => {

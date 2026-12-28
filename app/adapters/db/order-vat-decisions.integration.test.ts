@@ -38,7 +38,7 @@ const coveredSales: [string, Partial<OrderVatDecision>][] = [
 const polishVatTenant = 'polish-vat';
 const polishVatOrderIds = ['kept', 'kept-later', 'kept-last', 'kept-test', 'other-treatment', 'resolving', 'outside', 'unnamed', 'reporting', 'reporting-test'];
 const parityCountries = [null, 'PL', 'DE', 'GR', 'US', 'GB', 'ZZ'];
-const parityCases = parityCountries.flatMap((buyerCountry) => parityCountries.flatMap((deliveryCountry) => ['2026-12-31', '2027-01-01'].map((taxPointDate) => ({ buyerCountry, deliveryCountry, taxPointDate }))));
+const parityCases = parityCountries.flatMap((buyerCountry) => parityCountries.flatMap((deliveryCountry) => ['2026-12-31', '2027-01-01'].flatMap((taxPointDate) => [false, true].map((reservation) => ({ buyerCountry, deliveryCountry, taxPointDate, reservation })))));
 const parityTenantIds = parityCases.map((_item, index) => `parity-${String(index)}`);
 const positionTenant = 'position-parity';
 const positionIds = ['position-A', 'position-Z', 'position-a', 'position-z'];
@@ -105,16 +105,18 @@ describe('order VAT decision repository', () => {
     const repository = createOrderVatDecisionRepository(database.db);
     for (const [index, facts] of parityCases.entries()) {
       const tenantId = `parity-${String(index)}`;
-      const stored = decision(tenantId, { ...amountUnknown, ...facts, taxYear: Number(facts.taxPointDate.slice(0, 4)), settings: { ...registered, destinationTaxationChosen: true } });
+      const { reservation, ...countries } = facts;
+      const stored = decision(tenantId, { ...amountUnknown, ...countries, status: reservation ? 'pending' : 'manual', thresholdNetPlnCents: reservation ? 0 : null, taxYear: Number(facts.taxPointDate.slice(0, 4)), settings: { ...registered, destinationTaxationChosen: true } });
       const fake = createOrderVatDecisionsFake({ findOrder: async () => null });
       fake.stored.set(tenantId, stored);
       await repository.decide(tenantId, { orderId: tenantId, mode: 'live', taxYear: stored.taxYear, taxPointDate: stored.taxPointDate }, () => ok(stored));
       expect(await repository.thresholdTotals(tenantId, 'live', 2027, null), JSON.stringify(facts)).toEqual(await fake.repository.thresholdTotals(tenantId, 'live', 2027, null));
       expect(await repository.firstDestinationChoiceSaleDate(tenantId), JSON.stringify(facts)).toEqual(await fake.repository.firstDestinationChoiceSaleDate(tenantId));
+      expect(await repository.thresholdTotals(tenantId, 'live', 2040, null), JSON.stringify(facts)).toEqual(await fake.repository.thresholdTotals(tenantId, 'live', 2040, null));
       const start = recordedQueries.length;
-      expect(await repository.hasSaleUnderOssRegistration(tenantId, 'live'), JSON.stringify(facts)).toEqual(await fake.repository.hasSaleUnderOssRegistration(tenantId, 'live'));
+      expect(await repository.hasOssRegistrationExposure(tenantId, 'live'), JSON.stringify(facts)).toEqual(await fake.repository.hasOssRegistrationExposure(tenantId, 'live'));
       expect(recordedQueries.slice(start).filter((query) => /sum\(|bool_or\(|jsonb_path_query/u.test(query))).toEqual([]);
-      expect(await repository.hasSaleUnderOssRegistration(tenantId, 'test')).toBe(false);
+      expect(await repository.hasOssRegistrationExposure(tenantId, 'test')).toBe(false);
     }
   });
   it('keeps SQL date and C-collation position comparisons equal to the fake across a year boundary', async () => {

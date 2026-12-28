@@ -483,7 +483,7 @@ describe('OSS threshold ledger through the decision code and the local database'
     expect(results).toEqual(results.map(() => ok(stored)));
   });
 
-  it('keeps an attempt that broke off after recording its election retryable, out of every total and in nobody\'s way', async () => {
+  it('keeps an interrupted election retryable and outside monetary totals while exposing its potential binding', async () => {
     const tenantId = 'attempt-crashed';
     const { attempted, later } = attemptedSales(tenantId);
     const broken = ledger({ paymentCountry: { cardCountry: async () => { throw new Error('Card lookup broke off'); } } });
@@ -498,7 +498,7 @@ describe('OSS threshold ledger through the decision code and the local database'
     for (const taxYear of [2027, 2028]) {
       expect(await h.deps.decisions.thresholdTotals(tenantId, 'live', taxYear, null)).toEqual({
         currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0, manualOrders: 0,
-        laterFinalSalesReachPlnCents: null, soldUnderOssRegistration: false, laterPolishVatOrderIds: [],
+        laterFinalSalesReachPlnCents: null, soldUnderOssRegistration: false, laterPolishVatOrderIds: [], pendingRegistrationOrders: 1,
       });
     }
     expect(rowsOrReasons(await h.run(tenantId, later.order, later.election))).toEqual(['E1']);

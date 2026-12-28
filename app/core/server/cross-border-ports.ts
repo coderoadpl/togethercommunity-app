@@ -18,6 +18,7 @@ export interface OssThresholdTotals {
   currentYearExceeded: boolean;
   previousYearExceeded: boolean;
   pendingOrders: number;
+  pendingRegistrationOrders?: number;
   manualOrders: number;
   laterFinalSalesReachPlnCents: number | null;
   soldUnderOssRegistration: boolean;
@@ -60,7 +61,7 @@ export interface OrderVatDecisionRepository {
   findByOrder(tenantId: string, orderId: string): Promise<OrderVatDecision | null>;
   thresholdTotals(tenantId: string, mode: 'live' | 'test', taxYear: number, position: LedgerPosition | null): Promise<OssThresholdTotals>;
   firstDestinationChoiceSaleDate(tenantId: string): Promise<string | null>;
-  hasSaleUnderOssRegistration(tenantId: string, mode: 'live' | 'test'): Promise<boolean>;
+  hasOssRegistrationExposure(tenantId: string, mode: 'live' | 'test'): Promise<boolean>;
   decide(
     tenantId: string,
     input: LedgerPosition & { mode: 'live' | 'test'; taxYear: number; readThresholdTotals?: boolean },

@@ -45,6 +45,8 @@ import {
 import {
   type OrderVatDecision,
   viesBuyerVatId,
+  viesConfirmsBusinessBuyer,
+  countryForVatPrefix,
 } from '#core/domain/cross-border-vat.js';
 
 import { OSS_REGISTRATION_IMPLIES_CHOICE_FROM } from '#core/domain/cross-border-settings.js';
@@ -466,7 +468,13 @@ const vatDecisionContext = async (
   if (settings.destinationTaxationChosen && destinationChoiceCovers(order, settings, await crossBorder.decisions.firstDestinationChoiceSaleDate(tenantId))) return context;
   const taxPointDate = warsawCalendarDate(order.paidAt ?? order.createdAt);
   if (taxPointDate < OSS_REGISTRATION_IMPLIES_CHOICE_FROM || !potentialThresholdConsumerSale(order, settings)) return null;
-  return await crossBorder.decisions.hasSaleUnderOssRegistration(tenantId, order.mode ?? 'live') ? context : null;
+  if (!await crossBorder.decisions.hasOssRegistrationExposure(tenantId, order.mode ?? 'live')) return null;
+  const billing = effectiveInvoiceBilling(order);
+  const euVatId = order.billingCorrection == null ? order.billing?.euVatId : undefined;
+  if (euVatId === undefined || countryForVatPrefix(euVatId.slice(0, 2)) !== billing?.country.toUpperCase()) return context;
+  const consultation = await crossBorder.vies.checkVatNumber({ prefix: euVatId.slice(0, 2), number: euVatId.slice(2), requesterNip: null });
+  if (viesConfirmsBusinessBuyer(consultation, billing?.companyName.trim() || null)) return null;
+  return context;
 };
 
 const vatDecisionChanged = (message: string) => appError('conflict', message, { reason: 'vat_decision_changed' });
@@ -1067,20 +1075,22 @@ export const issueAutoInvoiceOnPayment = async (
 ): Promise<AutoInvoiceOutcome> => {
   const effective = await readEffectiveInvoicing(deps, tenantId);
   const { settings } = effective;
+  const skip = async (reason: string) => {
+    const skipped = eventFor(deps, tenantId, order.id, null, 'skipped', null, { reason });
+    await deps.invoices.appendEvent(tenantId, skipped);
+  };
+  if (effective.organizationSuspended) {
+    if (settings?.autoIssueInvoices === true) await skip('organization_suspended');
+    return { status: 'done' };
+  }
+  const existing = await deps.invoices.findCurrentByOrder(tenantId, order.id);
+  if (existing !== null && existing.status !== 'failed') return { status: 'done' };
   const decided = await recordCrossBorderDecision(tenantId, order, deps, effective);
   if (!decided.ok) {
     await deps.invoices.appendEvent(tenantId, eventFor(deps, tenantId, order.id, null, 'failed', decided.error.code, { message: decided.error.message }));
     return retryableAutoInvoiceError(decided.error) ? { status: 'retry', reason: decided.error.message } : { status: 'done' };
   }
   if (settings?.autoIssueInvoices !== true) return { status: 'done' };
-  const skip = async (reason: string) => {
-    const skipped = eventFor(deps, tenantId, order.id, null, 'skipped', null, { reason });
-    await deps.invoices.appendEvent(tenantId, skipped);
-  };
-  if (effective.organizationSuspended) {
-    await skip('organization_suspended');
-    return { status: 'done' };
-  }
   if (decided.value !== null && decided.value.status === 'manual') {
     await skip('cross_border_manual_handling');
     return { status: 'done' };

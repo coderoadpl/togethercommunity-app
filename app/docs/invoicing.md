@@ -15,9 +15,14 @@ rejects a new non-PLN order unless a stored decision or a continuing choice
 keeps it on the decision path. The deemed-choice exception is limited to
 potentially qualifying consumer sales to another member state or an unknown
 place; it does not enable foreign-currency invoices for domestic, non-EU or
-tax-identified orders while handling is off. Those orders keep the previous
-behavior. Requesting an existing non-failed invoice returns it without taking
-a new VAT decision.
+Polish-NIP or VIES-confirmed business orders while handling is off. An unverified
+EU VAT id does not by itself establish that exception; uncertain evidence goes
+through the decision path. Those confirmed exclusions keep the previous
+behavior. A potentially binding OSS election reservation holds new qualifying
+invoices until it resolves. Requesting an existing non-failed invoice returns
+it without taking a new VAT decision; an automatic retry also leaves that
+invoice and its decision unchanged. Preview still gates the decision even when
+an invoice exists.
 
 ## Connect iFirma
 

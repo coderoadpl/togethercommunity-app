@@ -78,6 +78,10 @@ const laterPolishVatOrderIds = (ledger: readonly OrderVatDecision[], position: L
 
 const isElectionReservation = (row: OrderVatDecision): boolean => row.status === 'pending' && row.pendingReason === null;
 
+const reservedUnderOssRegistration = (row: OrderVatDecision): boolean =>
+  isElectionReservation(row) && row.thresholdNetPlnCents === 0
+  && registrationImpliesDestinationChoice(row.settings, row.taxPointDate) && !countriesRuleOutThresholdSale(row);
+
 export const createOrderVatDecisionsFake = (options: {
   totals?: Partial<OssThresholdTotals>;
   findOrder: (orderId: string) => Promise<LockableOrder | null>;
@@ -91,12 +95,15 @@ export const createOrderVatDecisionsFake = (options: {
     const year = ledger.filter((row) => row.taxYear === taxYear);
     const current = ledgerTotals(precedingRows(year, position));
     const previous = ledgerTotals(ledger.filter((row) => row.taxYear === taxYear - 1));
+    const pendingRegistrationOrders = (base.pendingRegistrationOrders ?? 0)
+      + ledger.filter((row) => row.orderId !== position?.orderId && reservedUnderOssRegistration(row)).length;
     return {
       currentYearNetPlnCents: base.currentYearNetPlnCents + current.net,
       previousYearNetPlnCents: base.previousYearNetPlnCents + previous.net,
       currentYearExceeded: base.currentYearExceeded || current.exceeded,
       previousYearExceeded: base.previousYearExceeded || previous.exceeded,
       pendingOrders: base.pendingOrders + current.pending + previous.pending,
+      ...(pendingRegistrationOrders === 0 ? {} : { pendingRegistrationOrders }),
       manualOrders: base.manualOrders + current.manual + previous.manual,
       laterFinalSalesReachPlnCents: position === null ? null : laterFinalSalesReach(year, position),
       soldUnderOssRegistration: base.soldUnderOssRegistration || ledger.some(coveredByOssRegistration),
@@ -106,8 +113,8 @@ export const createOrderVatDecisionsFake = (options: {
   const repository: OrderVatDecisionRepository = {
     findByOrder: async (_tenantId, orderId) => stored.get(orderId) ?? null,
     thresholdTotals: async (_tenantId, mode, taxYear, position) => totalsFor(mode, taxYear, position),
-    hasSaleUnderOssRegistration: async (_tenantId, mode) => base.soldUnderOssRegistration
-      || [...stored.values()].some((row) => row.mode === mode && coveredByOssRegistration(row)),
+    hasOssRegistrationExposure: async (_tenantId, mode) => base.soldUnderOssRegistration
+      || [...stored.values()].some((row) => row.mode === mode && (coveredByOssRegistration(row) || reservedUnderOssRegistration(row))),
     firstDestinationChoiceSaleDate: async () => options.firstDestinationChoiceSaleDate === undefined
       ? firstDestinationChoiceSale([...stored.values()])
       : options.firstDestinationChoiceSaleDate,

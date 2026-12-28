@@ -1877,6 +1877,17 @@ describe('organization-inherited ShipX configuration', () => {
     ...overrides,
   });
 
+  it.each(['suspended', null] as const)('withholds inherited sender and connection previews for an inactive organization (%s)', async (organizationStatus) => {
+    const result = await getShipxSettings(ctx(['tenant:secret:read']), {
+      shipxConfig: { readShipx: async () => inheritedSnapshot({ organizationStatus }) },
+    });
+    expect(result).toEqual({ ok: true, value: {
+      source: 'organization', sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop',
+      sandbox: { organizationId: null, token: null, configured: false },
+      production: { organizationId: null, token: null, configured: false },
+    } });
+  });
+
   it('shows the organization connection with workspace sending methods and refuses saving sender or credentials while allowing sending methods', async () => {
     const secrets = createTenantSecretRepositoryFake();
     const settings = createShipxSettingsRepositoryFake(

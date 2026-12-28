@@ -1324,13 +1324,13 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | staff-role | `apps/server/src/internal-app.ts:2070` | `(identity.staffRole \|\| identity.memberId)` |
 | member-scope | `apps/server/src/internal-app.ts:2070` | `(identity.staffRole \|\| identity.memberId)` |
 | api-key | `apps/server/src/marketing-routes.ts:8` | `API_KEY_HEADER,` |
-| api-key | `apps/server/src/marketing-routes.ts:46` | `authenticateApiKey,` |
-| api-key | `apps/server/src/marketing-routes.ts:94` | `const apiIdentity = (tenant: Tenant): Identity => ({` |
-| api-key | `apps/server/src/marketing-routes.ts:106` | `identity: apiIdentity(tenant),` |
-| api-key | `apps/server/src/marketing-routes.ts:117` | `const key = headers.get(API_KEY_HEADER);` |
-| api-key | `apps/server/src/marketing-routes.ts:119` | `const authenticated = await authenticateApiKey(resolved.value.tenant.id, key, deps);` |
-| api-key | `apps/server/src/marketing-routes.ts:125` | `identity: apiIdentity(resolved.value.tenant),` |
-| api-key | `apps/server/src/marketing-routes.ts:608` | `identity: apiIdentity({ id: settings.tenantId, slug: '', name: '', status: 'active', plan: 'self_hosted', contentVersion: 1 }),` |
+| api-key | `apps/server/src/marketing-routes.ts:47` | `authenticateApiKey,` |
+| api-key | `apps/server/src/marketing-routes.ts:95` | `const apiIdentity = (tenant: Tenant): Identity => ({` |
+| api-key | `apps/server/src/marketing-routes.ts:107` | `identity: apiIdentity(tenant),` |
+| api-key | `apps/server/src/marketing-routes.ts:118` | `const key = headers.get(API_KEY_HEADER);` |
+| api-key | `apps/server/src/marketing-routes.ts:120` | `const authenticated = await authenticateApiKey(resolved.value.tenant.id, key, deps);` |
+| api-key | `apps/server/src/marketing-routes.ts:126` | `identity: apiIdentity(resolved.value.tenant),` |
+| api-key | `apps/server/src/marketing-routes.ts:616` | `identity: apiIdentity({ id: settings.tenantId, slug: '', name: '', status: 'active', plan: 'self_hosted', contentVersion: 1 }),` |
 | staff-role | `apps/server/src/public-app.ts:745` | `const canTest = identity?.tenantId === tenant.value.tenant.id && identity.staffRole !== null;` |
 | api-key | `apps/server/src/shipx-webhook-routes.ts:4` | `import { API_KEY_HEADER, SHIPX_ROUTES } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/shipx-webhook-routes.ts:21` | `\|\| c.req.header(API_KEY_HEADER) !== undefined` |

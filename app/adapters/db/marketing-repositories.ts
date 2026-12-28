@@ -886,6 +886,22 @@ export const createTenantSesSettingsRepository = (db: Db): TenantSesSettingsRepo
     if (row === undefined) throw new Error('SES settings upsert returned no row');
     return parseSesSettings(row);
   },
+  updateQuotaIfSesStateMatches: async (tenantId, quota, expected) => db.transaction(async (tx) => {
+    const [tenant] = await tx.select({ id: tenants.id }).from(tenants)
+      .where(eq(tenants.id, tenantId)).for('no key update');
+    if (tenant === undefined) return null;
+    const [settings] = await tx.select({ tenantId: tenantSesSettings.tenantId }).from(tenantSesSettings)
+      .where(eq(tenantSesSettings.tenantId, tenantId)).for('update');
+    if (settings === undefined) return null;
+    const current = await readSesVerificationState(tx, tenantId);
+    if (current.source !== expected.source || current.sesStateFingerprint !== expected.sesStateFingerprint) return null;
+    const parsed = tenantSesSettingsSchema.pick({
+      quotaRatePerSec: true, quotaDaily: true, quotaSentLast24Hours: true, quotaRefreshedAt: true, inSandbox: true,
+    }).parse(quota);
+    const [row] = await tx.update(tenantSesSettings).set(parsed)
+      .where(eq(tenantSesSettings.tenantId, tenantId)).returning();
+    return row === undefined ? null : parseSesSettings(row);
+  }),
   upsertIfSesStateMatches: async (tenantId, settings, expected) => db.transaction(async (tx) => {
     if (expected.requireOrganizationOwnerUserId !== undefined) {
       const [tenantLink] = await tx.select({ organizationId: tenants.organizationId }).from(tenants)

@@ -200,6 +200,12 @@ Together checks that every requested consent definition belongs to the workspace
 An unknown definition returns `404 Consent definition was not found` without creating
 any campaign; archived definitions retain their per-recipient result.
 
+The dispatcher refreshes account quotas at most once every 15 minutes. A refresh
+updates only the four quota fields and sandbox flag, and only while the effective
+transport source and SES state fingerprint still match the snapshot read before
+the provider call. Concurrent sender edits are preserved. A source or credential
+change skips the quota save without stopping dispatch.
+
 SES send errors are classified before the worker decides what to do:
 
 | Class | Examples | Outcome |

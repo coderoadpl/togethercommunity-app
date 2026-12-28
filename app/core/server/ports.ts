@@ -2963,6 +2963,11 @@ export interface TenantSesSettingsRepository {
   findByTenant(tenantId: string): Promise<TenantSesSettings | null>;
   findByWebhookToken(webhookToken: string): Promise<TenantSesSettings | null>;
   upsert(tenantId: string, settings: TenantSesSettings): Promise<TenantSesSettings>;
+  updateQuotaIfSesStateMatches?(
+    tenantId: string,
+    quota: Pick<TenantSesSettings, 'quotaRatePerSec' | 'quotaDaily' | 'quotaSentLast24Hours' | 'quotaRefreshedAt' | 'inSandbox'>,
+    expected: Pick<TenantSesVerificationExpectation, 'source' | 'sesStateFingerprint'>,
+  ): Promise<TenantSesSettings | null>;
   upsertIfSesStateMatches?(
     tenantId: string,
     settings: TenantSesSettings,

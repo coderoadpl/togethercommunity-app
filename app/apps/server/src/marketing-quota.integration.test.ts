@@ -1,0 +1,87 @@
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+
+import { createEffectiveEmailTransport } from '#adapters/crypto/effective-email-transport.js';
+import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
+import { createTenantSesSettingsRepository } from '#adapters/db/marketing-repositories.js';
+import { createEffectiveTenantConfigReader } from '#adapters/db/organizations.js';
+import { organizations, tenantConfigSources, tenantSecrets, tenantSesSettings, tenants } from '#adapters/db/schema.js';
+import { createTestDatabase } from '#adapters/db/test-database-name.js';
+import { ok } from '#core/domain/index.js';
+
+import { refreshMarketingQuota } from './marketing-quota.js';
+
+const NOW = '2026-06-01T10:00:00.000Z';
+let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const crypto = createSecretCrypto(Buffer.alloc(32, 7).toString('base64'));
+const quota = { ratePerSecond: 20, daily: 10000, sentLast24Hours: 15, inSandbox: false };
+const barrier = () => {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((complete) => { resolve = complete; });
+  return { promise, resolve };
+};
+
+beforeAll(async () => {
+  database = await createTestDatabase('together_quota_refresh', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
+  await database.db.insert(organizations).values({ id: 'organization', slug: 'organization', name: 'Organization', createdAt: NOW, updatedAt: NOW });
+  await database.db.insert(tenants).values(['sender', 'source', 'credentials', 'other', 'fresh'].map((id) => ({
+    id, slug: id, name: id, createdAt: NOW, organizationId: 'organization',
+  })));
+  await database.db.insert(tenantSesSettings).values(['sender', 'source', 'credentials', 'other', 'fresh'].map((tenantId) => ({
+    tenantId, fromAddress: 'sender@example.test', fromName: 'Original name', identity: 'example.test',
+    webhookToken: `example-webhook-token-${tenantId}`, quotaRefreshedAt: tenantId === 'fresh' ? NOW : null,
+  })));
+});
+
+afterAll(async () => { await database.close(); });
+
+const deps = () => ({
+  sesSettings: createTenantSesSettingsRepository(database.db),
+  emailTransport: createEffectiveEmailTransport(createEffectiveTenantConfigReader(database.db), crypto),
+  credentials: { resolve: async () => ok({ accessKeyId: 'example-access', secretAccessKey: 'example-secret', region: 'us-east-1' }) },
+  clock: { nowIso: () => NOW },
+});
+
+it('keeps sender edits made while the quota request is in flight', async () => {
+  const { promise: entered, resolve: enter } = barrier();
+  const { promise: released, resolve: release } = barrier();
+  const refresh = refreshMarketingQuota('sender', { ...deps(), quotaReader: { read: async () => { enter(); await released; return ok(quota); } } });
+  await entered;
+  try {
+    const settings = await deps().sesSettings.findByTenant('sender');
+    if (settings === null) throw new Error('Expected sender settings');
+    await deps().sesSettings.upsert('sender', { ...settings, fromName: 'Updated name', replyTo: 'reply@example.test', footerLegalName: 'Updated legal name' });
+  } finally { release(); }
+  await refresh;
+  expect(await deps().sesSettings.findByTenant('sender')).toMatchObject({
+    fromName: 'Updated name', replyTo: 'reply@example.test', footerLegalName: 'Updated legal name',
+    quotaRatePerSec: 20, quotaDaily: 10000, quotaSentLast24Hours: 15, quotaRefreshedAt: NOW, inSandbox: false,
+  });
+  expect(await deps().sesSettings.findByTenant('other')).toMatchObject({ fromName: 'Original name', quotaRefreshedAt: null });
+});
+
+it.each(['source', 'credentials'])('skips quota persistence after the effective %s changes and continues its caller', async (tenantId) => {
+  const { promise: entered, resolve: enter } = barrier();
+  const { promise: released, resolve: release } = barrier();
+  const continued = vi.fn();
+  const refresh = refreshMarketingQuota(tenantId, { ...deps(), quotaReader: { read: async () => { enter(); await released; return ok(quota); } } }).then(continued);
+  await entered;
+  try {
+    if (tenantId === 'source') {
+      await database.db.insert(tenantConfigSources).values({ tenantId, configGroup: 'email_transport', source: 'organization', updatedAt: NOW, updatedByUserId: 'owner' });
+    } else {
+      await database.db.insert(tenantSecrets).values({ id: 'rotated-ses-key', tenantId, key: 'ses.accessKeyId', ...crypto.encrypt('updated-access'), maskedPreview: '***', updatedAt: NOW });
+    }
+  } finally { release(); }
+  await refresh;
+  expect(continued).toHaveBeenCalledOnce();
+  expect(await deps().sesSettings.findByTenant(tenantId)).toMatchObject({ quotaRefreshedAt: null });
+});
+
+it('refreshes no more often than fifteen minutes and never reads a provider when disabled', async () => {
+  const read = vi.fn(async () => ok(quota));
+  await refreshMarketingQuota('fresh', { ...deps(), quotaReader: { read } });
+  await refreshMarketingQuota('other', { ...deps(), quotaReader: undefined });
+  expect(read).not.toHaveBeenCalled();
+  await refreshMarketingQuota('fresh', { ...deps(), clock: { nowIso: () => '2026-06-01T10:15:00.000Z' }, quotaReader: { read } });
+  expect(read).toHaveBeenCalledOnce();
+});

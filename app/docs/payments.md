@@ -2207,26 +2207,37 @@ this action. A full refund cancels a subscription only under the existing
 refund-webhook conditions; revoking a grant does not stop provider billing.
 
 The [single-subscription cancellation proposal](staff-subscription-cancellation.md)
-puts a small form without a migration first: commit a typed request in the
-existing `member_events` table under the subscription-row lock before calling
-the shared provider mechanism, then append its result. A missing result means
-**Not confirmed, try again**, with no automatic retry and no unfinished slot
-blocking either timing. Trying again first reads the current state; replaying
-an old command must not silently cancel a subscription the member resumed.
-An operation table is a later option for automatic retry and one queryable
-state, not a prerequisite for the small form. Neither form is implemented here.
+puts a small form without a migration first: a short transaction locks member,
+then subscription, and commits a typed `member_events` request; the shared
+provider call runs without any database lock, with a 10-second timeout and no
+SDK retries; a second short transaction in the same row-lock order appends the
+result. A missing result younger than two minutes refuses another request with
+**Another attempt is in progress**. At two minutes it blocks neither timing and
+shows **Not confirmed, try again**, with no automatic retry. A deliberate repeat
+needs a fresh read, confirmation and request event/key. Only a later request
+with a provider-confirmed result can supersede an earlier one, and `now` always
+beats `period_end`. An operation table is a later option, not a prerequisite.
+Neither form is implemented here.
 
-The confirmation must show the exact access-end date and timezone. **Now** says
-that access normally ends within minutes, lifetime access stays and nothing is
-refunded, with the qualification that Stripe's message must be processed and
-access can last until the recorded date if no earlier end is supplied. **End of
-paid period** can end access at once when a past-due subscription's paid-period
-date has already passed: the text says, "If that date has passed, access ends
-as soon as Stripe's message is processed." Other access with an end date to the
-same product can also be shortened. Lifetime access stays and expired access is
-not revived. An older non-deletion provider update can be consumed without
-changing access; provider acceptance alone is not confirmation of access loss.
-No access-computation change is proposed.
+The proposal reuses `order:refund` for the preview/write and
+`member:commerce:read` for attempt history on the subscription in the member's
+profile, with separate cancellation rate-limit buckets. Only the provider's own
+usable answer proves an end. If the local record alone says ended but Stripe
+still shows an eligible status, show the mismatch and allow a fresh confirmed
+cancellation; do not hide that subscription or treat 404 as proof of ending.
+
+The confirmation shows the earlier stored/provider period end in
+**Europe/Warsaw**, naming the zone and UTC offset. **Now** says access normally
+ends within minutes, lifetime access stays and nothing is refunded, qualified
+by webhook processing and the recorded date if Stripe supplies no earlier end.
+**End of paid period** can end access at once when a past-due subscription's date
+has already passed: "If that date has passed, access ends as soon as Stripe's
+message is processed." Other access with an end date to the same product can
+be shortened or lengthened. Lifetime access stays; expired access is not revived;
+missing access is not created. The proposal gives separate text for those
+states. An older non-deletion update can be consumed without changing access;
+provider acceptance alone does not confirm access loss. No access-computation
+change is proposed.
 
 ## Staff refunds
 

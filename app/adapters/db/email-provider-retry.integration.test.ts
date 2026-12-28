@@ -121,7 +121,7 @@ describe('set-based provider route deferral', () => {
     queries.length = 0;
     await createEmailOutboxRepository(database.db).deferTenant('retry-a', { now: NOW, nextAttemptAt: '2026-09-09T11:00:00.000Z', attemptsCap: 5 });
     const statements = [...queries];
-    expect(statements.length).toBeLessThanOrEqual(4);
+    expect(statements).toHaveLength(1);
     expect(statements.filter((query) => query.startsWith('update'))).toHaveLength(1);
     expect(statements.some((query) => /select[^;]*"payload"/i.test(query))).toBe(false);
     const [count] = await database.db.select({ value: sql<number>`count(*)::integer` }).from(emailOutbox).where(eq(emailOutbox.nextAttemptAt, '2026-09-09T11:00:00.000Z'));
@@ -200,6 +200,9 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
     expect(finalize.mock.calls[0]?.[1].error).toBe('internal');
     expect(JSON.stringify(finalize.mock.calls)).not.toContain('recipient@example.test');
     expect(JSON.stringify(finalize.mock.calls)).not.toContain('token=private');
+    if (mode === 'thrown') expect(run.logger.error).toHaveBeenCalledWith(expect.stringContaining('operation=send'));
+    expect(JSON.stringify(run.logger.error.mock.calls)).not.toContain('recipient@example.test');
+    expect(JSON.stringify(run.logger.error.mock.calls)).not.toContain('token=private');
   });
 
   it('prioritizes exhausted recovered leases over an older queued cap sweep', async () => {

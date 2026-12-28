@@ -513,7 +513,10 @@ transaction's level.
   reservations, and events consistent. `markFailed` writes only a row that is
   still `sending` at the attempt count of its claim; a late failure from a
   worker whose lease was recovered writes no state and no event. Its explicit
-  `applied = false` also suppresses statistics, failure logs and group deferral.
+  `applied = false` also suppresses failure statistics, failure logs and group
+  deferral. The attempted send still counts in run/workspace totals even when
+  settlement returns an error, throws or arrives late; validation/expiry attempts
+  retain their existing accounting without a provider call.
   Memory rechecks that fence after awaiting history; PostgreSQL keeps the row
   locked through settlement. Recovery selects at most the claim limit with
   `FOR UPDATE SKIP LOCKED` and increments each selected lease once. Every
@@ -534,9 +537,13 @@ transaction's level.
   unclaimed ordinary waiting rows sharing that workspace route after an
   applied account-scoped refusal, even on the refusing message's final attempt.
   Route waiting is separate from that message's retry eligibility. Each sibling
-  keeps its own deadline; expired or invalid payloads stay due for termination.
-  Deferral selects rows with `FOR UPDATE SKIP LOCKED` and updates only those it
-  locked, rather than waiting on another workspace's locked sibling. Skipped
+  keeps its own deadline from stored kind and creation time, sharing an exhaustive
+  age registry with `emailDeadline`; expired rows stay due for termination.
+  Invalid payloads with known ordinary stored kinds may be deferred, but their next
+  claim rejects them without sending. Deferral is one set-based `UPDATE` with a
+  `FOR UPDATE SKIP LOCKED` ID subquery, without loading payloads, rather than
+  waiting on another workspace's locked sibling. Its statement count is constant
+  (one for 10,000 rows); database work still scales with scanned/updated rows. Skipped
   rows keep their due time and remain eligible after release; a later refused
   claim persists their own wait, so they cannot lose eligibility permanently.
   Missing required integration matches only required
@@ -547,7 +554,9 @@ transaction's level.
   message-scoped. A documented daily customer relay limit is account quota even
   with a 550/5.7.1 response. Unknown SES 403 client faults wait as message-scoped
   `blocked`: a repairable permission denial is not a permanent content rejection
-  or proof that every send is affected. Unreachable SMTP hosts/networks are clean
+  or proof that every send is affected. SES `RequestExpired` clock skew at HTTP
+  400 waits as account-scoped `blocked` for clock repair; marketing is unchanged.
+  Unreachable SMTP hosts/networks are clean
   only with `syscall = connect`; nodemailer's `CONN` label also occurs after DATA
   and is not sufficient. Deferral does not increment attempts or restore erased
   rows. Both this update and the
@@ -563,7 +572,10 @@ transaction's level.
   metadata retains only a validated non-personal failure kind and retryable
   flag after erasure, allowing first-block logging without retaining an address.
   Failure logs contain only row IDs and codes for all rows, not just redacted
-  ones; scheduler errors retain codes rather than personal provider text. The
+  ones; scheduler errors retain codes rather than personal provider text. Before
+  rethrowing infrastructure failures, the dispatcher logs the operation and only
+  an allow-listed diagnostic from `safeErrorMessage` (generic for unknown text),
+  so opportunistic coalesced runs leave evidence without personal data. The
   layered sender rechecks the worker deadline after transport selection or
   pool reservation, directly before provider submission; expiry makes no send
   and releases any acquired reservation through unsuccessful settlement.

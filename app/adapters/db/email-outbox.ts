@@ -3,7 +3,7 @@ import { and, eq, gte, ne, inArray, isNotNull, isNull, lt, lte, notInArray, or, 
 import { scrubErasedEmailEvent } from '#core/domain/email-event-erasure.js';
 import { appError, emailEventSchema, err, emailOutboxPayloadSchema, internal, isTransactionalSuppressionReason, ok, EMAIL_TERMINAL_NEXT_ATTEMPT, AUTH_BEARING_EMAIL_KINDS, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
 import type { EmailOutboxItem, EnrollmentEmailOutboxRepository, EnrollmentTransactionPort, PlatformAuthSendLog, PlatformTransactionalPool } from '#core/server/index.js';
-import { emailDeadline } from '#core/server/usecases/email-outbox-policy.js';
+import { EMAIL_USEFUL_AGE_MS_BY_KIND } from '#core/server/usecases/email-outbox-policy.js';
 import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.js';
 
 import { buyerOrderReference } from './buyer-order-reference.js';
@@ -157,27 +157,20 @@ export const createEmailOutboxRepository = (
   attemptsCap = 5,
 ): EnrollmentEmailOutboxRepository => ({
   deferTenant: async (tenantId, input) => {
-    await db.transaction(async (tx) => {
-      const rows = await tx.select({ id: emailOutbox.id, createdAt: emailOutbox.createdAt, payload: emailOutbox.payload,
-        status: emailOutbox.status, cleanThroughAttempt: emailOutbox.cleanThroughAttempt,
-      }).from(emailOutbox).where(and(
-        eq(emailOutbox.tenantId, tenantId), lte(emailOutbox.nextAttemptAt, input.now),
-        lt(emailOutbox.attempts, 2_147_483_647), dispatchableKinds,
-        notInArray(emailOutbox.kind, AUTH_BEARING_EMAIL_KINDS),
-        input.tenantTransportRequired === undefined ? undefined : eq(emailOutbox.tenantTransportRequired, input.tenantTransportRequired),
-        or(eq(emailOutbox.status, 'queued'), and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, input.attemptsCap), lt(emailOutbox.nextAttemptAt, EMAIL_TERMINAL_NEXT_ATTEMPT))),
-      )).for('update', { skipLocked: true });
-      for (const row of rows) {
-        const parsed = emailOutboxPayloadSchema.safeParse(row.payload);
-        if (!parsed.success) continue;
-        const deadline = emailDeadline({ createdAt: row.createdAt }, parsed.data, input.now);
-        if (Date.parse(input.now) >= deadline) continue;
-        await tx.update(emailOutbox).set({
-          nextAttemptAt: new Date(Math.min(deadline, Date.parse(input.nextAttemptAt))).toISOString(), status: 'queued',
-          cleanThroughAttempt: row.status === 'failed' ? null : row.cleanThroughAttempt,
-        }).where(and(eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.id, row.id)));
-      }
-    }, { isolationLevel: 'read committed' });
+    const age = sql`case ${sql.join(Object.entries(EMAIL_USEFUL_AGE_MS_BY_KIND).map(([kind, milliseconds]) => sql`when ${emailOutbox.kind} = ${kind} then ${milliseconds}::double precision`), sql` `)} end`;
+    const deadline = sql`${emailOutbox.createdAt} + (${age} * interval '1 millisecond')`;
+    const due = db.select({ id: emailOutbox.id }).from(emailOutbox).where(and(
+      eq(emailOutbox.tenantId, tenantId), lte(emailOutbox.nextAttemptAt, input.now),
+      lt(emailOutbox.attempts, 2_147_483_647), dispatchableKinds,
+      notInArray(emailOutbox.kind, AUTH_BEARING_EMAIL_KINDS),
+      sql`${deadline} > ${input.now}::timestamptz`,
+      input.tenantTransportRequired === undefined ? undefined : eq(emailOutbox.tenantTransportRequired, input.tenantTransportRequired),
+      or(eq(emailOutbox.status, 'queued'), and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, input.attemptsCap), lt(emailOutbox.nextAttemptAt, EMAIL_TERMINAL_NEXT_ATTEMPT))),
+    )).for('update', { skipLocked: true });
+    await db.update(emailOutbox).set({
+      nextAttemptAt: sql`least(${input.nextAttemptAt}::timestamptz, ${deadline})`, status: 'queued',
+      cleanThroughAttempt: sql`case when ${emailOutbox.status} = 'failed' then null else ${emailOutbox.cleanThroughAttempt} end`,
+    }).where(and(eq(emailOutbox.tenantId, tenantId), inArray(emailOutbox.id, due)));
   },
   hasPurchaseConfirmation: async (tenantId, { orderId, outboxId }) => {
     const [existing] = await db.select({ id: emailOutbox.id }).from(emailOutbox).where(and(

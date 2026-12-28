@@ -191,7 +191,11 @@ failure are logged, not every blocked attempt. All failure logs contain only
 the row ID and error code, never `to=` or raw provider text, even before a row
 is redacted. Scheduler error lists and failed-run telemetry also retain codes
 only; returned errors and infrastructure rejections still reach their existing
-caller seam. Missing SES configuration
+caller seam. Before rethrowing, the dispatcher logs the failed operation and an
+allow-listed infrastructure diagnostic extracted from `safeErrorMessage`; unknown
+messages become a generic diagnostic, never raw personal/provider text. This
+also leaves evidence when an opportunistic coalesced run swallows the rejection.
+Missing SES configuration
 still requests the existing repair. Refusal by the lifetime platform starter
 pool is also a clean `blocked` admission result: no provider was called. It
 waits by message age while an operator configures a workspace-owned transport;
@@ -199,7 +203,7 @@ the pool allowance and its accounting do not reset or change.
 
 | Transport | Safe refusal (`retry_later`) | Repairable (`blocked`) | Definite rejection | Ambiguous result |
 |---|---|---|---|---|
-| Tenant and platform SES | Throttling, daily quota, proven pre-send connection failure | Credentials, paused account, missing configuration or MAIL FROM identity | `MessageRejected`, invalid message | Every HTTP 5xx, timeout, lost connection, missing message ID |
+| Tenant and platform SES | Throttling, daily quota, proven pre-send connection failure | Credentials, `RequestExpired` clock skew, paused account, missing configuration or MAIL FROM identity | `MessageRejected`, invalid message | Every HTTP 5xx, timeout, lost connection, missing message ID |
 | SMTP | Explicit SMTP 4xx; documented daily quota (including Gmail 550 5.4.5 and customer relay 550 5.7.1); proven pre-send connection failure | Authentication required (530), invalid credentials including 535 | Other permanent SMTP message rejection | Timeout or disconnect without an explicit rejection |
 | Resend | HTTP 429, named quota or concurrency refusal, proven pre-send connection failure | Missing, invalid or restricted credentials | Other definite client refusal | HTTP 408 and every HTTP 5xx, lost connection, timeout, invalid success response |
 | Sink | None | None | None | A thrown infrastructure failure follows normal lease recovery |
@@ -269,7 +273,9 @@ message-scoped. An unlisted SES 403 remains repairable `blocked`, even when the
 SDK labels it a client fault: permission may be repaired and a client fault alone
 is not proof of permanently invalid message content. Its conservative message
 scope avoids deferring unrelated sends. Known message rejections and other
-client-validation responses retain their existing final classification.
+client-validation responses retain their existing final classification. SES
+`RequestExpired` (HTTP 400 clock skew) instead waits as account-scoped `blocked`
+for clock repair; the marketing classifier is unchanged.
 Resend account quotas/rates are account-scoped; request or
 resource locks are message-scoped. Unknown permission denials are not assumed
 to affect an entire account.
@@ -287,10 +293,15 @@ use one shared exhaustive kind classification.
 An applied account refusal defers its route even when the refusing message
 has reached its own attempt or age limit. The route wait is computed separately
 from that message's retry eligibility. Each sibling's wait is clamped to its
-own useful-age deadline; already-expired or invalid payloads are left due for a
-claim to end them, not postponed by another message's quota window.
-`deferTenant` selects eligible rows with `FOR UPDATE SKIP LOCKED` before updating
-only those locked rows. A skipped row keeps its original due time and attempt
+own useful-age deadline from stored kind and creation time, using the same
+exhaustive age registry as `emailDeadline`. Already-expired rows stay due for a
+claim to end them. An invalid payload with a known ordinary stored kind may wait
+until that clamped due time; the next claim rejects it without provider submission.
+`deferTenant` uses one set-based `UPDATE` whose ID subquery selects eligible rows
+with `FOR UPDATE SKIP LOCKED`, without loading payloads.
+A group deferral costs one database statement regardless of row count (tested at
+10,000 rows), with database scan/update work proportional to the matching rows,
+not a network round trip per row. A skipped row keeps its original due time and attempt
 count. After release it is eligible for a later claim; if the provider still
 refuses, that claim persists the row's own wait. It is not discarded or excluded
 from future passes. Both queued and expired-lease lock cases are tested while
@@ -309,8 +320,12 @@ earlier arrivals have no fixed bound. No never-tried-first priority was added:
 without a persistent fair cursor, that could starve waiting rows.
 
 `markFailed` reports whether its claim-fenced settlement was applied. A stale
-failure after a newer claim's acceptance changes no queue state, attempt/failure
-statistics, failure history, log or sibling wait. The in-memory implementation
+failure after a newer claim's acceptance changes no queue state, failure
+statistics, failure history, failure log or sibling wait. The send attempt already
+made still counts in run and workspace totals, including when settlement returns
+an error or throws; a late refusal is not counted as an applied failure. Existing
+outbox validation/expiry attempts also remain counted without a provider call.
+The in-memory implementation
 also rechecks its fence after awaiting history; PostgreSQL holds the settling
 row lock through that history write.
 

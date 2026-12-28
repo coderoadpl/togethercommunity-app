@@ -16,7 +16,7 @@ export const sesSendFailure = (value: unknown): EmailSendFailure => {
   if (typeof status === 'number' && status >= 500) return { kind: 'ambiguous' };
   if (status === 401) return { kind: 'blocked', scope: 'account' };
   if (['AccessDenied', 'AccessDeniedException'].includes(String(field(value, 'name')))) return { kind: 'blocked', scope: 'message' };
-  if (['AuthFailure', 'InvalidSignatureException', 'EventDestinationDoesNotExistException'].includes(String(field(value, 'name')))) return { kind: 'blocked', scope: 'account' };
+  if (['AuthFailure', 'InvalidSignatureException', 'EventDestinationDoesNotExistException', 'RequestExpired'].includes(String(field(value, 'name')))) return { kind: 'blocked', scope: 'account' };
   const classified = classifySesSendError(value);
   if (classified.kind === 'throttled') return { kind: 'retry_later', reason: classified.scope === 'daily_quota' ? 'daily_quota' : 'rate', scope: 'account' };
   if (status === 429) {

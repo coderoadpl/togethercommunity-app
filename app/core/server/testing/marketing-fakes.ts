@@ -1,4 +1,4 @@
-import { emailDeadline } from '../usecases/email-outbox-policy.js';
+import { EMAIL_USEFUL_AGE_MS_BY_KIND } from '../usecases/email-outbox-policy.js';
 import { emailHasAmbiguousSend, EMAIL_TERMINAL_NEXT_ATTEMPT } from '#core/domain/email-send-failure.js';
 import { AUTH_BEARING_EMAIL_KINDS, emailOutboxPayloadSchema, isRedactedAuthEmailKind } from '#core/domain/email-outbox.js';
 import {
@@ -1105,9 +1105,11 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
     for (const row of this.items) if (row.tenantId === tenantId && dispatchableFakeEmail(row) && !authBearingFakeEmail(row) && row.nextAttemptAt <= input.now && row.attempts < 2_147_483_647
       && (input.tenantTransportRequired === undefined || row.tenantTransportRequired === input.tenantTransportRequired)
       && (row.status === 'queued' || (row.status === 'failed' && row.attempts < input.attemptsCap && row.nextAttemptAt < EMAIL_TERMINAL_NEXT_ATTEMPT))) {
-      const parsed = emailOutboxPayloadSchema.safeParse(row.payload);
-      if (!parsed.success) continue;
-      const deadline = emailDeadline(row, parsed.data, input.now);
+      const payload = row.payload;
+      const kind = emailOutboxPayloadSchema.options.map((option) => option.shape.kind.value)
+        .find((kind) => typeof payload === 'object' && payload !== null && 'kind' in payload && payload.kind === kind);
+      if (kind === undefined) continue;
+      const deadline = Date.parse(row.createdAt ?? input.now) + EMAIL_USEFUL_AGE_MS_BY_KIND[kind];
       if (Date.parse(input.now) >= deadline) continue;
       if (row.status === 'failed') row.cleanThroughAttempt = null;
       row.status = 'queued';

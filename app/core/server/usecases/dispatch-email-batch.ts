@@ -1,6 +1,7 @@
 import { emailEventSchema, emailOutboxPayloadSchema, emailSendError, isAuthBearingEmailPayload, err, internal, ok, renderEmailOutboxPayload, type AppError, type EmailSendError, type Result } from '#core/domain/index.js';
 
 import type { Clock, EmailOutboxDeferral, EmailEventRepository, EmailOutboxRepository, IdGenerator, SchedulerRunRepository, TransactionalEmailSender } from '../ports.js';
+import { safeErrorMessage } from '../log-safety.js';
 import { EMAIL_AUTH_USEFUL_AGE_MS, emailDeadline, emailFailurePolicy, emailTokenIssuedAt } from './email-outbox-policy.js';
 
 export interface DispatchEmailBatchResult {
@@ -44,6 +45,7 @@ export const dispatchEmailBatch = async (deps: DispatchEmailBatchDeps): Promise<
   let failedCount = 0;
   let result: Result<DispatchEmailBatchResult, AppError> | undefined;
   let thrown: unknown;
+  let operation = 'claim';
   const recordAttempt = (tenantId: string | null) => {
     attemptsMade += 1;
     if (tenantId === null) return;
@@ -52,6 +54,7 @@ export const dispatchEmailBatch = async (deps: DispatchEmailBatchDeps): Promise<
   };
   try {
     for (let index = 0; index < deps.batchSize; index += 1) {
+      operation = 'claim';
       const failedBeforeClaim = failedCount;
       const claimed = await deps.emailOutbox.claimBatch({ now: deps.clock.nowIso(), limit: 1, attemptsCap: deps.attemptsCap, runId, excludedRoutes: deferredRoutes, excludedIds: claimedIds,
         onTerminal: (row) => {
@@ -66,12 +69,15 @@ export const dispatchEmailBatch = async (deps: DispatchEmailBatchDeps): Promise<
       const initiallyRendered = parsed.success ? renderEmailOutboxPayload(parsed.data) : null;
       if (initiallyRendered?.success && item.tenantId !== null) {
         const now = deps.clock.nowIso();
+        operation = 'render-event';
         await deps.events.append(item.tenantId, emailEventSchema.parse({ id: `${item.id}:rendered:${String(item.attempts)}`,
           tenantId: item.tenantId, mailKind: 'transactional', refId: item.id, type: 'rendered', occurredAt: now,
           meta: { attempt: item.attempts + 1, runId }, createdAt: now }));
       }
       const now = deps.clock.nowIso();
       const deadline = parsed.success ? emailDeadline(item, parsed.data, now) : Date.parse(now);
+      recordAttempt(item.tenantId);
+      operation = 'send';
       let sent: Awaited<ReturnType<TransactionalEmailSender['send']>>;
       if (!parsed.success) {
         sent = err(emailSendError(internal(`Invalid email outbox payload: ${parsed.error.message}`), { kind: 'rejected' }));
@@ -86,9 +92,9 @@ export const dispatchEmailBatch = async (deps: DispatchEmailBatchDeps): Promise<
           : err(emailSendError(internal(`Invalid email outbox payload: ${rendered.error.message}`), { kind: 'rejected' }));
       }
       if (sent.ok) {
+        operation = 'settle-sent';
         const marked = await deps.emailOutbox.markSent({ id: item.id, sentAt: deps.clock.nowIso(), sesMessageId: sent.value.messageId, transport: sent.value.transport, runId, claimedAttempts: item.attempts, cleanThroughAttempt: item.cleanThroughAttempt ?? (item.attempts === 0 ? 0 : null) });
         if (!marked.ok) { result = marked; break; }
-        recordAttempt(item.tenantId);
         sentCount += 1;
         if (item.tenantId !== null) {
           const metrics = tenantMetrics.get(item.tenantId);
@@ -102,11 +108,11 @@ export const dispatchEmailBatch = async (deps: DispatchEmailBatchDeps): Promise<
       const { routeNextAttemptAt, ...policy } = emailFailurePolicy({ item, failure, now: failedAt, deadline, attemptsCap: deps.attemptsCap,
         backoffBaseMs: deps.backoffBaseMs, backoffCapMs: deps.backoffCapMs });
       const transport = transportFromError(error.details) ?? item.transport;
+      operation = 'settle-failed';
       const marked = await deps.emailOutbox.markFailed({ id: item.id, ...policy, failedAt,
         error: error.message, errorCode: error.code, transport, runId, failureKind: failure.kind });
       if (!marked.ok) { result = marked; break; }
       if (!marked.value.applied) continue;
-      recordAttempt(item.tenantId);
       failedCount += 1;
       if (item.tenantId !== null) {
         const metrics = tenantMetrics.get(item.tenantId);
@@ -121,6 +127,7 @@ export const dispatchEmailBatch = async (deps: DispatchEmailBatchDeps): Promise<
         && (failure.kind === 'retry_later' || failure.kind === 'blocked') && failure.scope === 'account') {
         const deferral = { tenantId: item.tenantId, ...(route === 'tenant' ? {} : { tenantTransportRequired: route === 'required' }) };
         deferredRoutes.push(deferral);
+        operation = 'defer-route';
         await deps.emailOutbox.deferTenant(item.tenantId, { now: failedAt, nextAttemptAt: routeNextAttemptAt, attemptsCap: deps.attemptsCap,
           ...(deferral.tenantTransportRequired === undefined ? {} : { tenantTransportRequired: deferral.tenantTransportRequired }) });
       }
@@ -128,6 +135,10 @@ export const dispatchEmailBatch = async (deps: DispatchEmailBatchDeps): Promise<
     result ??= ok({ attemptsMade, sentCount, failedCount });
   } catch (cause) {
     thrown = cause;
+    const message = safeErrorMessage(thrown);
+    const diagnostic = ['Connection terminated unexpectedly', 'Connection terminated', 'Connection timeout', 'deadlock detected', 'canceling statement due to statement timeout', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT']
+      .find((text) => message.includes(text)) ?? 'Unexpected infrastructure error';
+    deps.logger.error(`[email-outbox] infrastructure failure operation=${operation} code=internal diagnostic=${diagnostic}`);
   } finally {
     const finishedAt = deps.clock.nowIso();
     const resultError = result !== undefined && !result.ok ? result.error.code : null;

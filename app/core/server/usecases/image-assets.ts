@@ -4,6 +4,7 @@ import {
   IMAGE_ASSET_EXTENSION_BY_CONTENT_TYPE,
   IMAGE_ASSET_MAX_BYTES,
   IMAGE_ASSET_UPLOAD_TTL_SECONDS,
+  banned,
   err,
   imageAssetKindSchema,
   imageAssetContentTypesFor,
@@ -355,6 +356,7 @@ export const beginAvatarUpload = async (
   const tenant = authorizeTenant(ctx, 'member:profile:self-write');
   if (!tenant.ok) return tenant;
   if (ctx.identity.memberId === null) return err(validation('Only tenant members can manage an avatar'));
+  if (ctx.identity.memberBannedAt !== null) return err(banned('This account is suspended in this community'));
   return beginCandidateUpload(tenant.value, ['avatar'], input, deps);
 };
 
@@ -366,6 +368,7 @@ export const completeAvatarUpload = async (
   const tenant = authorizeTenant(ctx, 'member:profile:self-write');
   if (!tenant.ok) return tenant;
   if (ctx.identity.memberId === null) return err(validation('Only tenant members can manage an avatar'));
+  if (ctx.identity.memberBannedAt !== null) return err(banned('This account is suspended in this community'));
   const parsed = parseCandidateKey(tenant.value, input.key);
   if (parsed === null || parsed.kind !== 'avatar') return err(notFound('Image asset not found'));
   const configuration = await resolveStorageConfiguration(tenant.value, deps.secretResolver);

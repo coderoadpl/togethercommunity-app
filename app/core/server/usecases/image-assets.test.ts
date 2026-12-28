@@ -115,6 +115,26 @@ const testDeps = (sizeBytes = 1024, body = new Uint8Array([137, 80, 78, 71, 13, 
 };
 
 describe('image assets', () => {
+  it('refuses avatar uploads for suspended members before accessing storage', async () => {
+    const { deps } = testDeps();
+    const suspended = { ...memberCtx, identity: { ...memberCtx.identity, memberBannedAt: NOW } };
+    const calls = [
+      vi.spyOn(deps.secretResolver, 'resolve'), vi.spyOn(deps.storage, 'objectUrl'),
+      vi.spyOn(deps.storage, 'presignPut'), vi.spyOn(deps.storage, 'head'),
+      vi.spyOn(deps.storage, 'getObject'), vi.spyOn(deps.storage, 'putObject'), vi.spyOn(deps.storage, 'delete'),
+    ];
+    const avatarDeps = {
+      ...deps,
+      avatars: { findState: vi.fn(async () => null), setAvatar: vi.fn(), setAvatarIfMissing: vi.fn(async () => true), removeAvatar: vi.fn() },
+      avatarImages: { processStored: vi.fn(async () => ok(undefined)), importRemote: vi.fn(async () => ok(undefined)) },
+    };
+    const refused = { ok: false, error: { code: 'banned', message: 'This account is suspended in this community' } };
+    expect.soft(await beginAvatarUpload(suspended, { kind: 'avatar', fileName: 'avatar.png', contentType: 'image/png', sizeBytes: 1024 }, avatarDeps)).toEqual(refused);
+    expect.soft(await completeAvatarUpload(suspended, { key: `image-asset-candidates/${TENANT_ID}/avatar/${ASSET_ID}.png` }, avatarDeps)).toEqual(refused);
+    for (const call of [...calls, avatarDeps.avatars.findState, avatarDeps.avatarImages.processStored]) expect(call).not.toHaveBeenCalled();
+    expect(await removeAvatar(suspended, avatarDeps)).toEqual({ ok: true, value: { removed: true } });
+  });
+
   it('processes a member avatar to a 256px WebP path before storing it on the account', async () => {
     const { deps, removed } = testDeps();
     const images: Array<{ sourceKey: string; targetKey: string }> = [];

@@ -450,8 +450,11 @@ the process's surface cache make the domain an account host.
 
 ## Unverified custom-domain reservations
 
-A custom domain with no recorded ownership proof expires 14 days after creation.
-A new attachment reclaims an expired name atomically under the old workspace and
+A new custom-domain attachment without proof is eligible for expiry 14 days
+after creation. A final ownership check in the selected provider mode can preserve
+it; an unavailable check defers cleanup. Ambiguous provider-verified flags from
+older releases are preserved conservatively, not treated as fresh proof for new
+attachments. A new attachment reclaims an expired name atomically under the old workspace and
 domain locks, with removal evidence in the old workspace; the scheduled check
 also removes at most 25 expired reservations per run. A domain with a successful
 ownership proof, including TXT ownership without working HTTP routing, never

@@ -2202,9 +2202,9 @@ failures are `error`, with Stripe's message. `allOk` is true only when every row
 
 There is no standalone staff cancellation action in Studio, the CLI or the API.
 Staff cancel one subscription in the Stripe Dashboard. Removing a member also
-cancels subscriptions but erases personal data, so it is not an alternative to
-this action. A full refund cancels a subscription only under the existing
-refund-webhook conditions; revoking a grant does not stop provider billing.
+attempts to cancel subscriptions but erases personal data, so it is not an
+alternative to this action. A full refund cancels a subscription only under the
+existing refund-webhook conditions; revoking a grant does not stop provider billing.
 
 The [single-subscription cancellation proposal](staff-subscription-cancellation.md)
 puts a small form without a migration first. A short transaction locks member
@@ -2220,14 +2220,18 @@ Read-only preview GET is separate from POST. After current authorization and
 tenant-scoped target validation, a same-key POST resolves immutable input and
 returns its stored result/progress/aged-out uncertainty **before freshness or
 provider I/O**, with zero provider reads and writes. Recheck identity under the
-admission locks for concurrent arrivals. A new confirmation binds workspace,
-member, local/provider subscription ids, mode, action kind, timing, source
-kind/owner/credential and configuration revision, local/provider/access state,
-and a decision revision covering the latest request and result sequences.
-Compare the full binding under lock before appending a request; differences
-require `state_changed` and fresh confirmation, including a recorded
-schedule-confirm-resume cycle whose visible fields returned to their old values.
-Read sequence directly from the database, not timestamp-first generic history.
+admission locks for concurrent arrivals. The order is **identity, then the active
+missing-result guard for a different key, then confirmation freshness**. A young
+unfinished request therefore returns **Another attempt is in progress** even if
+its insertion also made a concurrent caller's preview revision stale. A new
+confirmation binds workspace, member, local/provider subscription ids, mode,
+action kind, timing, source kind/owner/credential and configuration revision,
+local/provider/access state, and a decision revision covering the latest request
+and result sequences. Once the guard permits admission, compare the full binding
+under lock before appending a request; differences require `state_changed` and
+fresh confirmation, including a recorded schedule-confirm-resume cycle whose
+visible fields returned to their old values. Read sequence directly from the
+database, not timestamp-first generic history.
 
 A missing result younger than two minutes refuses another request for that
 subscription with **Another attempt is in progress**. At **exactly 120 seconds**
@@ -2238,15 +2242,29 @@ guard. There is no automatic retry. A deliberate repeat needs fresh preview,
 confirmation and request event/key. Only a later provider-confirmed decision can
 supersede an earlier request; `now` always beats `period_end`.
 
-A terminal unconfirmed result is never overwritten. If a later read-only preview
-finds the subscription ended, staff explicitly submit an **observation-only
+A terminal unconfirmed result is never overwritten. Observation requires a valid
+prior attempt: explicitly select preview `kind=observe` with that prior reference
+and no timing parameter to obtain `expected.kind: observe`, timing null. That
+preview can confirm an ended object **or a supported ordinary schedule**, including
+its current changed date after an earlier `provider_state_mismatch`. An ended
+object without a prior attempt is informational only, with no confirmation or
+copyable observation command. Staff explicitly submit an **observation-only
 POST** with a new key and linked request/result pair, `writeAttempted: false`.
-It records independent `already_ended` evidence without claiming who caused the
-termination. Binding/revision/ownership conflicts still refuse before admission;
-after valid admission, independently observed termination can complete without
-a write despite ordinary state drift. GET never writes audit evidence. A valid
-new POST uses one provider read and at most one write; observation uses one read
-and zero writes. 404 is not proof of ending.
+It records independent `already_ended`/`already_scheduled` evidence without
+claiming who caused the change or rewriting the earlier mismatch/uncertainty.
+Observation never converts to mutation. Once identity and the guard permit
+admission, binding/revision/ownership conflicts still refuse; after valid
+admission, independently observed termination can complete without a write
+despite ordinary state drift. GET never writes audit evidence.
+
+A matching existing schedule completes only `cancel/period_end` or `observe`
+without a provider write. Freshly confirmed **`cancel/now` still performs immediate
+DELETE** on an eligible running subscription even if it is already scheduled to
+end later: one provider read and one DELETE, not `already_scheduled`. A valid new
+POST otherwise uses one provider read and at most one write; observation uses
+one read and zero writes. The legacy adapter accepts `resource_missing`, 404 or
+matching already-canceled message text as settled, but none proves termination
+for the staff workflow; it needs a usable provider-object answer.
 
 The proposal reuses `order:refund` for provider preview and cancellation or
 observation POST, and `member:commerce:read` for local sanitized history, with
@@ -2271,8 +2289,13 @@ dates, the mismatch and possible renewal, without automatic correction. Stripe
 POST idempotency keys can replay stored responses/errors; they have no effect
 on immediate DELETE cancellation, whose handler deduplication uses the local
 ledger. Warn that cancellation can stop automatic collection of **other finalized
-invoices for the customer**, without exposing unrelated invoice details. It
-neither forgives invoices nor refunds them or resumes collection automatically.
+invoices for the customer**, without exposing unrelated invoice details. For
+`period_end`, also warn that **until the provider cancellation date Stripe may
+still collect an unpaid invoice**, under existing invoice/retry settings.
+Scheduling an end does not pause collection. The command does not separately
+update invoice `auto_advance` or retry settings; normal Stripe cancellation
+effects still apply when the subscription actually ends. Neither timing forgives
+invoices, refunds them or resumes collection automatically.
 
 The confirmation shows the earlier stored/provider **access bound**, separately
 from the provider cancellation date and actual grant, in **Europe/Warsaw** with

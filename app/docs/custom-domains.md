@@ -497,8 +497,10 @@ with the same token, project and team. Reuse requires HTTP success, an exact
 hostname and `projectId`, the requested `gitBranch` (including no branch), and
 a boolean `verified` in that read. Malformed ownership responses defer expiry;
 they are not evidence of an absent proof. A documented project-domain HTTP 404
-during an ownership observation means no attachment remains and carries no proof;
-it does not authorize reuse. Compensation after a failed insert
+during an ownership observation carries no proof only after a successful project
+read confirms the exact configured project remains visible with the same token
+and team. A missing or mismatched project defers expiry. This absence check does
+not authorize reuse. Compensation after a failed insert
 can remove only an attachment reported as created by that add, never one reused.
 A missing,
 foreign, mismatched or malformed read retains the original conflict; other

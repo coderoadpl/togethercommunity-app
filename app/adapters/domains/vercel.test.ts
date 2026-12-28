@@ -165,10 +165,19 @@ describe('vercel domain provisioner', () => {
   it('distinguishes an absent attachment from an unavailable ownership observation', async () => {
     const { subject, recorded } = provisioner({
       'GET /v9/projects/prj_1/domains/courses.example.net': { status: 404 },
+      'GET /v9/projects/prj_1': { status: 200, payload: { id: 'prj_1' } },
     });
     expect(await subject.status('courses.example.net')).toEqual({ ok: true,
       value: { verified: false, misconfigured: true, verification: [], records: [] } });
-    expect(recorded).toHaveLength(1);
+    expect(recorded).toHaveLength(2);
+  });
+
+  it.each([{}, { id: 'prj_other' }])('defers an absent-domain observation without the exact visible project: %j', async (payload) => {
+    const { subject } = provisioner({
+      'GET /v9/projects/prj_1/domains/courses.example.net': { status: 404 },
+      'GET /v9/projects/prj_1': { status: 200, payload },
+    });
+    expect(await subject.status('courses.example.net')).toMatchObject({ ok: false });
   });
 
   it.each([{}, null, { verified: 'false' }])('refuses incomplete ownership state: %j', async (payload) => {

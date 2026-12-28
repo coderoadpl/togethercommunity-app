@@ -148,7 +148,14 @@ export const createVercelDomainProvisioner = (
       missingIsOk: absenceIsUnproved,
     });
     if (!payload.ok) return payload;
-    if (payload.value.missing === true) return ok({ verified: false, verification: [], records: [], missing: true });
+    if (payload.value.missing === true) {
+      const projectState = await call(`/v9/projects/${project}`, { method: 'GET', deadline });
+      const visibleProject = projectState.ok ? z.object({ id: z.string() }).safeParse(projectState.value.payload) : null;
+      if (visibleProject?.success !== true || visibleProject.data.id !== config.projectId) {
+        return err(integrationUnavailable('Vercel responded with HTTP 404.'));
+      }
+      return ok({ verified: false, verification: [], records: [], missing: true });
+    }
     if (reuse !== undefined) {
       const existing = existingProjectDomainSchema.safeParse(payload.value.payload);
       if (!existing.success || existing.data.name !== domain || existing.data.projectId !== config.projectId ||

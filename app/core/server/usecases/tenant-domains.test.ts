@@ -1755,7 +1755,7 @@ describe('pending domain expiry', () => {
     { name: 'missing proof state', dnsProof: undefined },
     { name: 'unavailable DNS', dnsProof: { ownership: false, routing: false, pendingMessage: DNS_DOMAIN_REASONS.unavailable } },
   ])('defers reclamation and scheduled expiry after $name', async ({ dnsProof }) => {
-    const add = vi.fn(async () => ok({ verified: false, verification: [] }));
+    const add = vi.fn(async () => ok({ verified: false, verification: [], records: [] }));
     const provisioner: DomainProvisioner = {
       provider: 'dns', add,
       verify: async () => ok({ verified: false, misconfigured: true, records: [], verification: [],

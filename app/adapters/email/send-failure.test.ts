@@ -2,10 +2,46 @@ import { describe, expect, it } from 'vitest';
 import { createSesEmailPort } from './ses.js';
 import { createSmtpEmailPort } from './smtp.js';
 import { createResendEmailPort } from './resend.js';
+import { sesSendFailure, smtpSendFailure } from './send-failure.js';
 
 const message = { to: 'recipient@example.test', subject: 'Receipt', html: '<p>Paid</p>', text: 'Paid' };
 
 describe('typed transactional provider failures', () => {
+  it.each(['EHOSTUNREACH', 'ENETUNREACH'])('does not trust nodemailer CONN for a read %s after DATA', (originalCode) => {
+    expect(smtpSendFailure({ code: 'ESOCKET', originalCode, syscall: 'read', command: 'CONN' })).toEqual({ kind: 'ambiguous' });
+    expect(smtpSendFailure({ code: 'ESOCKET', originalCode, command: 'CONN' })).toEqual({ kind: 'ambiguous' });
+    expect(smtpSendFailure({ code: 'ESOCKET', originalCode, syscall: 'connect', command: 'CONN' }))
+      .toEqual({ kind: 'retry_later', reason: 'connection', scope: 'account' });
+  });
+
+  it.each([421, 454].flatMap((responseCode) => ['AUTH PLAIN', 'AUTH LOGIN', 'AUTH XOAUTH2'].map((command) => ({ responseCode, command }))))(
+    'scopes SMTP $responseCode during $command to the account', ({ responseCode, command }) => {
+      expect(smtpSendFailure({ responseCode, command })).toEqual({ kind: 'retry_later', reason: 'rate', scope: 'account' });
+    },
+  );
+
+  it('recognizes the daily customer relay limit without changing other 550 5.7.1 refusals', () => {
+    expect(smtpSendFailure({ responseCode: 550, command: 'MAIL FROM', response: '550 5.7.1 Daily SMTP relay sending limit exceeded for this customer' }))
+      .toEqual({ kind: 'retry_later', reason: 'daily_quota', scope: 'account' });
+    expect(smtpSendFailure({ responseCode: 550, command: 'DATA', response: '550 5.7.1 Message rejected by policy' }))
+      .toEqual({ kind: 'rejected' });
+  });
+
+  it('keeps unlisted SES 403 client faults repairable without deferring other messages', () => {
+    expect(sesSendFailure({ name: 'UnlistedPermissionError', $fault: 'client', $metadata: { httpStatusCode: 403 } }))
+      .toEqual({ kind: 'blocked', scope: 'message' });
+    expect(sesSendFailure({ name: 'MessageRejected', $fault: 'client', $metadata: { httpStatusCode: 403 } })).toEqual({ kind: 'rejected' });
+    expect(sesSendFailure({ name: 'InvalidClientTokenId', $fault: 'client', $metadata: { httpStatusCode: 403 } }))
+      .toEqual({ kind: 'blocked', scope: 'account' });
+    expect(sesSendFailure({ name: 'UnlistedValidationError', $fault: 'client', $metadata: { httpStatusCode: 400 } }))
+      .toEqual({ kind: 'rejected' });
+  });
+
+  it.each([421, 450, 454])('scopes SMTP %i at MAIL FROM to the account and RCPT TO to the message', (responseCode) => {
+    expect(smtpSendFailure({ responseCode, command: 'MAIL FROM' })).toEqual({ kind: 'retry_later', reason: 'rate', scope: 'account' });
+    expect(smtpSendFailure({ responseCode, command: 'RCPT TO' })).toEqual({ kind: 'retry_later', reason: 'rate', scope: 'message' });
+  });
+
   it.each([
     { error: { name: 'Throttling', message: 'Daily message quota exceeded.' }, expected: { kind: 'retry_later', reason: 'daily_quota' } },
     { error: { name: 'ThrottlingException' }, expected: { kind: 'retry_later', reason: 'rate' } },

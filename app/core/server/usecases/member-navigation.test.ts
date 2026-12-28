@@ -744,3 +744,33 @@ it('hides archived courses from member navigation and restores them', async () =
   courses[0] = course('c1');
   expect(await getMemberNavigation(memberCtx(), d)).toMatchObject({ ok: true, value: { courses: [{ courseId: 'c1' }] } });
 });
+
+it('reads active member grants once even when multiple product-gated spaces exist', async () => {
+  let grantReads = 0;
+  const gatedSpaces = Array.from({ length: 6 }, (_entry, index) =>
+    space({
+      id: `s-gated-${String(index)}`,
+      slug: `s-gated-${String(index)}`,
+      visibility: 'product',
+      productIds: [`p-${String(index)}`],
+      position: index + 1,
+    }),
+  );
+  const base = deps({
+    ...entitledToModuleM1,
+    spaces: [space({ id: 's-open' }), ...gatedSpaces],
+  });
+  const countingDeps: MemberNavigationDeps = {
+    ...base,
+    grants: {
+      ...base.grants,
+      listActiveForMember: async (tenantId, memberId, now) => {
+        grantReads += 1;
+        return base.grants.listActiveForMember(tenantId, memberId, now);
+      },
+    },
+  };
+  const result = await getMemberNavigation(memberCtx(), countingDeps);
+  expect(result.ok).toBe(true);
+  expect(grantReads).toBe(1);
+});

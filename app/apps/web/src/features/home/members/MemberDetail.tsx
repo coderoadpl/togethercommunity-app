@@ -40,6 +40,7 @@ import {
 } from '#core/domain/index.js';
 
 import { AdoptStripeSubscriptionDialog } from './AdoptStripeSubscriptionDialog.js';
+import { SubscriptionCancellation } from './SubscriptionCancellation.js';
 
 import { actions } from '../../../api.js';
 import { PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
@@ -235,7 +236,10 @@ const CommerceSummary = ({ memberId, mode }: { memberId: string; mode: 'all' | '
                       </Stack>
                     </TableCell>
                     <TableCell>{t.members.providerLabels[subscription.provider]}</TableCell>
-                    <TableCell>{formatDate(subscription.currentPeriodEnd, language)}</TableCell>
+                    <TableCell>
+                      {formatDate(subscription.currentPeriodEnd, language)}
+                      {subscription.provider === 'stripe' ? <SubscriptionCancellation subscriptionId={subscription.id} /> : null}
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>

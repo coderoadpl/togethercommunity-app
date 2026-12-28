@@ -44,7 +44,7 @@ export const getMemberCommerceOverview = async (
     deps.orders.listForMember(tenantId.value, member.id),
     deps.subscriptions.listForMember(tenantId.value, member.id),
   ]);
-  const currentSubscriptions = subscriptions.filter((subscription) => subscription.status !== 'canceled');
+  const currentSubscriptions = subscriptions;
   const products = await deps.products.findByIds(
     tenantId.value,
     [...new Set(currentSubscriptions.map((subscription) => subscription.productId))],

@@ -54,7 +54,7 @@ The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. 
 
 `proposal:submit:coupons` is listed for `owner` only so that the intersection of a propose-mode shop management key with its issuing owner keeps it; no owner-session route uses it. The direct-mode rows of `POST /api/m2m/shop/coupons` and `POST /api/m2m/shop/coupons/:id/archive` list no capability, their capability cell reading `none (refused in this mode)`, and no principal: `shop:coupons:write` cannot be granted to a direct-mode key, which key creation and a database check refuse, and both routes refuse a direct-mode key before any handler runs. A propose-mode key reaches them only as a `coupon.create` or `coupon.archive` proposal, neither of which can be part of a group. Each operation runs in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner, and needs `coupon:write`, which the owner holds: `coupon.create` inserts the coupon and `coupon.archive` changes only the status of an active coupon to archived.
 
-Closed capability count: 163. Route rows: 728. Exported `Ctx` use-case rows: 543.
+Closed capability count: 163. Route rows: 731. Exported `Ctx` use-case rows: 546.
 
 ## Human-readable diff
 
@@ -429,6 +429,9 @@ no changes
 | `GET /api/orders/:orderId/refund-preview` | order:refund | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/orders/:orderId/refunds` | order:refund | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/orders/:orderId/packing-list` | order:refund | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `GET /api/subscriptions/:subscriptionId/cancel-preview` | order:refund | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/subscriptions/:subscriptionId/cancellations` | order:refund | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `GET /api/subscriptions/:subscriptionId/cancellations` | member:commerce:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `GET /api/change-proposals` | proposal:read | owner | owner | yes | identity middleware + use-case guard |
 | `GET /api/change-proposals/summary` | proposal:read | owner | owner | yes | identity middleware + use-case guard |
 | `GET /api/change-proposals/:id` | proposal:read | owner | owner | yes | identity middleware + use-case guard |
@@ -1286,6 +1289,9 @@ no changes
 | `stripe-subscription-adoption.ts#adoptStripeSubscription` | subscriptions:adopt | owner, admin | owner, admin | yes | core/server/usecases/stripe-subscription-adoption.ts authorization call |
 | `stripe-subscription-adoption.ts#listStripeSubscriptions` | subscriptions:read | owner, admin | owner, admin | yes | core/server/usecases/stripe-subscription-adoption.ts authorization call |
 | `stripe-test-session.ts#createStripeTestSession` | product:write | owner, admin | owner, admin | yes | core/server/usecases/stripe-test-session.ts authorization call |
+| `subscription-cancellation.ts#previewSubscriptionCancellation` | order:refund | owner, admin | owner, admin | yes | core/server/usecases/subscription-cancellation.ts authorization call |
+| `subscription-cancellation.ts#listSubscriptionCancellations` | member:commerce:read | owner, admin | owner, admin | yes | core/server/usecases/subscription-cancellation.ts authorization call |
+| `subscription-cancellation.ts#createSubscriptionCancellation` | order:refund | owner, admin | owner, admin | yes | core/server/usecases/subscription-cancellation.ts authorization call |
 | `support.ts#sendSupportMessage` | support:request | owner, admin, member | owner, admin, member | yes | core/server/usecases/support.ts authorization call |
 | `surface-assignments.ts#getSurfaceAssignments` | tenant:domain:read | owner, admin | owner, admin | yes | core/server/usecases/surface-assignments.ts authorization call |
 | `surface-assignments.ts#setSurfaceAssignment` | tenant:settings:write | owner | owner | yes | core/server/usecases/surface-assignments.ts authorization call |
@@ -1351,14 +1357,14 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | api-key | `apps/server/src/entitlement-routes.ts:71` | `const key = headers.get(API_KEY_HEADER);` |
 | api-key | `apps/server/src/furgonetka-routes.ts:2` | `import { API_KEY_HEADER, SHOP_INTEGRATION_ROUTES } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/furgonetka-routes.ts:19` | `if (sessionId === undefined \|\| c.req.header('cookie') === undefined \|\| c.req.header('authorization') !== undefined \|\| c.req.header(API_KEY_HEADER) !== undefined) return null;` |
-| api-key | `apps/server/src/internal-app.ts:55` | `API_KEY_HEADER,` |
-| api-key | `apps/server/src/internal-app.ts:249` | `authenticateApiKey,` |
-| api-key | `apps/server/src/internal-app.ts:1489` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
-| api-key | `apps/server/src/internal-app.ts:1491` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
-| api-key | `apps/server/src/internal-app.ts:1513` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| api-key | `apps/server/src/internal-app.ts:1527` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| staff-role | `apps/server/src/internal-app.ts:2114` | `(identity.staffRole \|\| identity.memberId)` |
-| member-scope | `apps/server/src/internal-app.ts:2114` | `(identity.staffRole \|\| identity.memberId)` |
+| api-key | `apps/server/src/internal-app.ts:56` | `API_KEY_HEADER,` |
+| api-key | `apps/server/src/internal-app.ts:250` | `authenticateApiKey,` |
+| api-key | `apps/server/src/internal-app.ts:1490` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
+| api-key | `apps/server/src/internal-app.ts:1492` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
+| api-key | `apps/server/src/internal-app.ts:1514` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| api-key | `apps/server/src/internal-app.ts:1528` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| staff-role | `apps/server/src/internal-app.ts:2116` | `(identity.staffRole \|\| identity.memberId)` |
+| member-scope | `apps/server/src/internal-app.ts:2116` | `(identity.staffRole \|\| identity.memberId)` |
 | api-key | `apps/server/src/marketing-routes.ts:8` | `API_KEY_HEADER,` |
 | api-key | `apps/server/src/marketing-routes.ts:46` | `authenticateApiKey,` |
 | api-key | `apps/server/src/marketing-routes.ts:94` | `const apiIdentity = (tenant: Tenant): Identity => ({` |

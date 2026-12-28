@@ -2399,3 +2399,33 @@ Schedule the cutover so webhook delivery and adoption overlap as little as
 possible, then reconcile any invoices delivered during the transition. Keep
 existing customer portal configuration on the same Stripe account; customers
 continue using their existing subscription and payment method.
+
+## Staff cancellation of one subscription
+
+Studio's member commerce view retains canceled local rows and offers a fresh
+provider check on each Stripe subscription. Verified owners/admins confirm
+`now` or `period_end` through the session API or `subscriptions cancel` CLI.
+This never removes a member, refunds money or writes access/subscription
+projections. Existing webhooks and lifecycle rules alone apply access changes.
+
+The first form stores typed append-only request/result `member_events`, without
+a migration, dispatcher or automatic retry. Same-key delivery returns local
+history without another provider call. An intentional new decision needs a
+fresh preview and new key; observing an already-ended/scheduled subscription
+records a new observation pair without a provider write. Missing results block
+new admission for less than two minutes, then remain visibly unconfirmed.
+
+Confirmation binds the workspace, local/provider subscription IDs, timing,
+request/result revision, local/access state, actual provider billing end,
+earlier access bound and effective credential source. Custom cancellation dates
+and ambiguous item periods are not offered. A different period/date after a
+mutation warns of possible renewal instead of claiming the accepted date was
+confirmed. Provider calls use a 10-second timeout and no SDK retries. Local
+event identity supplies deduplication; Stripe DELETE idempotency is not an
+exactly-once guarantee.
+
+Immediate cancellation can stop automatic collection of other finalized invoices
+for the same Stripe customer; it does not cancel other subscriptions. Unpaid
+invoices may still be collected. The UI/CLI distinguish historical provider
+confirmation from the latest attempt and the current shared access record.
+See [the full cancellation contract](staff-subscription-cancellation.md).

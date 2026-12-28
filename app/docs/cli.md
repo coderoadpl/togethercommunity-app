@@ -395,6 +395,34 @@ purchase, and `--mark-shipped` can dispatch that label once. Both actions
 require `order:write`, or `shop:fulfilment:write` for a shop key. See
 [Creating the shipment](shop.md#creating-the-shipment) for retries and leases.
 
+## Cancel one subscription
+
+```sh
+together --tenant acme subscriptions cancel-preview subscription-example --timing period_end
+together --tenant acme subscriptions cancel subscription-example --timing period_end
+together --tenant acme subscriptions cancellations subscription-example
+```
+
+The first command reads the provider; the second without `--yes` also only
+reads and prints the complete confirmation command. Copy that full command,
+including its `--request-key`, versioned `--expected` JSON and `--yes`, to confirm
+the exact target, timing, dates, source, access and request/result revision.
+`now` is a separate choice. This action never removes a member or refunds money.
+Only a verified owner/admin staff session can preview or cancel; commerce readers
+can read history. There is no API-key cancellation command.
+
+Human mode generates `cli-<UUID>` when no key is supplied. JSON mode requires
+an explicit `--request-key`. A transport redelivery keeps the exact same key and
+confirmation and returns the saved local answer without another provider call,
+even if the provider is unavailable. A deliberate new decision needs a fresh
+preview and new key. Conflicts never refresh or resubmit silently. After an
+uncertain result, a new confirmed decision may record current already-ended or
+already-scheduled provider proof as a new observation, with no mutation. GET
+history never reconciles. `cancellations --before <cursor>` reads older attempts
+using the opaque cursor; it also prints current shared access and strongest
+historical proof separately from the latest attempt. Dates name Europe/Warsaw
+and the actual UTC offset. See [the full contract](staff-subscription-cancellation.md).
+
 ## Staff refunds
 
 `order refund-preview <orderId>` prints the paid amount, the amount refunded

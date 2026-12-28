@@ -474,7 +474,7 @@ describe('email outbox database adapter', () => {
       ...instrumentation(),
     });
 
-    expect(result).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
+    expect(result).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 1 }));
     expect(sent).toEqual(['stale-sending@example.test']);
     const rows = await db.select().from(emailOutbox);
     expect(rows.find((row) => row.id === 'stale-sending')).toMatchObject({

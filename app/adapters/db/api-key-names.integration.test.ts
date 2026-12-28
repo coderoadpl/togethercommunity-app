@@ -1,8 +1,11 @@
+import { drizzle } from 'drizzle-orm/node-postgres';
+import pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { createTenantApiKey, type ApiKeyDeps, type Ctx } from '#core/server/index.js';
 
 import { createTenantApiKeyRepository } from './repositories.js';
+import * as schema from './schema.js';
 import { tenantApiKeys, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
@@ -15,8 +18,8 @@ const owner = (tenantId: string): Ctx => ({ identity: {
   staffRole: 'owner', staffGrantSource: 'direct', memberId: null, memberDisplayName: null,
   memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: false,
 } });
-const deps = (): ApiKeyDeps => ({
-  tenantApiKeys: createTenantApiKeyRepository(database.db),
+const deps = (db = database.db): ApiKeyDeps => ({
+  tenantApiKeys: createTenantApiKeyRepository(db),
   apiKeyCrypto: { generateSecret: () => `example-secret-${String(++sequence)}`, hash: (secret) => `hash:${secret}` },
   ids: { nextId: () => `key-${String(++sequence)}` }, clock: { nowIso: () => NOW },
 });
@@ -32,29 +35,41 @@ beforeAll(async () => {
 });
 afterAll(async () => { await database.close(); });
 
-it('serializes competing creations while allowing the same name in another workspace', async () => {
-  const repositories = deps();
-  const create = repositories.tenantApiKeys.create;
-  const { promise: entered, resolve: enter } = barrier();
-  const { promise: released, resolve: release } = barrier();
-  let arrivals = 0;
-  repositories.tenantApiKeys.create = async (tenantId, key) => {
-    arrivals += 1;
-    if (arrivals === 2) enter();
-    await released;
-    return create(tenantId, key);
-  };
-  const requests = Promise.all([1, 2].map(() => createTenantApiKey(owner('workspace'), { name: 'example' }, repositories)));
-  await entered;
-  release();
-  const results = await requests;
-  expect(results.map((result) => result.ok).sort()).toEqual([false, true]);
-  expect(results.find((result) => !result.ok)).toMatchObject({
-    ok: false, error: { code: 'validation', details: { reason: 'api_key_name_in_use' } },
-  });
-  expect((await deps().tenantApiKeys.listByTenant('workspace')).filter((key) => key.name === 'example')).toHaveLength(1);
-  expect((await createTenantApiKey(owner('other'), { name: 'example' }, deps())).ok).toBe(true);
-  expect(await deps().tenantApiKeys.listByTenant('other')).toHaveLength(1);
+it('serializes competing creations across warmed connections and multiple rounds', async () => {
+  const clients = Array.from({ length: 10 }, () => new pg.Client({ connectionString: database.url }));
+  try {
+    await Promise.all(clients.map((client) => client.connect()));
+    await Promise.all(clients.map((client) => client.query('select 1')));
+    for (const round of [1, 2, 3, 4, 5]) {
+      const name = `example-round-${String(round)}`;
+      const { promise: entered, resolve: enter } = barrier();
+      const { promise: released, resolve: release } = barrier();
+      let arrivals = 0;
+      const requests = Promise.all(clients.map((client) => {
+        const repositories = deps(drizzle(client, { schema }));
+        const create = repositories.tenantApiKeys.create;
+        repositories.tenantApiKeys.create = async (tenantId, key) => {
+          arrivals += 1;
+          if (arrivals === clients.length) enter();
+          await released;
+          return create(tenantId, key);
+        };
+        return createTenantApiKey(owner('workspace'), { name }, repositories);
+      }));
+      await entered;
+      release();
+      const results = await requests;
+      expect.soft(results.filter((result) => result.ok), name).toHaveLength(1);
+      expect.soft(results.filter((result) => !result.ok), name).toEqual(Array.from({ length: clients.length - 1 }, () => ({
+        ok: false, error: { code: 'validation', message: 'An active API key already uses this name', details: { reason: 'api_key_name_in_use' } },
+      })));
+      expect.soft((await deps().tenantApiKeys.listByTenant('workspace')).filter((key) => key.name === name), name).toHaveLength(1);
+      expect((await createTenantApiKey(owner('other'), { name }, deps())).ok).toBe(true);
+    }
+    expect(await deps().tenantApiKeys.listByTenant('other')).toHaveLength(5);
+  } finally {
+    await Promise.all(clients.map((client) => client.end()));
+  }
 });
 
 it('keeps existing duplicate names readable by their distinct hashes', async () => {

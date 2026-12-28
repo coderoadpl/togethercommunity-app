@@ -23,10 +23,10 @@ const barrier = () => {
 beforeAll(async () => {
   database = await createTestDatabase('together_quota_refresh', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
   await database.db.insert(organizations).values({ id: 'organization', slug: 'organization', name: 'Organization', createdAt: NOW, updatedAt: NOW });
-  await database.db.insert(tenants).values(['sender', 'source', 'credentials', 'other', 'fresh', 'contract', 'simultaneous'].map((id) => ({
+  await database.db.insert(tenants).values(['sender', 'source', 'credentials', 'other', 'fresh', 'contract', 'simultaneous', 'configuration-set', 'sns-topic'].map((id) => ({
     id, slug: id, name: id, createdAt: NOW, organizationId: 'organization',
   })));
-  await database.db.insert(tenantSesSettings).values(['sender', 'source', 'credentials', 'other', 'fresh', 'contract', 'simultaneous'].map((tenantId) => ({
+  await database.db.insert(tenantSesSettings).values(['sender', 'source', 'credentials', 'other', 'fresh', 'contract', 'simultaneous', 'configuration-set', 'sns-topic'].map((tenantId) => ({
     tenantId, fromAddress: 'sender@example.test', fromName: 'Original name', identity: 'example.test',
     webhookToken: `example-webhook-token-${tenantId}`, quotaRefreshedAt: tenantId === 'fresh' ? NOW : null,
   })));
@@ -91,6 +91,30 @@ it('returns a boolean and checks the sender snapshot before saving quotas', asyn
   expect(await repositories.sesSettings.findByTenant('contract')).toMatchObject({ quotaRefreshedAt: null });
   expect(await repositories.sesSettings.updateQuotaIfSesStateMatches('contract', values, expected)).toBe(true);
   expect(await repositories.sesSettings.findByTenant('contract')).toMatchObject(values);
+});
+
+it.each([
+  ['configuration-set', 'configurationSet', 'example-configuration'],
+  ['sns-topic', 'snsTopicArn', 'arn:aws:sns:us-east-1:123456789012:example-topic'],
+] as const)('rejects a stale quota snapshot after %s changes', async (tenantId, field, value) => {
+  const repositories = deps();
+  const bundle = await repositories.emailTransport.read(tenantId);
+  if (bundle.settings === null) throw new Error('Expected sender settings');
+  const expected = {
+    source: bundle.source, sesStateFingerprint: bundle.sesStateFingerprint,
+    identity: bundle.settings.identity, fromAddress: bundle.settings.fromAddress,
+    configurationSet: bundle.settings.configurationSet, snsTopicArn: bundle.settings.snsTopicArn,
+  };
+  expect(expected[field]).toBeNull();
+  await repositories.sesSettings.upsert(tenantId, { ...bundle.settings, [field]: value });
+  const current = await repositories.emailTransport.read(tenantId);
+  expect(current).toMatchObject({
+    source: expected.source, sesStateFingerprint: expected.sesStateFingerprint,
+    settings: { identity: expected.identity, fromAddress: expected.fromAddress, [field]: value },
+  });
+  const values = { quotaRatePerSec: 20, quotaDaily: 10000, quotaSentLast24Hours: 15, quotaRefreshedAt: NOW, inSandbox: false };
+  expect(await repositories.sesSettings.updateQuotaIfSesStateMatches(tenantId, values, expected)).toBe(false);
+  expect(await repositories.sesSettings.findByTenant(tenantId)).toMatchObject({ [field]: value, quotaRefreshedAt: null });
 });
 
 it('allows simultaneous stale refreshes to call the provider', async () => {

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
@@ -26,6 +26,8 @@ import {
   SHOP_CATALOG_ROUTES,
   shopCatalogContracts,
 } from '#core/contract/index.js';
+
+import * as coreServer from '#core/server/index.js';
 
 import { buildApp } from './app.js';
 import { createDeps } from './composition.js';
@@ -248,6 +250,21 @@ describe('shop catalog routes with a shop management key', () => {
     expect((await errorOf(changed)).code).toBe('forbidden');
     const listed = envelope(shopCatalogContracts.listProducts.output).parse(await (await keyed(secret, 'GET', SHOP_CATALOG_ROUTES.listProducts.path)).json()).data;
     expect(listed.products.find((entry) => entry.id === product.id)?.accessItems).toEqual([{ level: 'lessons', courseId: 'grant-course-a', lessonIds: ['grant-lesson-a'] }]);
+  });
+
+  it('passes the configured consent definition reader to product access updates without bypassing key authorization', async () => {
+    if (deps.marketing === undefined) throw new Error('Expected marketing dependencies');
+    const { secret } = await createShopKey(['shop:catalog:write']);
+    const update = vi.spyOn(coreServer, 'updateProductAccessItems');
+    try {
+      const response = await keyed(secret, 'POST', SHOP_CATALOG_ROUTES.setProductAccess.path, { id: 'example-product', accessItems: [] });
+      expect(response.status).toBe(403);
+      expect((await errorOf(response)).code).toBe('forbidden');
+      expect(update).toHaveBeenCalledOnce();
+      expect(update.mock.calls[0]?.[2].checkoutConsentDefinitions).toBe(deps.marketing.definitions);
+    } finally {
+      update.mockRestore();
+    }
   });
 
   it('unpublishes, deactivates a price and deletes only a never-published draft', async () => {

@@ -296,12 +296,12 @@ refuses, that claim persists the row's own wait. It is not discarded or excluded
 from future passes. Both queued and expired-lease lock cases are tested while
 another workspace is delivered.
 
-For an applied, grouped account refusal, unlocked and unexpired matching
-waiting rows actually deferred together cannot hold back another route beyond
+For an applied, grouped account refusal, unlocked, unexpired and retry-eligible
+matching waiting rows actually deferred together cannot hold back another route beyond
 the next pass, including batch size one. This includes a refusing row's final
 allowed attempt. **Platform-provider refusals are not grouped**; skipped locks,
-message-scoped refusals, successful/rejecting/ambiguous providers and expired or
-invalid backlogs have no general next-pass fairness guarantee. If N initially
+message-scoped refusals, successful/rejecting/ambiguous providers, cap-finalization
+work and expired or invalid backlogs have no general next-pass fairness guarantee. If N initially
 due rows precede a healthy row and batch size is B, that row can wait floor(N/B)
 additional passes (200 preceding rows with B = 5 can consume 40 passes). With
 interval T this contributes floor(N/B) × T plus processing time; continuous

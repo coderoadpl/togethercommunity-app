@@ -2,11 +2,25 @@ import { describe, expect, it } from 'vitest';
 import { createSesEmailPort } from './ses.js';
 import { createSmtpEmailPort } from './smtp.js';
 import { createResendEmailPort } from './resend.js';
-import { sesSendFailure, smtpSendFailure } from './send-failure.js';
+import { resendSendFailure, sesSendFailure, smtpSendFailure } from './send-failure.js';
 
 const message = { to: 'recipient@example.test', subject: 'Receipt', html: '<p>Paid</p>', text: 'Paid' };
 
 describe('typed transactional provider failures', () => {
+  it('scopes a real nodemailer STARTTLS 454 refusal to the account', () => {
+    expect(smtpSendFailure({ responseCode: 454, command: 'STARTTLS', response: '454 TLS temporarily unavailable' }))
+      .toEqual({ kind: 'retry_later', reason: 'rate', scope: 'account' });
+  });
+
+  it('keeps Resend HTTP 408 ambiguous rather than rejecting the message', () => {
+    expect(resendSendFailure(408, { name: 'request_timeout', message: 'Request timed out' })).toEqual({ kind: 'ambiguous' });
+  });
+
+  it('preserves SES daily quota evidence on an HTTP 429 response', () => {
+    expect(sesSendFailure({ name: 'ThrottlingException', message: 'Daily message quota exceeded.', $metadata: { httpStatusCode: 429 } }))
+      .toEqual({ kind: 'retry_later', reason: 'daily_quota', scope: 'account' });
+  });
+
   it.each(['EHOSTUNREACH', 'ENETUNREACH'])('does not trust nodemailer CONN for a read %s after DATA', (originalCode) => {
     expect(smtpSendFailure({ code: 'ESOCKET', originalCode, syscall: 'read', command: 'CONN' })).toEqual({ kind: 'ambiguous' });
     expect(smtpSendFailure({ code: 'ESOCKET', originalCode, command: 'CONN' })).toEqual({ kind: 'ambiguous' });

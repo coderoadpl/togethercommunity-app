@@ -64,12 +64,12 @@ const harness = async (repository: 'memory' | 'postgres', options: { payload?: E
     return { ...row, nextAttemptAt: new Date(row.nextAttemptAt).toISOString() };
   };
   const state = () => stateOf(id);
-  const mutate = async (values: Partial<StoredState>) => {
+  const mutate = async (values: Partial<StoredState>, rowId = id) => {
     if (repository === 'memory') {
-      const row = memory.items.find((item) => item.id === id);
+      const row = memory.items.find((item) => item.id === rowId);
       if (row === undefined) throw new Error('Missing outbox row');
       Object.assign(row, values);
-    } else await database.db.update(emailOutbox).set(values).where(eq(emailOutbox.id, id));
+    } else await database.db.update(emailOutbox).set(values).where(eq(emailOutbox.id, rowId));
   };
   return { id, deps, events, outbox, send, state, stateOf, mutate, logger, memory, setNow: (value: number) => { now = value; },
     dispatch: () => dispatchEmailBatch(deps), due: async () => { now = Date.parse((await state()).nextAttemptAt); } };
@@ -112,6 +112,99 @@ const enqueueTransportSiblings = async (run: Awaited<ReturnType<typeof harness>>
 };
 
 describe.each(['memory', 'postgres'] as const)('service provider retry policy (%s)', (repository) => {
+  it('settles every recovered exhausted lease even when the claim limit is one', async () => {
+    const run = await harness(repository);
+    const sibling = await enqueueSibling(run, { required: false });
+    const stale = new Date(Date.parse(NOW) - 960_000).toISOString();
+    for (const id of [run.id, sibling]) await run.mutate({ status: 'sending', attempts: 4, cleanThroughAttempt: null, nextAttemptAt: stale }, id);
+    await run.outbox.claimBatch({ now: NOW, limit: 1, attemptsCap: 5, runId: 'lower-cap' });
+    const rows = await Promise.all([run.state(), run.stateOf(sibling)]);
+    expect(rows.filter((row) => row.status === 'queued')).toHaveLength(0);
+    expect(rows.filter((row) => row.status === 'failed')).toHaveLength(1);
+    const ended = rows.find((row) => row.status === 'failed');
+    expect(ended).toMatchObject({ attempts: 5 });
+    const later = await run.outbox.claimBatch({ now: NOW, limit: 1, attemptsCap: 10, runId: 'higher-cap' });
+    expect(later).toMatchObject({ ok: true });
+    expect(await run.state()).toMatchObject({ status: 'failed', attempts: 5 });
+  });
+
+  it('ignores a stale quota refusal after a newer claim already succeeded', async () => {
+    const run = await harness(repository);
+    const sibling = await enqueueSibling(run, { required: false });
+    const finalize = vi.spyOn(run.deps.runs, 'finalize');
+    run.send.mockImplementation(async () => {
+      const later = new Date(Date.parse(NOW) + 960_000).toISOString(); run.setNow(Date.parse(later));
+      const claimed = await run.outbox.claimBatch({ now: later, limit: 1, attemptsCap: 5, runId: 'newer', excludedIds: [sibling] });
+      expect(claimed).toMatchObject({ ok: true, value: [{ id: run.id, attempts: 1 }] });
+      await run.outbox.markSent({ id: run.id, sentAt: later, sesMessageId: 'newer-accepted', transport: 'tenant-ses', runId: 'newer', claimedAttempts: 1, cleanThroughAttempt: null });
+      return err({ ...emailSendError(internal('Daily refusal arrived late'), { kind: 'retry_later', reason: 'daily_quota', scope: 'account' }), details: { transport: 'tenant-ses' } });
+    });
+    expect(await run.dispatch()).toEqual(ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 }));
+    expect(await run.state()).toMatchObject({ status: 'sent', attempts: 1 });
+    expect(await run.stateOf(sibling)).toMatchObject({ status: 'queued', attempts: 0, nextAttemptAt: NOW });
+    expect(run.logger.error).not.toHaveBeenCalled();
+    expect(finalize.mock.calls[0]?.[1]).toMatchObject({ totals: { sendsAttempted: 0, failed: 0 }, tenants: [] });
+    expect((await run.events.listByRef('retry-a', 'transactional', run.id)).some((event) => event.type === 'failed')).toBe(false);
+  });
+
+  it.each([22.5, 23])('bounds grouped consent waiting by its own deadline at hour %s', async (hour) => {
+    const run = await harness(repository, { failures: [{ kind: 'retry_later', reason: 'daily_quota', scope: 'account' }] });
+    const sibling = await enqueueSibling(run, { required: false, consent: true });
+    run.setNow(Date.parse(NOW) + hour * 3_600_000); await run.dispatch();
+    const deadline = new Date(Date.parse(NOW) + 23 * 3_600_000).toISOString();
+    expect((await run.stateOf(sibling)).nextAttemptAt).toBe(hour < 23 ? deadline : NOW);
+    run.setNow(Date.parse(deadline)); await run.dispatch();
+    expect(await run.stateOf(sibling)).toMatchObject({ status: 'failed', attempts: 1 });
+    expect(run.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers an account route even when the refusing message exhausts its cap', async () => {
+    const run = await harness(repository);
+    await run.mutate({ attempts: 4, cleanThroughAttempt: null });
+    const sibling = await enqueueSibling(run, { required: false });
+    const healthy = `${run.id}-healthy`;
+    await run.outbox.enqueue({ id: healthy, tenantId: 'retry-b', owner: { memberId: null, contactId: null }, to: 'healthy@example.test', payload,
+      now: new Date(Date.parse(NOW) + 1).toISOString() });
+    run.setNow(Date.parse(NOW) + 2);
+    run.send.mockImplementation(async (message) => message.tenantId === 'retry-a'
+      ? err({ ...emailSendError(internal('Account rate refusal'), rate), details: { transport: 'tenant-ses' } })
+      : ok({ messageId: 'healthy', transport: 'tenant-ses' }));
+    await run.dispatch(); await run.dispatch();
+    expect(await run.state()).toMatchObject({ status: 'failed', attempts: 5 });
+    expect(await run.stateOf(sibling)).toMatchObject({ status: 'queued', attempts: 0 });
+    expect(await run.stateOf(healthy)).toMatchObject({ status: 'sent' });
+  });
+
+  it.each(['selection', 'reservation'] as const)('checks expiry after awaited %s and releases any pool reservation', async (step) => {
+    const run = await harness(repository);
+    const platform = platformPort(); const own = platformPort(); const pool = poolFixture();
+    const expires = Date.parse(NOW) + 24 * 3_600_000;
+    run.setNow(expires - 1);
+    pool.reserve.mockImplementation(async () => { run.setNow(expires); return true; });
+    const email = createLayeredTransactionalEmailSender({ platform, pool, platformLimit: 1000,
+      transports: orderedEmailTransports({ resolve: async (_tenantId, selected) => {
+        if (step === 'selection' && selected === 'ses') { run.setNow(expires); return own; }
+        return null;
+      } }) });
+    await dispatchEmailBatch({ ...run.deps, email });
+    expect(own.send).not.toHaveBeenCalled(); expect(platform.send).not.toHaveBeenCalled();
+    expect(await run.state()).toMatchObject({ status: 'failed', attempts: 1 });
+    if (step === 'reservation') expect(pool.settle).toHaveBeenCalledExactlyOnceWith('retry-a', false);
+    else expect(pool.reserve).not.toHaveBeenCalled();
+  });
+
+  it('logs a repairable block without recipient or raw provider text', async () => {
+    const run = await harness(repository);
+    const finalize = vi.spyOn(run.deps.runs, 'finalize');
+    run.send.mockResolvedValue(err({ ...emailSendError(internal('Provider blocked recipient@example.test token=private'), { kind: 'blocked', scope: 'account' }), details: { transport: 'tenant-ses' } }));
+    await run.dispatch();
+    expect(run.logger.error).toHaveBeenCalledTimes(1);
+    for (const serialized of [JSON.stringify(run.logger.error.mock.calls), JSON.stringify(finalize.mock.calls)]) {
+      expect(serialized).not.toContain('recipient@example.test'); expect(serialized).not.toContain('token=private');
+      expect(serialized).not.toContain('Provider blocked'); expect(serialized).not.toContain('to=');
+    }
+  });
+
   it('documents the finite platform backlog delay without claiming next-pass fairness', async () => {
     const run = await harness(repository);
     for (let index = 0; index < 12; index += 1) await run.outbox.enqueue({ id: `${run.id}-backlog-${String(index)}`,
@@ -481,6 +574,38 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
     expect(run.send.mock.calls.filter(([message]) => message.tenantId === 'retry-a')).toHaveLength(1);
     expect(run.send.mock.calls.filter(([message]) => message.tenantId === 'retry-b')).toHaveLength(1);
   });
+});
+
+it('skips locked group siblings, serves another workspace and eventually retries the skipped row', async () => {
+  const run = await harness('postgres');
+  const sibling = await enqueueSibling(run, { required: false });
+  const healthy = `${run.id}-healthy`;
+  await run.outbox.enqueue({ id: healthy, tenantId: 'retry-b', owner: { memberId: null, contactId: null }, to: 'healthy@example.test', payload, now: NOW });
+  run.send.mockImplementation(async (message) => message.tenantId === 'retry-a'
+    ? err({ ...emailSendError(internal('Account refusal'), rate), details: { transport: 'tenant-ses' } })
+    : ok({ messageId: 'healthy', transport: 'tenant-ses' }));
+  let release: () => void = () => undefined; let acquired: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const lock = new Promise<void>((resolve) => { acquired = resolve; });
+  const holder = database.db.transaction(async (tx) => {
+    await tx.execute(sql`select id from email_outbox where id = ${sibling} for update`); acquired(); await gate;
+  });
+  await lock;
+  const pass = dispatchEmailBatch({ ...run.deps, batchSize: 8 });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const completion = await Promise.race([pass.then(() => 'completed'), new Promise<string>((resolve) => { timer = setTimeout(() => resolve('blocked'), 1000); })]);
+    expect(completion).toBe('completed');
+    expect(await run.stateOf(healthy)).toMatchObject({ status: 'sent' });
+    expect(await run.stateOf(sibling)).toMatchObject({ status: 'queued', attempts: 0, nextAttemptAt: NOW });
+  } finally { if (timer !== undefined) clearTimeout(timer); release(); await holder; await pass; }
+  await run.dispatch();
+  const waiting = await run.stateOf(sibling);
+  expect(waiting).toMatchObject({ status: 'queued', attempts: 1 });
+  expect(Date.parse(waiting.nextAttemptAt)).toBeGreaterThan(Date.parse(NOW));
+  run.send.mockResolvedValue(ok({ messageId: 'repaired', transport: 'tenant-ses' }));
+  run.setNow(Date.parse(waiting.nextAttemptAt)); await dispatchEmailBatch({ ...run.deps, batchSize: 8 });
+  expect(await run.stateOf(sibling)).toMatchObject({ status: 'sent' });
 });
 
 it('old claim SQL skips a new claim and above-cap waiting rows, but can still claim below-cap rows', async () => {

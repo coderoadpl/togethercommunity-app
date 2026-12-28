@@ -774,3 +774,71 @@ it('reads active member grants once even when multiple product-gated spaces exis
   expect(result.ok).toBe(true);
   expect(grantReads).toBe(1);
 });
+
+describe('active grants read once per request', () => {
+  const grantFor = (id: string, memberId: string, productId: string, over: Partial<ProductGrant> = {}): ProductGrant => ({
+    ...grant(id, productId), memberId, ...over,
+  });
+  const shared = (): MemberNavigationDeps => deps({
+    products: [pModuleM1, pCourseC2, { ...product('p-other', []), tenantId: 't2' }],
+    spaces: [
+      ...allSpaces,
+      space({ id: 's-other-gated', slug: 's-other-gated', tenantId: 't2', visibility: 'product', productIds: ['p-other'], position: 9 }),
+      space({ id: 's-other-open', slug: 's-other-open', tenantId: 't2', position: 10 }),
+    ],
+    grants: [
+      grantFor('g1', 'mem1', 'p-module-m1'),
+      grantFor('g2', 'mem2', 'p-course-c2'),
+      grantFor('g3', 'mem3', 'p-module-m1', { expiresAt: PAST }),
+      grantFor('g4', 'mem4', 'p-course-c2', { startsAt: '2027-01-01T00:00:00.000Z' }),
+      grantFor('g5', 'mem1', 'p-other', { tenantId: 't2' }),
+    ],
+  });
+  const summary = async (ctx: Ctx, d: MemberNavigationDeps) => {
+    const result = await getMemberNavigation(ctx, d);
+    if (!result.ok) throw new Error(result.error.message);
+    return {
+      spaces: result.value.spaces.map((entry) => entry.id),
+      locked: result.value.lockedSpaces.map((entry) => entry.id),
+      courses: result.value.courses.map((entry) => [entry.courseId, entry.accessibleLessonCount]),
+    };
+  };
+  const member = (memberId: string): Ctx => memberCtx({ memberId, userId: `u-${memberId}` });
+
+  it('answers overlapping requests of different members from each member own grants', async () => {
+    const d = shared();
+    const [first, second, expired, future, none, staff, again] = await Promise.all([
+      summary(member('mem1'), d), summary(member('mem2'), d), summary(member('mem3'), d), summary(member('mem4'), d),
+      summary(member('mem5'), d), summary(staffCtx(), d), summary(member('mem1'), d),
+    ]);
+    expect(first).toEqual({ spaces: ['s-open', 's-module'], locked: ['s-locked'], courses: [['c1', 3]] });
+    expect(second).toEqual({ spaces: ['s-open', 's-locked'], locked: ['s-module'], courses: [['c2', 1]] });
+    for (const without of [expired, future, none]) {
+      expect(without).toEqual({ spaces: ['s-open'], locked: ['s-module', 's-locked'], courses: [] });
+    }
+    expect(staff.spaces).toEqual(['s-open', 's-module', 's-locked']);
+    expect(again).toEqual(first);
+  });
+
+  it('keeps a member of another workspace inside that workspace', async () => {
+    const d = shared();
+    const holder = await summary(memberCtx({ tenantId: 't2', tenantSlug: 'globex', memberId: 'mem1' }), d);
+    expect(holder).toMatchObject({ spaces: ['s-other-gated', 's-other-open'], locked: [] });
+    const stranger = await summary(memberCtx({ tenantId: 't2', tenantSlug: 'globex', memberId: 'mem2' }), d);
+    expect(stranger.spaces).toEqual(['s-other-open']);
+    expect(JSON.stringify(await getMemberNavigation(member('mem1'), d))).not.toContain('s-other');
+  });
+
+  it('judges every space at the instant the request started', async () => {
+    const d = shared();
+    const instants: string[] = [];
+    let tick = 0;
+    const moving: MemberNavigationDeps = {
+      ...d,
+      clock: { nowIso: () => new Date(Date.parse(NOW) + (tick++) * 60_000).toISOString() },
+      grants: { ...d.grants, listActiveForMember: async (tenantId, memberId, now) => { instants.push(now); return d.grants.listActiveForMember(tenantId, memberId, now); } },
+    };
+    expect((await summary(member('mem1'), moving)).spaces).toEqual(['s-open', 's-module']);
+    expect(instants).toEqual([NOW]);
+  });
+});

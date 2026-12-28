@@ -858,3 +858,48 @@ it('hides archived courses from public navigation and catalog until restored', a
   expect(await getPublicNavigation(tenant, navigation)).toMatchObject({ ok: true, value: { courses: [{ id: archived.id }] } });
   expect(await getPublicCourseStructure(tenant, archived.id, structure)).toMatchObject({ ok: true });
 });
+
+describe('getPublicCourseStructure with the course already read by the route', () => {
+  const open = course('open', true);
+  const hidden = course('hidden', false);
+  const input = {
+    courses: [open, hidden],
+    modules: [courseModule('open', ['preview', 'paid']), courseModule('hidden', ['paid'])],
+    lessons: [lesson('preview', true), { ...lesson('paid', false), contents: [{ type: 'html' as const, html: '<p>paid lesson body</p>' }] }],
+    products: [product('p1', ['paid'], open.id)],
+  };
+
+  it('answers exactly like its own course read and never carries a lesson body', async () => {
+    const own = await getPublicCourseStructure(tenant, open.id, structureDeps(input));
+    const handed = await getPublicCourseStructure(tenant, open.id, structureDeps(input), open);
+    expect(own.ok).toBe(true);
+    expect(handed).toEqual(own);
+    expect(JSON.stringify(handed)).not.toContain('paid lesson body');
+  });
+
+  it('does not read the course a second time', async () => {
+    let reads = 0;
+    const counting = structureDeps(input);
+    const result = await getPublicCourseStructure(tenant, open.id, {
+      ...counting,
+      courses: { findById: async (tenantId, id) => { reads += 1; return counting.courses.findById(tenantId, id); } },
+    }, open);
+    expect(result.ok).toBe(true);
+    expect(reads).toBe(0);
+  });
+
+  it.each([
+    ['a hidden course', hidden.id, hidden],
+    ['an archived course', open.id, { ...open, archivedAt: '2026-06-01T00:00:00.000Z' }],
+    ['a course of another workspace', open.id, { ...open, tenantId: 't-other' }],
+    ['another course than the requested one', hidden.id, open],
+  ])('checks the stored course itself when handed %s', async (_label, courseId, handed) => {
+    const expected = await getPublicCourseStructure(tenant, courseId, structureDeps(input));
+    expect(await getPublicCourseStructure(tenant, courseId, structureDeps(input), handed)).toEqual(expected);
+  });
+
+  it('refuses a handed course that the workspace does not store', async () => {
+    const forged = { ...course('forged', true), tenantId: 't-other' };
+    expect(await getPublicCourseStructure(tenant, forged.id, structureDeps(input), forged)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+  });
+});

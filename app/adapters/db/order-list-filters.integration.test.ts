@@ -100,3 +100,76 @@ describe('order list sort', () => {
     expect(all).toEqual(page.orders);
   });
 });
+
+describe('order list and unpaged read over more rows than one export page', () => {
+  const BULK = 230;
+  const ORDERS_PER_CREATION_TIME = 3;
+  const expectedIds = (direction: 'asc' | 'desc'): string[] => {
+    const rows = Array.from({ length: BULK }, (_value, index) => ({ id: `bulk-${String((index * 37) % 1000).padStart(3, '0')}-${String(index)}`, group: Math.floor(index / ORDERS_PER_CREATION_TIME) }));
+    const sorted = rows.sort((left, right) => left.group - right.group || (left.id < right.id ? -1 : 1)).map((row) => row.id);
+    return direction === 'asc' ? sorted : sorted.reverse();
+  };
+
+  beforeAll(async () => {
+    const now = '2026-11-01T12:00:00.000Z';
+    await database.db.insert(tenants).values({ id: 'bulk', slug: 'bulk', name: 'bulk', createdAt: now });
+    await database.db.insert(members).values({ id: 'bulk-member', tenantId: 'bulk', userId: 'buyer', email: 'buyer@example.com', createdAt: now });
+    await database.db.insert(products).values({ id: 'bulk-product', tenantId: 'bulk', slug: 'bulk-download', type: 'digital_download' as const, title: 'Download', description: '', priceCents: 100, currency: 'PLN', published: true, createdAt: now });
+    const repository = createOrderRepository(database.db);
+    for (let index = 0; index < BULK; index += 1) {
+      const id = `bulk-${String((index * 37) % 1000).padStart(3, '0')}-${String(index)}`;
+      await repository.create('bulk', orderSchema.parse({
+        id, tenantId: 'bulk', memberId: 'bulk-member', productId: 'bulk-product', priceId: null, kind: 'one_time', status: index % 2 === 0 ? 'paid' : 'refunded',
+        amountCents: 100 * (index % 4), currency: 'PLN', provider: 'simulated', providerObjectIds: { checkoutSession: `cs-${id}` }, couponId: null, discountCents: 0,
+        billing: null, createdAt: new Date(Date.parse('2026-08-01T00:00:00.000Z') + Math.floor(index / ORDERS_PER_CREATION_TIME) * 60_000).toISOString(),
+      }));
+    }
+    await database.db.insert(invoices).values([
+      { id: 'bulk-invoice-failed', tenantId: 'bulk', orderId: 'bulk-000-0', status: 'failed', provider: 'simulated', createdAt: '2026-11-03T11:00:00.000Z' },
+      { id: 'bulk-invoice-issued', tenantId: 'bulk', orderId: 'bulk-000-0', status: 'issued', provider: 'simulated', createdAt: '2026-11-02T11:00:00.000Z' },
+    ]);
+  }, 120_000);
+
+  it.each(['desc', 'asc'] as const)('orders by creation time then id, %s, across pages', async (sortDirection) => {
+    const repository = createOrderRepository(database.db);
+    const pages = [];
+    for (const page of [1, 2, 3]) pages.push(await repository.list('bulk', { sortDirection, page, pageSize: 100 }));
+    expect(pages.flatMap(ids)).toEqual(expectedIds(sortDirection));
+    expect(pages.map((page) => page.total)).toEqual([BULK, BULK, BULK]);
+  });
+
+  it('returns from listAll exactly the concatenated pages for every sort and filter', async () => {
+    const repository = createOrderRepository(database.db);
+    const listAll = repository.listAll;
+    if (listAll === undefined) throw new Error('listAll is missing');
+    for (const query of [
+      {}, { sortDirection: 'asc' as const }, { sortBy: 'amountCents' as const }, { sortBy: 'amountCents' as const, sortDirection: 'asc' as const },
+      { status: 'paid' as const }, { search: 'buyer' }, { search: 'nobody' }, { invoice: 'with' as const }, { mode: 'live' as const, status: 'refunded' as const },
+    ]) {
+      const first = await repository.list('bulk', { ...query, page: 1, pageSize: 100 });
+      const rest = [];
+      for (let page = 2; page <= Math.ceil(first.total / 100); page += 1) rest.push(await repository.list('bulk', { ...query, page, pageSize: 100 }));
+      const paged = [...first.orders, ...rest.flatMap((page) => page.orders)];
+      const all = await listAll('bulk', query);
+      expect(all).toEqual(paged);
+      expect(all).toHaveLength(first.total);
+      expect(all.every((order) => order.tenantId === 'bulk')).toBe(true);
+    }
+  });
+
+  it('counts the same rows with and without a search, and none of another workspace', async () => {
+    const repository = createOrderRepository(database.db);
+    expect((await repository.list('bulk', { page: 1, pageSize: 1 })).total).toBe(BULK);
+    expect((await repository.list('bulk', { search: 'buyer@example', page: 1, pageSize: 1 })).total).toBe(BULK);
+    expect((await repository.list('bulk', { status: 'paid', page: 1, pageSize: 1 })).total).toBe(BULK / 2);
+    expect((await repository.list('workspace', { page: 1, pageSize: 1 })).total).toBe(4);
+    expect(await repository.listAll?.('nobody', {})).toEqual([]);
+  });
+
+  it('keeps the working invoice first and flags several invoices on a long read', async () => {
+    const all = await createOrderRepository(database.db).listAll?.('bulk', {});
+    const invoiced = all?.find((order) => order.id === 'bulk-000-0');
+    expect(invoiced).toMatchObject({ invoice: { id: 'bulk-invoice-issued' }, hasMultipleInvoices: true });
+    expect(all?.filter((order) => order.invoice !== null)).toHaveLength(1);
+  });
+});

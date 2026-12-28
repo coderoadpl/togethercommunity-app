@@ -1,7 +1,8 @@
 import nodemailer from 'nodemailer';
 
-import { err, integrationAuth, integrationUnavailable, ok, type AppError, type Result } from '#core/domain/index.js';
+import { emailSendError, err, integrationAuth, integrationUnavailable, ok, type AppError, type Result } from '#core/domain/index.js';
 import type { EmailPort } from '#core/server/index.js';
+import { smtpSendFailure } from './send-failure.js';
 
 export interface SmtpEmailSettings {
   host: string;
@@ -80,11 +81,12 @@ export const createSmtpEmailPort = (
           text: message.text,
           ...(message.headers === undefined ? {} : { headers: message.headers }),
         });
+        if (typeof sent.messageId !== 'string' || sent.messageId === '') return err(emailSendError(integrationUnavailable('SMTP accepted the email without returning a message ID'), { kind: 'ambiguous' }));
         return ok({ messageId: sent.messageId });
       } catch (cause) {
         return {
           ok: false,
-          error: integrationUnavailable(`Could not send SMTP e-mail: ${String(cause)}`),
+          error: emailSendError(integrationUnavailable(`Could not send SMTP e-mail: ${String(cause)}`), smtpSendFailure(cause)),
         };
       }
     },

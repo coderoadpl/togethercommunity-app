@@ -134,9 +134,10 @@ const harness = (options: {
       sent.push({ to: message.to, payload: message.payload });
       return ok({ id: message.id });
     },
+    deferTenant: async () => undefined,
     claimBatch: async () => ok([]),
     markSent: async () => ok(undefined),
-    markFailed: async () => ok({ redacted: false }),
+    markFailed: async () => ok({ applied: true, redacted: false }),
   };
 
   const devMagicLinks: DevMagicLinkReader = {

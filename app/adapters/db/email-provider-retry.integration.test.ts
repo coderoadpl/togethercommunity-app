@@ -9,6 +9,7 @@ import { dispatchEmailBatch } from '#core/server/usecases/dispatch-email-batch.j
 import { InMemoryEmailEventRepository, InMemoryEmailOutboxRepository, InMemorySchedulerRunRepository } from '#core/server/testing/marketing-fakes.js';
 import { transactionalEmailMessagesEn } from '#core/domain/transactional-email.en.js';
 import { transactionalEmailMessagesPl } from '#core/domain/transactional-email.pl.js';
+import { smtpSendFailure } from '#adapters/email/send-failure.js';
 import { createEmailEventRepository } from './email-events.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { createSchedulerRunRepository } from './scheduler-runs.js';
@@ -70,8 +71,16 @@ const harness = async (repository: 'memory' | 'postgres', options: { payload?: E
       Object.assign(row, values);
     } else await database.db.update(emailOutbox).set(values).where(eq(emailOutbox.id, id));
   };
-  return { id, deps, events, outbox, send, state, stateOf, mutate, logger, setNow: (value: number) => { now = value; },
+  return { id, deps, events, outbox, send, state, stateOf, mutate, logger, memory, setNow: (value: number) => { now = value; },
     dispatch: () => dispatchEmailBatch(deps), due: async () => { now = Date.parse((await state()).nextAttemptAt); } };
+};
+
+const enqueueSibling = async (run: Awaited<ReturnType<typeof harness>>, input: { required: boolean; suffix?: string; consent?: boolean }) => {
+  const id = `${run.id}-${input.suffix ?? 'sibling'}`;
+  expect((await run.outbox.enqueue({ id, tenantId: 'retry-a', owner: { memberId: null, contactId: null }, to: 'another@example.test',
+    payload: input.consent ? { kind: 'marketing-consent-confirmation', language: 'en', wording: 'Updates', confirmationUrl: 'https://example.test/confirm' } : payload,
+    tenantTransportRequired: input.required, now: NOW })).ok).toBe(true);
+  return id;
 };
 
 const rate: EmailSendFailure = { kind: 'retry_later', reason: 'rate' };
@@ -104,6 +113,92 @@ const enqueueTransportSiblings = async (run: Awaited<ReturnType<typeof harness>>
 
 
 describe.each(['memory', 'postgres'] as const)('service provider retry policy (%s)', (repository) => {
+  it.each([1, 8])('isolates removed required transport from pool delivery (batch %i)', async (batchSize) => {
+    const run = await harness(repository);
+    if (repository === 'memory') {
+      const row = run.memory.items.find((item) => item.id === run.id);
+      if (row === undefined) throw new Error('Missing fixture');
+      row.tenantTransportRequired = true;
+    } else await database.db.update(emailOutbox).set({ tenantTransportRequired: true }).where(eq(emailOutbox.id, run.id));
+    const sibling = await enqueueSibling(run, { required: false });
+    const platform = platformPort();
+    const email = createLayeredTransactionalEmailSender({ platform, pool: poolFixture(), platformLimit: 1000,
+      transports: orderedEmailTransports({ resolve: async () => null }) });
+    await dispatchEmailBatch({ ...run.deps, email, batchSize });
+    if (batchSize === 1) await dispatchEmailBatch({ ...run.deps, email, batchSize });
+    expect(await run.stateOf(sibling)).toMatchObject({ status: 'sent', attempts: 0 });
+    expect(await run.state()).toMatchObject({ status: 'queued', attempts: 1 });
+    expect(platform.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates pool refusal from missing required transport admission', async () => {
+    const run = await harness(repository);
+    const sibling = await enqueueSibling(run, { required: true });
+    const pool = poolFixture(); pool.reserve.mockResolvedValue(false);
+    const email = createLayeredTransactionalEmailSender({ platform: platformPort(), pool, platformLimit: 1000,
+      transports: orderedEmailTransports({ resolve: async () => null }) });
+    await dispatchEmailBatch({ ...run.deps, email, batchSize: 8 });
+    expect(await run.stateOf(sibling)).toMatchObject({ status: 'queued', attempts: 1 });
+    const events = await run.events.listByRef('retry-a', 'transactional', sibling);
+    expect(events).toContainEqual(expect.objectContaining({ type: 'failed', meta: expect.objectContaining({ errorCode: 'integration_not_configured' }) }));
+  });
+
+  it.each(['RCPT TO', 'DATA'])('does not defer other buyers or consent for SMTP %s refusal', async (command) => {
+    const run = await harness(repository);
+    const sibling = await enqueueSibling(run, { required: false });
+    const consent = await enqueueSibling(run, { required: false, consent: true, suffix: 'consent' });
+    const failure = smtpSendFailure({ responseCode: 450, response: '450 4.1.2 Domain not found', command });
+    run.send.mockImplementation(async (message) => message.to === 'recipient@example.test'
+      ? err({ ...emailSendError(internal('Recipient refusal'), failure), details: { transport: 'smtp' } })
+      : ok({ messageId: crypto.randomUUID(), transport: 'smtp' }));
+    await dispatchEmailBatch({ ...run.deps, batchSize: 8 });
+    expect(await run.stateOf(sibling)).toMatchObject({ status: 'sent' });
+    expect(await run.stateOf(consent)).toMatchObject({ status: 'sent' });
+  });
+
+  it('excludes an early terminal rejection from pending campaign admission', async () => {
+    const run = await harness(repository, { failures: [{ kind: 'rejected' }] });
+    await run.dispatch();
+    expect(await run.outbox.hasPendingForTenant?.('retry-a')).toBe(false);
+    expect(await run.state()).toMatchObject({ status: 'failed', attempts: 1 });
+  });
+
+  it('does not duplicate after an old worker accepts then recovers a formerly clean row', async () => {
+    const run = await harness(repository, { failures: [rate], attemptsCap: 2 });
+    await run.dispatch(); await run.due();
+    const at = (await run.state()).nextAttemptAt;
+    if (repository === 'postgres') {
+      await database.db.execute(sql`update email_outbox set status = 'sending', next_attempt_at = ${at}::timestamptz where id = ${run.id} and status = 'queued' and attempts < 5`);
+      await database.db.execute(sql`update email_outbox set status = 'queued', attempts = attempts + 1 where id = ${run.id} and status = 'sending'`);
+    } else {
+      await run.mutate({ status: 'sending' });
+      await run.mutate({ status: 'queued', attempts: 2 });
+    }
+    await run.dispatch();
+    expect(run.send).toHaveBeenCalledTimes(1);
+    expect(await run.state()).toMatchObject({ status: 'failed', attempts: 2 });
+  });
+
+  it('ends an uncertain queued row at a lowered cap with a failure event', async () => {
+    const run = await harness(repository, { failures: [{ kind: 'ambiguous' }] });
+    await run.dispatch();
+    run.deps.attemptsCap = 1;
+    await run.dispatch();
+    expect(await run.state()).toMatchObject({ status: 'failed', attempts: 1 });
+    const events = await run.events.listByRef('retry-a', 'transactional', run.id);
+    expect(events).toContainEqual(expect.objectContaining({ type: 'failed', meta: expect.objectContaining({ reason: 'attempts_cap', attempt: 1 }) }));
+    expect(run.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs the first block and terminal end but not repeated blocked attempts', async () => {
+    const run = await harness(repository, { failures: Array.from({ length: 10 }, () => ({ kind: 'blocked' })) });
+    for (let attempt = 0; attempt < 4; attempt += 1) { await run.dispatch(); await run.due(); }
+    expect(run.logger.error).toHaveBeenCalledTimes(1);
+    run.setNow(Date.parse(NOW) + 86_400_000); await run.dispatch();
+    expect(run.logger.error).toHaveBeenCalledTimes(2);
+    expect(await run.state()).toMatchObject({ status: 'failed' });
+  });
+
   it.each((['ses', 'smtp', 'resend'] as const).flatMap((transport) =>
     [rate, { kind: 'retry_later', reason: 'daily_quota' } as const, { kind: 'blocked' } as const].flatMap((failure) =>
       [1, 8].map((batchSize) => ({ transport, failure, batchSize })))))('keeps platform auth mail outside $transport deferral for $failure with batch $batchSize', async ({ transport, failure, batchSize }) => {

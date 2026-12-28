@@ -61,6 +61,7 @@ import { createCheckoutState, geowidgetAccess, lockerRefusal, reduceCheckoutStat
 import { useLockerCheck, useLockerHold } from './use-locker-check.js';
 import { useInlineCheckoutAttempt } from './use-inline-checkout-attempt.js';
 import { usePaymentRedirect } from './use-payment-redirect.js';
+import { CheckoutSubmissionNotice } from './CheckoutSubmissionNotice.js';
 import { useCheckoutTestToken } from './use-checkout-test-token.js';
 const LazyInlineStripePayment = lazy(() => import('./InlineStripePayment.js').then(({ InlineStripePayment }) => ({ default: InlineStripePayment })));
 
@@ -433,6 +434,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const purchaseRequestKey = JSON.stringify({ request: purchaseRequest(), buyerEmail: buyerEmail?.trim().toLowerCase(), selectedCurrency, selectedAmountCents, returnUrl, attribution: attributionFromSearchParams(search), payableCents, testEnabled, stripeConfigured, publishableKey, changingMode: testSession.isPending, inlineAvailable });
   const inlineSessionMatches = checkoutSession.data?.clientSecret !== undefined && inlineSessionRequestKey.current === purchaseRequestKey;
   const inlineClientSecret = inlineSessionMatches ? checkoutSession.data?.clientSecret : undefined;
+  const resumePaymentUrl = inlineSessionRequestKey.current === purchaseRequestKey ? paymentRedirect.hostedUrl : null;
   useLayoutEffect(() => {
     if (inline.confirming || inlineSessionRequestKey.current === null || inlineSessionRequestKey.current === purchaseRequestKey) return;
     inlineSessionRequestKey.current = null;
@@ -481,7 +483,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       }, {
         onSuccess: (data) => {
           if (inlineSessionRequestKey.current !== purchaseRequestKey) return;
-          if (data.url !== undefined) paymentRedirect.leaveFor(data.url);
+          if (data.url !== undefined) paymentRedirect.leaveFor(data.url, { freeOrder: data.free === true });
           else setInlineError(null);
         },
         onError: (error) => {
@@ -512,6 +514,10 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (payDisabled || simulationStarted.current) return;
+    if (resumePaymentUrl !== null) {
+      paymentRedirect.leaveFor(resumePaymentUrl);
+      return;
+    }
     if (inlineSessionMatches) {
       if (inlineConfirm.current === null) setInlineError(t.checkout.inlineLoading);
       else void inlineConfirm.current();
@@ -545,6 +551,8 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     gutters: 'tight',
     footer: socialFooter,
   } as const;
+
+  if (paymentRedirect.submittedUrl !== null) return <CheckoutSubmissionNotice url={paymentRedirect.submittedUrl} footer={socialFooter} />;
 
   if (!currencyQuery.success && checkoutStatus !== 'success') return <FocusCard {...frame} eyebrow={t.checkout.orderEyebrow}><Alert severity="error">{t.checkout.invalidCurrency}</Alert></FocusCard>;
 
@@ -781,7 +789,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
           : couponResolving ? t.checkout.payBlockedCoupon
             : testModeFreeOrder ? t.checkout.testModeCouponBlocked
               : null;
-  const payLabel = inlineSessionMatches ? inline.confirming ? t.checkout.payPending : t.checkout.payIdle({ price: formattedPayable }) : inlineAvailable && checkoutSession.isPending ? t.checkout.inlineLoading : priceBlocked ? defaultResolution.kind === 'ambiguous' ? t.checkout.priceChoiceLabel : t.checkout.currencyChoiceLabel
+  const payLabel = resumePaymentUrl !== null ? t.checkout.continuePayment : inlineSessionMatches ? inline.confirming ? t.checkout.payPending : t.checkout.payIdle({ price: formattedPayable }) : inlineAvailable && checkoutSession.isPending ? t.checkout.inlineLoading : priceBlocked ? defaultResolution.kind === 'ambiguous' ? t.checkout.priceChoiceLabel : t.checkout.currencyChoiceLabel
     : soldOut ? t.checkout.soldOut
     : payableCents === 0 ? pending ? t.checkout.freePending : t.checkout.freeOrderIdle
       : stripeConfigured ? checkoutSession.isPending || lockerHold.holding ? t.checkout.payPending : t.checkout.goToPayment({ price: formattedPayable })

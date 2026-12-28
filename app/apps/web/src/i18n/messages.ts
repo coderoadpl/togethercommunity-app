@@ -4402,6 +4402,10 @@ export interface Messages {
     freeIdle: (params: { price: string }) => string;
     freeOrderIdle: string;
     freePending: string;
+    freeOrderSubmittedTitle: string;
+    freeOrderSubmittedBody: string;
+    viewOrderStatus: string;
+    continuePayment: string;
     payIdle: (params: { price: string }) => string;
     payPending: string;
     simulatedPaymentNote: string;

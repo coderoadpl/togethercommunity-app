@@ -2207,37 +2207,86 @@ this action. A full refund cancels a subscription only under the existing
 refund-webhook conditions; revoking a grant does not stop provider billing.
 
 The [single-subscription cancellation proposal](staff-subscription-cancellation.md)
-puts a small form without a migration first: a short transaction locks member,
-then subscription, and commits a typed `member_events` request; the shared
-provider call runs without any database lock, with a 10-second timeout and no
-SDK retries; a second short transaction in the same row-lock order appends the
-result. A missing result younger than two minutes refuses another request with
-**Another attempt is in progress**. At two minutes it blocks neither timing and
-shows **Not confirmed, try again**, with no automatic retry. A deliberate repeat
-needs a fresh read, confirmation and request event/key. Only a later request
-with a provider-confirmed result can supersede an earlier one, and `now` always
-beats `period_end`. An operation table is a later option, not a prerequisite.
-Neither form is implemented here.
+puts a small form without a migration first. A short transaction locks member
+**FOR NO KEY UPDATE**, then subscription **FOR UPDATE**, and commits a typed
+`member_events` request. The weaker member lock permits a webhook's member-event
+foreign-key check instead of deadlocking with its subscription update. Provider
+I/O runs outside every database transaction/lock, with a 10-second timeout and no
+SDK retries; a second short transaction in the same compatible lock order
+appends the immutable result. An operation table is only a later option. Neither
+form is implemented here.
 
-The proposal reuses `order:refund` for the preview/write and
-`member:commerce:read` for attempt history on the subscription in the member's
-profile, with separate cancellation rate-limit buckets. Only the provider's own
-usable answer proves an end. If the local record alone says ended but Stripe
-still shows an eligible status, show the mismatch and allow a fresh confirmed
-cancellation; do not hide that subscription or treat 404 as proof of ending.
+Read-only preview GET is separate from POST. After current authorization and
+tenant-scoped target validation, a same-key POST resolves immutable input and
+returns its stored result/progress/aged-out uncertainty **before freshness or
+provider I/O**, with zero provider reads and writes. Recheck identity under the
+admission locks for concurrent arrivals. A new confirmation binds workspace,
+member, local/provider subscription ids, mode, action kind, timing, source
+kind/owner/credential and configuration revision, local/provider/access state,
+and a decision revision covering the latest request and result sequences.
+Compare the full binding under lock before appending a request; differences
+require `state_changed` and fresh confirmation, including a recorded
+schedule-confirm-resume cycle whose visible fields returned to their old values.
+Read sequence directly from the database, not timestamp-first generic history.
 
-The confirmation shows the earlier stored/provider period end in
-**Europe/Warsaw**, naming the zone and UTC offset. **Now** says access normally
-ends within minutes, lifetime access stays and nothing is refunded, qualified
-by webhook processing and the recorded date if Stripe supplies no earlier end.
-**End of paid period** can end access at once when a past-due subscription's date
-has already passed: "If that date has passed, access ends as soon as Stripe's
-message is processed." Other access with an end date to the same product can
-be shortened or lengthened. Lifetime access stays; expired access is not revived;
-missing access is not created. The proposal gives separate text for those
-states. An older non-deletion update can be consumed without changing access;
-provider acceptance alone does not confirm access loss. No access-computation
-change is proposed.
+A missing result younger than two minutes refuses another request for that
+subscription with **Another attempt is in progress**. At **exactly 120 seconds**
+it blocks neither timing and shows **Not confirmed, try again**. An explicit
+unconfirmed result also releases the guard. Use database time at admission after
+locking, not preview time; another subscription of the same member has its own
+guard. There is no automatic retry. A deliberate repeat needs fresh preview,
+confirmation and request event/key. Only a later provider-confirmed decision can
+supersede an earlier request; `now` always beats `period_end`.
+
+A terminal unconfirmed result is never overwritten. If a later read-only preview
+finds the subscription ended, staff explicitly submit an **observation-only
+POST** with a new key and linked request/result pair, `writeAttempted: false`.
+It records independent `already_ended` evidence without claiming who caused the
+termination. Binding/revision/ownership conflicts still refuse before admission;
+after valid admission, independently observed termination can complete without
+a write despite ordinary state drift. GET never writes audit evidence. A valid
+new POST uses one provider read and at most one write; observation uses one read
+and zero writes. 404 is not proof of ending.
+
+The proposal reuses `order:refund` for provider preview and cancellation or
+observation POST, and `member:commerce:read` for local sanitized history, with
+separate cancellation rate limits and no new role. Validate Stripe row/id/mode,
+source identity and workspace ownership before exposing provider details and
+again before mutation. A matching credential digest or readable object alone
+is not ownership proof. Retained exact subscription bindings can support adopted
+or erased members without tenant metadata; contradictory metadata, foreign
+subscription/order evidence or ambiguity refuses. Shared customer ownership
+alone must not reject an already-bound subscription. Locally canceled rows stay
+visible: a still-running provider mismatch permits fresh confirmed cancellation,
+without restoring erased data or silently repairing access. Staff references are
+opaque; raw cancellation events/keys are excluded from general timeline/export
+and telemetry, with only the dedicated authorized history exposing a safe view.
+
+Confirm provider period/effective cancellation date, `cancel_at`, flag and
+schedule state, not just `cancel_at_period_end`. Refuse custom, attached,
+ambiguous or unsupported schedules instead of replacing them. Compare the
+mutation response against the confirmed provider date separately from the
+displayed access bound. If renewal caused a later date, retain and display both
+dates, the mismatch and possible renewal, without automatic correction. Stripe
+POST idempotency keys can replay stored responses/errors; they have no effect
+on immediate DELETE cancellation, whose handler deduplication uses the local
+ledger. Warn that cancellation can stop automatic collection of **other finalized
+invoices for the customer**, without exposing unrelated invoice details. It
+neither forgives invoices nor refunds them or resumes collection automatically.
+
+The confirmation shows the earlier stored/provider **access bound**, separately
+from the provider cancellation date and actual grant, in **Europe/Warsaw** with
+zone and UTC offset. Access **may end immediately when the update is applied**
+if that bound is past; a received older non-deletion update can be consumed
+without applying anything. Now can end access within minutes when applied, but
+without an earlier provider end it can last to the recorded bound. Show latest
+attempt, effective confirmed billing decision and actual product grant
+separately. Product access is shared with other purchases; cancellation can
+shorten or lengthen other dated access, including an upcoming grant's expiry,
+even to before its start. Lifetime access stays, expired access is not revived,
+and missing access is not created. Use separate active/upcoming/lifetime/expired/
+absent copy and show the invoice warning for every state. Provider acceptance
+alone never proves access loss. No access-computation change is proposed.
 
 ## Staff refunds
 

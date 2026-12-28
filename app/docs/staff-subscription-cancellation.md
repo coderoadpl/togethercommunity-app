@@ -23,378 +23,569 @@ The cost is explicit: **no automatic retry, no background recovery and no single
 stored operation-state row**. Staff history derives each attempt's outcome from
 its request and result events. A missing result is not success or a permanent
 reservation. A request without a result that is **less than two minutes old**
-refuses a new request with **Another attempt is in progress**. At two minutes
-or later it blocks neither `now` nor `period_end`, and staff see **Not confirmed,
-try again**. Use server-recorded request time, not a browser timestamp. An
-explicit `unconfirmed` result also releases this admission guard. The two-minute
-rule applies to both timings; priority for `now` does not bypass that guard.
-The later operation table is an option for automatic retry and one queryable
-state, not a prerequisite for this first form.
+refuses a new request with **Another attempt is in progress**. At exactly two
+minutes or later it blocks neither `now` nor `period_end`, and staff see **Not
+confirmed, try again**. An explicit `unconfirmed` result also releases this
+admission guard. Apply the guard to new cancellation and observation requests
+for that subscription, not to all subscriptions of its member. Priority for
+`now` does not bypass the guard; a read-only preview remains possible.
 
-### Event contract and request identity
+Measure age against a server/database admission timestamp, obtained **after the
+short transaction acquires its locks**, not preview start, transaction start or
+a client timestamp. The existing `paymentDatabaseTime` uses `clock_timestamp()`
+(`adapters/db/payment-source-evidence.ts:38-45`). Use that database clock for both
+admission and guard comparisons. The later operation table is an option for
+automatic retry and one queryable state, not a prerequisite for this first form.
+
+### Event contract, request identity and safe references
 
 Proposed event types are `subscription-cancellation-requested` and
 `subscription-cancellation-result`; these names are not registered yet.
 
-- A request records the local subscription id, provider subscription id, mode,
-  timing, request key, requesting account id, observation time, shown period-end
-  date and local/provider/access state being confirmed. Include the resolved
-  workspace or organization source reference and credential version used for
-  the observation, not the credential itself.
-- A result links to its request event and records an observed outcome, such as
-  `confirmed`, `already_ended`, `already_scheduled`, `state_changed`, `refused`
-  or `unconfirmed`, with an observation time and fixed diagnostic code. Record
-  whether a provider write was attempted; observing an earlier cancellation
-  must not attribute that cancellation to this command.
-- Include `confirmedTiming: now | period_end | null` in a result. Only the
-  provider's own usable read or mutation response can confirm this field:
-  observed provider cancellation is `now`, an observed scheduled cancellation
-  is `period_end`, and absence of such proof is `null`. A legacy local canceled
-  status or the adapter's missing-object success is not confirmation.
+- A request records workspace, member, local and provider subscription ids, mode,
+  `kind: cancel | observe`, timing, request key, requesting account id, the full
+  typed confirmation, admission time and a server-generated random UUID
+  `attemptReference`. An observation has `timing: null` and an earlier
+  `priorAttemptReference`; a cancellation has `timing: now | period_end` and may
+  link an earlier attempt. Validate each link against the same workspace and
+  subscription. Server observations are distinct from submitted expectations.
+- A result links to its request and repeats the scoped target identity. Record
+  the observed outcome (`confirmed`, `already_ended`, `already_scheduled`,
+  `state_changed`, `refused`, `provider_state_mismatch` or `unconfirmed`),
+  observation time, fixed diagnostic code, `writeAttempted`, actual provider
+  status/period/scheduling dates and any discrepancy. Never attribute an
+  independently observed termination to this command.
+- Include `confirmedTiming: now | period_end | null`. Only a usable provider
+  answer can supply proof: a terminal provider state proves `now`; a supported
+  schedule with a known effective date matching this attempt's acknowledged
+  provider date proves `period_end`. An unsupported or different schedule is
+  not confirmation of the requested date. Store requested and observed dates
+  separately, including `requestedDecisionMatched` and `possibleRenewal`.
+  A local canceled status or missing-object adapter success proves neither.
 - Follow the refund request-key convention: trim, require 1-200 ASCII characters,
   and allow only `[A-Za-z0-9._:-]` (`core/domain/order-staff-refund.ts:18`). Derive
-  the event id as `subscription-cancel-request:` followed by the JSON encoding
-  of `[tenantId, subscriptionId, requestKey]`. The existing primary key and
-  subscription-row lock prevent duplicate requests. A result id is
-  `<requestEventId>:result`.
-- Compare immutable decision fields, including actor, timing and the submitted
-  confirmation, before accepting a duplicate key; different input is a conflict.
-  Reuse recorded server-generated observations/timestamps on re-delivery, rather
-  than regenerating them and making an identical request conflict with itself.
-  The generic append helper does not compare the whole payload for these types,
-  so its conflict handling alone is insufficient.
-- Re-delivery with the same key reads its result, reports in progress while the
-  missing result is younger than two minutes, or reports not confirmed after
-  that. It never makes a second provider call. A deliberate repeat after an
-  unclear answer is a **new request event with a new request key**, linked to the
-  earlier attempt, not a replay of that event.
-- The provider idempotency key is `subscription-cancel-` followed by the lowercase
-  SHA-256 hex digest of the request event id's UTF-8 bytes. It is stable for that
-  event, distinct for a new event and short enough for the provider's key limit.
-  It is derived from the event, not from mutable subscription state.
+  the internal event id as `subscription-cancel-request:` followed by the JSON
+  encoding of `[tenantId, subscriptionId, requestKey]`. A result id is
+  `<requestEventId>:result`. The existing primary key and subscription-row lock
+  prevent duplicate requests; there is at most one immutable result per request.
+- Compare **all immutable caller input** for a duplicate: actor, target, kind,
+  timing, prior-attempt link and canonical typed `expected`. Different input is
+  a conflict. Reuse the original server-generated reference, observations and
+  timestamps; do not regenerate them and make identical input conflict with
+  itself. The generic append helper does not compare the whole payload for these
+  types (`adapters/db/member-events.ts:18-41`), so it is insufficient on its own.
+- Same-key transport re-delivery returns its recorded result, reports in progress
+  while a missing result is younger than two minutes, or reports aged-out
+  uncertainty. It performs **zero provider reads and zero provider writes**, and
+  never appends a replacement result. A deliberate repeat after uncertainty is
+  a new request/key, with a fresh preview and explicit confirmation.
+- For a provider **POST** update, use `subscription-cancel-` followed by lowercase
+  SHA-256 hex of the internal request event id's UTF-8 bytes as its idempotency
+  key. It is stable per event and distinct for a new event. Immediate cancellation
+  is **DELETE**: Stripe says idempotency keys have no effect on GET or DELETE.
+  Do not rely on a cached DELETE response. Local duplicate handling, not that
+  header, prevents a repeated staff handler from making another mutation.
 
-Do not put the buyer's e-mail, staff e-mail, secrets, arbitrary notes or raw
-provider diagnostics into these events. A stable actor account id supplies
-attribution without copying an address into every member's history. Add explicit
-staff-readable history and deliberate timeline/telemetry handling; a newly
-registered event must not accidentally export staff details to analytics or
-another reader merely because the registry accepts it.
+Expose only the opaque `attemptReference` in staff responses, history, links and
+ordinary diagnostics. The internal event id contains the caller's key: do not
+use it as the displayed reference or expose it through a generic event response.
+Neither the opaque reference nor the confirmation is an authorization token.
+Never put buyer/staff e-mail, secrets, arbitrary notes or raw provider diagnostics
+into these events. A stable actor account id supplies attribution without
+copying an address into every member's history.
+
+Explicitly **exclude both new audit types from general member timeline and
+member-data export output**, and map both to `null` in member telemetry. Only the
+dedicated authorized cancellation history returns a sanitized view: reference,
+timing/kind, times, outcome, relevant dates and fixed diagnostics, not raw event
+ids, request keys, full confirmations or credential/source evidence. The current
+timeline returns non-email events raw and telemetry derives ids from event ids
+(`adapters/db/member-events.ts:23-26,164-205`; `core/domain/telemetry.ts:36-39,65-76`).
+Registry acceptance must not accidentally widen those outputs.
+
+### Target-bound confirmation and decision revision
+
+`expected` is a strict, versioned confirmation object returned by preview, not
+an arbitrary snapshot or authorization proof. Bind all of the following:
+
+- Workspace id, member id, local subscription id, provider subscription id, mode,
+  `kind`, chosen timing (null for observation) and prior-attempt link.
+- Local `updatedAt`, status, cancellation flag and period end; provider status,
+  period end, `cancel_at_period_end`, `cancel_at`, effective cancellation date
+  and subscription-schedule reference/state, including explicit known nulls.
+- The displayed earlier local/provider access-bound date and the actual product
+  grant's identity, status, start and expiry, including absent/lifetime states.
+- Source kind, source owner id and credential/configuration revision as defined
+  below, not a credential digest alone.
+- `decisionRevision`: the greatest request sequence and greatest result sequence
+  for **all cancellation/observation events of this workspace/local subscription**,
+  with zero for an empty side. Include failed, uncertain and delayed results;
+  do not restrict the revision to confirmed decisions or the current provider id.
+
+Read database `sequence` directly with dedicated tenant/subscription-scoped
+queries. Use exact bigint comparisons and canonical decimal-string wire values;
+do not lose precision through a JavaScript number. Ordinary event history sorts
+by `occurredAt` before sequence and its domain event omits sequence
+(`adapters/db/member-events.ts:164-205`); neither its first row nor a timestamp is
+an adequate revision or priority cursor. The same dedicated reads supply request
+ordering for priority.
+
+Under the admission locks, compare the submitted workspace/target/kind/timing,
+source, local/access snapshot and decision revision **before appending a new
+request**. Any difference returns `state_changed`, without admitting a write,
+and requires a fresh preview and confirmation. A period-end preview cannot
+confirm `now`, and an identical-looking subscription cannot substitute for the
+previewed target. A request/result followed by a member resumption advances the
+revision even when provider flags, local `updatedAt` and the grant return to the
+same values. This closes that observed ABA case. It cannot detect an external
+change-and-resumption with no local observation; the final provider race remains.
+
+Revision freshness governs **new admission**, not retrospective supersession of
+an already admitted attempt. Once admitted, the priority rules below determine
+whether other recorded attempts supersede it. A later unconfirmed result does
+not become a confirmed decision just because it advanced the preview revision.
 
 ## Permission, presentation and entry points
 
-Reuse **`order:refund`** for the provider preview and cancellation write, not a
-new capability or role. It belongs to the existing owner/admin staff tier and
-requires verified e-mail (`core/domain/authorization.ts:196-207,245-288,381-384`).
-The shared tier also has the existing member/subscription management capabilities.
-As with staff refunds, refuse machine actors and impersonation; use an
-account-host, session-origin-checked write. Every subscription, member and event
-query is scoped to the resolved workspace; a foreign id answers as missing.
-Neither subscription API-key capability grants this action.
+Reuse **`order:refund`** for provider preview and cancellation/observation POST,
+not a new capability or role. It belongs to the existing owner/admin staff tier
+and requires verified e-mail (`core/domain/authorization.ts:196-207,245-288,381-384`).
+As with refunds, refuse machine actors and impersonation; use an account-host,
+session-origin-checked write. Scope every subscription, member and event query
+to the resolved workspace; a foreign id answers as missing. Neither subscription
+API-key capability grants this action. Observation is not a read permission
+bypass: it writes audit evidence even though it never mutates the provider.
 
-History is readable under **`member:commerce:read`**, the capability used by
-`getMemberCommerceOverview` to read the member's subscriptions
-(`core/server/usecases/member-commerce.ts:26-47`), not only by callers who can
-refund. Put the action on the subscription in the member's Studio profile,
-with the last attempt's reference, timing, time and state next to it; show older
-attempts on expansion. Readers without write permission still see that history
-but not the cancellation control. Preserve the existing live/test indicators.
+History is readable under **`member:commerce:read`**, used by
+`getMemberCommerceOverview` (`core/server/usecases/member-commerce.ts:26-47`).
+Put the action and expandable history on the subscription in the member's Studio
+profile, preserving live/test indicators. Show separately **latest attempt**,
+**effective provider-confirmed decision** (with its observation time/date), and
+**actual current product grant**. A failed latest attempt must not hide an older
+confirmed decision; neither is proof that current access has changed. Readers
+without write permission see local history and grants, not provider preview or
+the cancellation control.
 
-The current commerce overview filters out locally canceled subscriptions. The
-implementation must retain those rows for this history and mismatch check;
-otherwise a false local cancellation would hide the action needed to stop
-billing. A local canceled status is not a reason to hide **Check current state**
-or a newly confirmed cancellation when Stripe still shows an eligible status.
-For a retained erased member, keep the pseudonymized record and permit only the
-same narrowly authorized billing cancellation/history, without restoring the
-member, grants or personal data.
+The current commerce overview filters out locally canceled subscriptions. Keep
+those rows for history and mismatch checks: local cancellation must not hide
+**Check current state** or fresh cancellation if Stripe still shows an eligible
+status. For a retained erased member, permit only the same narrowly authorized
+billing cancellation/history without restoring the member, grants or personal
+data. Retained subscription ownership evidence, not an erased e-mail, is used.
 
-Proposed session routes, following the resource/preview conventions in
-`core/contract/routes.ts` and `core/contract/staff-refunds.ts`, are:
+Proposed session routes are:
 
 - `GET /api/subscriptions/:subscriptionId/cancel-preview?timing=now|period_end`:
-  provider preview under `order:refund`.
-- `POST /api/subscriptions/:subscriptionId/cancellations`: cancellation under
-  `order:refund`, with strict input `{ timing, requestKey, expected }`.
-- `GET /api/subscriptions/:subscriptionId/cancellations`: local attempt history
-  and last-attempt state under `member:commerce:read`, without a provider call.
+  read-only provider preview under `order:refund`. An optional
+  `priorAttemptReference` selects a reconciliation context. If already ended,
+  offer observation confirmation, not cancellation. GET never appends events.
+- `POST /api/subscriptions/:subscriptionId/cancellations`: strict discriminated
+  input, either `{ kind: 'cancel', timing, requestKey, expected,
+  priorAttemptReference? }` or `{ kind: 'observe', requestKey, expected,
+  priorAttemptReference }`. Observation has no timing input and never writes to
+  Stripe; its confirmation has kind `observe` and timing null.
+- `GET /api/subscriptions/:subscriptionId/cancellations`: sanitized local history
+  under `member:commerce:read`, without a provider call.
 
-`subscriptionId` is the local id, not a caller-selected Stripe object. `expected`
-is the preview's typed confirmation object: local `updatedAt`, provider status
-and cancellation flag, both period ends, displayed earlier date, grant state,
-mode and source version. It is not authorization or proof of account ownership;
-the use case independently reads and verifies the state. There is no M2M route.
+`subscriptionId` is the local id, never a caller-selected Stripe object. A
+preview binds the action it offers; obtaining an observation confirmation
+requires a fresh read-only preview, not rewriting a cancellation confirmation.
+There is no M2M route. A state conflict returns a typed reason and requires a
+new GET; POST must not hide an automatic preview/read inside its error response.
 
 Use the existing `subscriptions` CLI group (`apps/cli/src/main.ts:2679-2714`):
 
-- `subscriptions cancel-preview <subscriptionId> --timing <now|period_end>`.
+- `subscriptions cancel-preview <subscriptionId> --timing <now|period_end>`;
+  add `--prior-attempt <reference>` when checking an earlier uncertain attempt.
 - `subscriptions cancel <subscriptionId> --timing <now|period_end> --request-key <key> --expected <json> --yes`.
-- `subscriptions cancellations <subscriptionId>` for the readable history.
+- `subscriptions cancellation-observe <subscriptionId> --prior-attempt <reference> --request-key <key> --expected <json> --yes`.
+- `subscriptions cancellations <subscriptionId>` for local history.
 
-Use ordinary selected-workspace, session and JSON-envelope conventions. The
-human CLI generates `cli-<UUID>` when no key is supplied, as refunds do; the web
-form generates a UUID once per new explicit decision and keeps it for transport
-re-delivery. `--json` requires the caller's own `--request-key`. Without explicit
-confirmation, print the preview and a copyable command with the request key,
-`--expected` containing that preview's confirmation JSON, and `--yes`, without
-creating an event or provider mutation. Inline JSON options already exist in
-the CLI. A state conflict returns a fresh preview and never silently confirms
-or retries it. The CLI must distinguish same-key transport re-delivery from a
-new decision after an unclear result; the latter needs a fresh preview and key.
+Use selected-workspace, session and JSON-envelope conventions. The human CLI
+generates `cli-<UUID>` when no key is supplied, as refunds do; web generates one
+UUID per new explicit decision and keeps it for transport re-delivery. `--json`
+requires the caller's key. Without explicit confirmation, show the read-only
+preview and a copyable command with key, confirmation JSON and `--yes`, without
+creating an event or provider mutation. Offer the observation command for an
+ended target. Never silently confirm, rotate a key or retry after a conflict.
 
 Give cancellation **its own rate-limit namespaces**, not the refund buckets:
 `subscription-cancel-preview:actor`, `subscription-cancel-preview:workspace`,
 `subscription-cancel-write:actor` and `subscription-cancel-write:workspace`.
-Use 60/300 previews and 10/60 writes per minute for actor/workspace respectively,
-with workspace plus actor id as the actor key and the existing `Retry-After`
-response pattern. These mirror the refund limits' shape
-(`apps/server/src/staff-refund-routes.ts:19-40`) but never spend its allowance.
+Use 60/300 previews and 10/60 POSTs per minute for actor/workspace respectively,
+including observation in POST limits, with workspace plus actor id as actor key
+and the existing `Retry-After` pattern (`apps/server/src/staff-refund-routes.ts:19-40`).
 
 ## Short transactions, no database lock during provider I/O
 
-Payment transactions take a workspace-wide settlement lock before touching
-subscription rows (`adapters/db/payment-transaction.ts:44-56`). A staff command
-holding a subscription-row lock over Stripe I/O could make a webhook wait while
-holding that workspace lock and stall unrelated payment processing. Do not use
-that ordering, keep any database transaction open over provider I/O or call
-Stripe from a payment-transaction callback.
+Payment transactions take a workspace-wide settlement lock before subscription
+rows (`adapters/db/payment-transaction.ts:44-56`). A staff row lock over Stripe
+I/O could stall unrelated payments behind a waiting webhook. Never keep a
+transaction open over provider I/O or call Stripe from a payment transaction.
 
-1. Read the local record and provider state for the confirmation, including the
-   exact earlier period end and current access state. Provider reads, like
-   mutations, have a **10-second timeout and no SDK retries**. Missing or foreign
-   objects and unusable observations do not produce a cancellation offer.
-2. In a short `READ COMMITTED` transaction, lock **member, then subscription**,
-   recheck authorization, workspace ownership, local confirmation and request
-   identity. This is the member/subscription ordering in erasure
-   (`adapters/db/repositories.ts:2912-2916,3087-3102`). Check same-key re-delivery
-   before the admission guard. Refuse a different new request if any matching
-   request without a result is less than two minutes old; otherwise append the
-   typed request and commit **before the provider mutation**. No acknowledged
-   request commit means no provider mutation.
-3. Outside every database transaction and without any database lock, re-read
-   current provider state and recorded confirmations. Verify the same resolved
-   credential/source, the confirmation and the priority rules below. A handler
-   whose own request is already two minutes old must not start a new provider
-   mutation. Otherwise make at most one shared-port write with a **10-second
-   timeout and `maxNetworkRetries: 0`**, using the event-derived provider key.
-   No framework may automatically replay the handler or transaction as a whole.
-4. In a second short transaction, again lock **member, then subscription**, and
-   append the result for that request. A webhook or erasure may have changed the
-   rows meanwhile: retain the observation as history without replacing newer
-   state, reviving the member or changing access. Do not perform provider I/O
-   under these locks or change the subscription's `updatedAt` to record an
-   attempt. A failed result commit leaves the original request unconfirmed.
+Both short staff transactions use **member `FOR NO KEY UPDATE`, then subscription
+`FOR UPDATE`**, with workspace predicates. Do not copy erasure's stronger member
+`FOR UPDATE`. A webhook can already hold the subscription row and then insert
+`subscription-change` (`adapters/db/repositories.ts:4197-4228`). Its member foreign
+key needs `FOR KEY SHARE` (`drizzle/0084_tenant_composite_ids.sql:28`): member
+`FOR UPDATE` would block that check while staff wait for the subscription, making
+a deadlock. `FOR NO KEY UPDATE` permits that foreign-key lock. This matches the
+member-before-subscription order for staff/erasure coordination without copying
+erasure's lock strength. Staff never change member key columns.
 
-A timeout, process loss or lost provider response is not a refusal or proof that
-billing stopped. If possible append `unconfirmed`; otherwise the missing result
-ages out of the admission guard after two minutes. There is no automatic
-recovery driver in this form. Short transaction locks can still briefly contend
-with payment processing; the design removes the network-length wait, not every
-possible database wait.
+**Preview GET is separate from POST processing.** After authorization and local
+target checks, GET reads the provider once, with a 10-second timeout and no SDK
+retries. Validate ownership before exposing provider details. Capture and
+recheck the local/source/decision snapshot around this unlocked read; a changed
+snapshot produces `state_changed`, not a usable stale offer. GET appends nothing.
+
+For **POST**, use this order:
+
+1. Recheck current write authorization/session rules and tenant-scoped local
+   target existence. **Resolve existing request identity and immutable input
+   before any freshness comparison, source re-resolution or provider I/O.**
+   Identical input returns the stored result/progress/aged-out uncertainty even
+   if a webhook changed the row, the source changed or Stripe is unavailable.
+   This is historical output for that attempt, not a claim about current state.
+   Different input is a conflict. Missing/foreign targets or revoked permission
+   still refuse; idempotency is not an authorization bypass.
+2. For a new identity, begin a short `READ COMMITTED` transaction and take the
+   compatible member/subscription locks above. Recheck authorization and target,
+   then identity **again before freshness/guard checks**, for concurrent arrivals.
+   Compare the complete target-bound confirmation and decision revision against
+   the current database snapshot. Obtain database time after locking, enforce
+   the per-subscription missing-result guard, append the request with its opaque
+   reference and admission time, and commit. No acknowledged request commit
+   means no provider read or mutation from POST. Do not update the subscription's
+   `updatedAt` to record an attempt.
+3. Outside every database transaction/lock, read the current provider once with
+   the captured mode/source credential, 10-second timeout and no SDK retries.
+   Verify id, mode, ownership, scheduling state and provider fields against the
+   confirmation; recheck current local target/source and recorded confirmed
+   priority before any mutation. A known mismatch stops the write. A handler
+   whose own admission age is already 120 seconds must not start a mutation.
+   An `observe` request always performs zero provider writes. A `cancel` request
+   makes at most one shared-port write, only if still needed, with a 10-second
+   timeout and `maxNetworkRetries: 0`. Never replay the whole handler/transaction.
+4. In a second short transaction with the same compatible lock order, append
+   the immutable result for that request. Keep provider observations as history
+   even if webhook/erasure changed local rows meanwhile. Do not replace newer
+   projection state, revive an erased member or change access. A failed result
+   commit leaves the original request unconfirmed. Compare an already present
+   result rather than silently accepting a different payload as a duplicate.
+
+Provider-call counts are part of the contract: an authorized duplicate POST
+uses **0 reads / 0 writes**, including a concurrent duplicate caught under lock.
+A pre-admission conflict or young-guard refusal also uses **0 / 0**. An admitted
+POST uses **1 read / at most 1 write**; observation or independently proved
+already-ended/already-scheduled completion uses **1 / 0**. A successful preview
+GET uses **1 / 0** and zero events. Counts exclude separate caller-requested GETs;
+there are no hidden SDK retries or verification GETs after the mutation response.
+
+Timeout, process loss or lost provider response is not a definite refusal or
+proof that billing stopped. Append `unconfirmed` when possible; otherwise the
+missing result ages out. A terminal `unconfirmed` result is immutable: a late
+network completion must not replace it or append a second result with the same
+id. Later discovery uses a new explicit observation attempt. There is no
+recovery driver. Short locks can still briefly contend with payment processing;
+this removes network-length waits, not every possible database wait.
 
 ### Concurrent attempts and priority
 
-Order requests by their server event sequence, not by result arrival time. A
-request is superseded **only by a later request with a provider-confirmed result
-of equal or stronger timing**: `now` is stronger than `period_end`. An observed
-`confirmedTiming` above supplies that proof, including an independently verified
-already-ended/scheduled result. A merely later request, missing result, refusal
-or `unconfirmed` result never supersedes anything. A confirmed `period_end`
-never downgrades or suppresses `now`; **now always beats period_end**.
+Order requests by directly read database request sequence, not timestamp or
+result arrival. A request is superseded **only by a later request with a
+provider-confirmed result of equal or stronger timing**: `now` is stronger than
+`period_end`. Independently confirmed already-ended/scheduled observations can
+supply that proof without claiming they caused the change. A merely later
+request, missing result, refusal, mismatch or `unconfirmed` result never
+supersedes anything. A confirmed `period_end` never downgrades or suppresses
+`now`; **now always beats period_end**.
 
-Two staff requests admitted normally are separated by the two-minute guard or
-by the first result. They can still overlap after an uncertain result, an
-expired guard or a pause between the final check and provider I/O; a provider
-can also complete a request whose client timed out. Cancellation-only writes
-make that staff/staff overlap harmless to the chosen priority: repeated `now`
-cannot resume a canceled subscription, repeated `period_end` only sets the same
-flag, and a late schedule cannot undo an immediate cancellation. Neither write
-clears the flag, creates another subscription nor asks for a refund. `now` may
-end access earlier than a scheduled choice, as the priority explicitly permits.
-A late result remains attached to its own request and cannot overwrite the
-current state or turn a weaker choice into the effective decision.
+Attempts can overlap after uncertainty, an expired guard or a pause between the
+last check and provider I/O. A timed-out provider call can still complete.
+Neither write resumes, clears a cancellation flag, creates a subscription or
+requests a refund. A late schedule cannot undo a confirmed immediate end, and a
+late result stays attached to its own request. However, **repeated period-end
+updates are not guaranteed to preserve the same cancellation date across a
+renewal**. Validate actual response dates and display discrepancies below; do
+not call that race harmless or automatically correct it.
 
-This is not a global exactly-once promise. The checks cannot exclude a member
-or operator resuming between the provider read and write, because the current
-port exposes no provider compare-and-set. Do not describe that external race as
-harmless to the member's intent or claim a local admission guard locks Stripe.
+This is not global exactly-once execution. A member/operator can resume or
+change configuration between the final check and provider write: the port has
+no provider compare-and-set. Do not claim that a local admission guard locks
+Stripe or protects every unobserved external intent change.
 
-### Deliberate retry and a local/provider mismatch
+### Explicit observation after uncertainty
 
-**Try again** first reads, not cancels. Only the provider's own usable answer can
-prove the subscription ended or is scheduled; local `status: canceled` alone
-cannot. If Stripe confirms it already ended, record `already_ended` without a
-write. If it confirms a schedule, `period_end` needs no write, while `now` remains
-a distinct explicit choice. If only our record says ended and Stripe shows a
-cancellable status, show **The local record says ended, but Stripe still shows
-this subscription running** and allow a fresh confirmed cancellation with a new
-request event. Do not erase the discrepancy or silently repair access first.
-A 404 or inaccessible object remains unconfirmed, not provider proof of ending.
+**Try again** first opens a read-only preview, not a cancellation POST. A usable
+provider answer, never local `status: canceled` alone, proves termination or
+scheduling. If GET finds an ended target, it offers **Record current state**
+with a fresh `kind: observe` confirmation linked to the earlier attempt. Staff
+explicitly POST that observation with a new key. This creates a new request and
+its own result (`writeAttempted: false`), even when the earlier deterministic
+result id already contains terminal `unconfirmed`. GET writes nothing; the old
+uncertainty and uncertainty about who caused termination remain intact.
 
-If the member resumed after an observed schedule, return `state_changed`, show
-the current state and invalidate the old confirmation. After a lost result,
-`active` with `cancel_at_period_end: false` cannot distinguish a write that never
-arrived from one the member later undid. In either case leave the old attempt
-unconfirmed and require a new explicit decision/key if staff still intend to
-cancel. There is no automatic replay of the earlier cancellation.
+Apply this precedence explicitly: target, mode, source, ownership or admission
+revision mismatches always require `state_changed`/refusal and a fresh preview;
+independently observed termination cannot override those binding checks. After
+valid admission, a usable provider terminal state takes precedence over ordinary
+provider-status/flag or grant drift and records `already_ended`, with no write
+and any drift retained. The end is a new independent observation, not a rewrite
+of the earlier attempt or proof that its mutation succeeded. The same rule can
+finish an admitted cancellation request that discovers an intervening end.
 
-## Shared provider boundary and eligible states
+A supported schedule matching the acknowledged provider date records
+`already_scheduled` without a write. Observation of running/resumed state without that matching schedule never
+turns into cancellation: record `state_changed`, then require a separate fresh
+cancellation confirmation/key if staff still intend to stop it. A missing/inaccessible object remains unconfirmed, not ended.
+If only our record says ended and Stripe shows a cancellable status, show **The
+local record says ended, but Stripe still shows this subscription running** and
+allow a fresh confirmed cancellation; do not silently repair access first.
+
+After a lost result, active with `cancel_at_period_end: false` cannot distinguish
+a write that never arrived from one the member later undid. Keep the old result
+uncertain. A previously observed decision also changes the revision, so an
+older matching-looking confirmation cannot override a known later decision and
+resumption. Neither case permits automatic replay.
+
+## Shared provider boundary, source and ownership
 
 Extend the existing `cancelSubscription` mechanism used by member removal and
-full-refund handling, rather than adding a second cancellation adapter. Add
-`now` and `period_end`, retaining existing callers' immediate semantics. Use
-cancellation for `now` and an update setting `cancel_at_period_end: true` for
-`period_end`; neither path clears the flag or resumes a subscription.
+full-refund handling, rather than adding a second adapter. Add `now` and
+`period_end`, retaining existing callers' immediate semantics. Use cancellation
+for `now` and an update setting `cancel_at_period_end: true` for `period_end`;
+neither clears the flag or resumes a subscription.
 
-Eligibility comes from the current provider read, not the three-state local
-projection. Offer cancellation for **`active`, `trialing`, `past_due`, `unpaid`
-and `paused`**. Do not offer `incomplete`: say **Initial payment is incomplete.
-Cancellation is not offered here. Stripe expires an unpaid incomplete
-subscription automatically; check its current state in Stripe.** A completed
-initial payment can change that status, so do not promise every incomplete
-subscription will expire. Provider-confirmed `canceled` or `incomplete_expired`
-is already ended; other unsupported/unknown statuses produce no write. The
-provider status vocabulary exists in `core/domain/stripe-subscription.ts:51-55`;
-this is a cancellation policy, not the narrower existing adoption policy.
+Eligibility comes from provider state, not the three-state local projection.
+Offer cancellation for **`active`, `trialing`, `past_due`, `unpaid` and `paused`**,
+subject to target/source/schedule checks. Do not offer `incomplete`: say **Initial
+payment is incomplete. Cancellation is not offered here. Stripe expires an
+unpaid incomplete subscription automatically; check its current state in
+Stripe.** Payment can change that status; do not promise every incomplete
+subscription expires. Provider-confirmed `canceled` or `incomplete_expired` is
+already ended; other unsupported/unknown statuses produce no write. This is a
+cancellation policy, not the narrower adoption policy
+(`core/domain/stripe-subscription.ts:51-55`).
 
-A timing parameter alone is not enough. Today `stripeCancelAlreadySettled`
-accepts `resource_missing` or HTTP 404 and `cancelSubscription` returns
-`{ canceled: true, alreadySettled: true }` for them; other thrown errors collapse
-into a diagnostic (`adapters/payment/stripe.ts:69-76,1162-1176`). The staff
-contract needs typed distinctions between observed canceled/scheduled state,
-definite refusal, missing/inaccessible object and unknown outcome after timeout,
-connection loss or provider server error. Extend the shared response to carry
-usable provider state; staff must not infer confirmation from the legacy
-`alreadySettled` boolean. Preserve existing callers' supported behavior
-explicitly while extending and testing the same adapter.
+Today `stripeCancelAlreadySettled` accepts `resource_missing`/404 and the adapter
+returns `{ canceled: true, alreadySettled: true }`; other exceptions collapse
+into a diagnostic (`adapters/payment/stripe.ts:69-76,1162-1176`). Extend the shared
+response to distinguish usable observed state, definite refusal, inaccessible
+objects and unknown outcomes after timeout, connection loss or server error.
+Staff cannot infer confirmation from legacy `alreadySettled`. Preserve existing
+callers' supported behavior explicitly and test it.
 
-Reconciliation needs a mode- and source-aware provider read with an explicitly
-resolved credential. The current `retrieveStripeSubscription` is for adoption:
-it uses live mode and the workspace-only resolver
-(`adapters/payment/stripe.ts:936-965`). It cannot simply be reused for test mode,
-inherited organization accounts or all the cancellation statuses above. Extend
-the shared provider boundary; do not make a direct SDK call from the route.
+The read must accept mode and an explicitly resolved credential. Existing
+`retrieveStripeSubscription` is adoption-specific: live mode, workspace-only
+resolver and narrower object shape (`adapters/payment/stripe.ts:936-965`). Extend
+the shared boundary, not direct SDK calls from routes. The local subscription
+stores no historical Stripe account id (`adapters/db/app-schema.ts:1074-1117`);
+a readable object or source revision is not historical account proof.
 
-The local subscription stores mode and provider subscription id, **not a Stripe
-account id** (`adapters/db/app-schema.ts:1074-1117`). Resolve the current effective
-source for that mode and prove its credential can read the expected subscription
-with matching mode and ownership evidence. Use that resolved credential for
-both read and write, without a database lock during either. A source reference
-or key version is an observation, not historical account proof. A changed
-source, unreadable key or missing/foreign object stops this attempt and requires
-a fresh check; never silently try a workspace key after an organization failure.
+Bind source identity as **kind (`workspace` or `organization`), owner id (workspace
+id or organization id), mode, credential revision, payment-source switch revision
+and organization-link revision**. The revision can use existing stored-envelope
+and audit evidence without a migration. `paymentCredentialDigest` alone hashes
+envelopes, not selected source kind/id (`adapters/db/payment-source-evidence.ts:12-36`;
+`adapters/db/workspace-payment-source.ts:59-102`). Switching workspace to organization
+must invalidate confirmation even if the same account/key remains reachable.
+Never expose keys/envelopes, fall back to another source after failure, or
+silently resolve a different credential for the mutation. Check current source
+identity before exposing preview data and again before mutation; a known change
+requires a fresh check. Use the same captured credential for read and write.
 
-A new confirmed decision after a definite refusal may use a new event-derived
-provider key: Stripe can replay a stored error under the old one. The refund
-worker distinguishes known and unknown outcomes
-(`dispatch-order-refund-jobs.ts:316-325`). An unclear answer also requires a new
-request event for any deliberate repeat, but that is not permission for an
-automatic key rotation or replay: first read current state and obtain a fresh
-staff confirmation. Same-key transport re-delivery never writes again.
+Ownership checks before preview disclosure and again before mutation must:
+
+- Require a tenant-scoped local **Stripe** row, nonempty provider subscription id
+  and matching mode. Reject simulated/non-Stripe rows, missing ids, mismatched
+  returned object id or provider `livemode`, and unreadable credentials.
+- Reject contradictory tenant metadata, even on an otherwise readable object;
+  platform creation writes `metadata.tenantId` (`adapters/payment/stripe.ts:252`).
+  Reject malformed ownership metadata and foreign subscription/order evidence.
+  Do not expose foreign details in the error.
+- For an adopted subscription with absent tenant metadata, accept the retained
+  tenant/member-scoped subscription binding to that exact provider id, provided
+  the ownership reader finds no contradictory or ambiguous evidence. Adoption
+  permits absent metadata with that ownership check and records the binding
+  (`core/server/usecases/stripe-subscription-adoption.ts:27-37,219-246`). A readable
+  object or shared customer id alone is insufficient to adopt a different id.
+- Preserve the ownership reader's nuance: a customer may have subscriptions in
+  several workspaces. When this workspace already stores this exact subscription,
+  a foreign customer-owner row alone is not grounds to reject it; foreign
+  subscription/order evidence still is
+  (`adapters/db/stripe-webhook-ownership.ts:19-50`). Do not blanket-reject shared
+  customers or weaken subscription ownership checks.
+- Apply those same retained-binding checks to erased members. Erasure removes
+  personal/customer evidence but retains subscription/history; do not require
+  erased e-mail, recreate a customer, or infer ownership from missing metadata.
+  If remaining evidence cannot establish the exact binding unambiguously, refuse
+  without mutation and require a manual provider check.
+
+### Effective cancellation date and response discrepancies
+
+Extend the read/result contract beyond `cancel_at_period_end`: include provider
+period end, `cancel_at`, terminal/end timestamps, effective cancellation date
+and whether an attached subscription schedule controls it. Existing normalization
+carries only status, flag, period end and `endedAt`
+(`adapters/payment/stripe.ts:456-478`; `core/domain/payment.ts:370-381`). Missing or
+inconsistent required scheduling evidence is not silently treated as no schedule.
+
+The small form supports unscheduled subscriptions and ordinary end-of-current-
+period cancellation. A non-null custom `cancel_at` not matching ordinary
+period-end scheduling, an attached subscription schedule, inconsistent flags or
+an unknown effective date produces **Cancellation schedule is not supported
+here; check Stripe**, with no mutation. Do not replace a custom schedule blindly.
+A terminal-state observation needs proof of termination, not a fictitious future
+date. For an ordinary existing schedule, establish the effective date from the
+provider flag/period and `cancel_at` when present; contradictory dates refuse.
+
+Keep **provider cancellation date** distinct from **displayed access-bound date**.
+For `period_end`, staff acknowledge provider period end P and effective scheduled
+end P, as well as access bound D = min(local period end, provider period end).
+P and D can differ. The final provider read must still match P and the confirmed
+scheduling state. Verify the mutation response's target id/mode before accepting
+its proof; compare its actual period, flag, `cancel_at` and effective end with
+the acknowledged values, not just its flag.
+
+Renewal can occur after the last read but before Stripe processes the update.
+If the response schedules a later/different date, record
+`provider_state_mismatch`, `confirmedTiming: null`, `requestedDecisionMatched:
+false`, both dates and `possibleRenewal: true` when the period advanced. Display
+**Stripe scheduled a different date: <actual date>. Renewal may have occurred.
+Check Stripe.** Do not silently call that the confirmed requested schedule,
+repeat the update, switch timing, refund or repair access. If the response lacks
+usable dates, use unconfirmed rather than inventing confirmation. An immediate
+response proving termination can still confirm `now`, but a changed period is
+retained/displayed as a discrepancy with possible renewal, not a promise that
+no renewal happened. Later observation acknowledges the actual date separately;
+it never retroactively changes the original confirmed date.
+
+### Provider idempotency and invoice collection effects
+
+Stripe's [idempotency documentation](https://docs.stripe.com/api/idempotent_requests)
+states that API v1 POST can replay a saved response, including an error, and
+that GET/DELETE idempotency keys have no effect. A new explicitly confirmed
+POST decision after refusal/uncertainty uses a new event-derived provider key;
+this never authorizes automatic key rotation or replay. Immediate DELETE relies
+on the local request ledger for handler deduplication. No cached provider
+response is promised for it, even though the legacy adapter passes a key today.
+
+The [subscription cancellation reference](https://docs.stripe.com/api/subscriptions/cancel)
+says cancellation stops automatic collection of **all finalized invoices for the
+customer by default**, not just invoices for this subscription. Include this
+warning in the preview/confirmation for either timing: **Cancellation can stop
+automatic collection of other finalized invoices for this customer. Review
+unpaid invoices separately in Stripe.** Do not retrieve, list or expose unrelated
+invoices from other subscriptions/workspaces to illustrate it, resume collection
+automatically, or imply invoices are forgiven. Pending invoice items/prorations
+can still be billed under Stripe's rules. Nothing here issues a refund or asks
+for a final invoice/proration; preserve the immediate port's default semantics.
+These provider references were checked on 2026-12-28.
 
 ### When another path cancels first
 
-- A webhook may update the row before preparation or during the call. Re-read
-  provider state; record an independently confirmed already-ended/scheduled
-  result without attributing that earlier change to staff. Local status alone
-  does not prove it, and a late result cannot undo webhook state.
+- A webhook may update the row before preparation or during the call. A usable
+  provider answer can independently confirm an end/schedule; local state alone
+  cannot. A late staff result never overwrites webhook state.
 - `removeMember` calls the same port with `member-removal-<subscriptionId>` and
-  then pseudonymizes the member, also discovering further subscriptions during
-  erasure (`core/server/usecases/members.ts:124-186`). Erasure marks local
-  subscriptions canceled even if the provider call failed. Show that mismatch
-  if Stripe is still running and allow the narrow fresh billing cancellation;
-  do not restore the erased member, access or personal data.
+  then pseudonymizes, also discovering subscriptions during erasure
+  (`core/server/usecases/members.ts:124-186`). Erasure marks local subscriptions
+  canceled even if the provider call failed. Show a still-running mismatch and
+  permit narrowly authorized fresh billing cancellation, without restoring data.
 - A qualifying full-refund webhook can request cancellation for the latest
-  matching recurring order with invoice/subscription references, then settle
-  under its existing checks (`stripe-webhook.ts:1136-1163,1661-1679`). Only a
-  provider-confirmed end suppresses another write. Do not change partial-refund
-  or access rules, clear a schedule, or request another refund to finish a
-  staff attempt.
+  matching recurring order with invoice/subscription references
+  (`stripe-webhook.ts:1136-1163,1661-1679`). Only provider proof suppresses another
+  write. Do not alter partial-refund/access rules or request another refund.
 
-## Access behavior, date and understandable staff text
+## Access behavior, dates and understandable staff text
 
 Access remains governed by `applySubscriptionEvent`,
-`updateSubscriptionFromProvider` and `syncGrantToSubscription`, not the command's
-result event. Show **the earlier of stored and provider period end**, using
-`paidPeriodEnd` (`subscription-lifecycle.ts:265-266`), not the provider date alone
-or the grant's later expiry. A usable preview must establish those dates before
-claiming the displayed earlier end. Keep the instants in the confirmation data;
-format the displayed date/time in **Europe/Warsaw**, naming **Europe/Warsaw** and
-the UTC offset on screen and in the CLI. This matches the explicit customer-mail
-zone (`core/domain/transactional-email.ts:112-113`); no configurable workspace
-time zone is introduced or assumed.
+`updateSubscriptionFromProvider` and `syncGrantToSubscription`, not result events.
+Show **the earlier stored/provider period end**, using `paidPeriodEnd`
+(`subscription-lifecycle.ts:265-266`), separately from the provider billing date
+and actual grant expiry. Store exact instants in confirmation and format them in
+**Europe/Warsaw**, naming the zone and UTC offset in Studio/CLI. This matches
+customer mail (`core/domain/transactional-email.ts:112-113`); no configurable
+workspace time zone is assumed or introduced.
 
-The current lifecycle behavior is:
+The existing lifecycle behavior stays unchanged:
 
-- Scheduling sets an unexpired grant with an end date to the recorded paid-period
-  end after applying the earlier-provider bound. For a past-due subscription
-  still in its extra access days, that date may already be past: scheduling can
-  end access as soon as the webhook is processed. **End of paid period** is not
-  a promise of future access.
-- Cancellation/deletion uses the earlier stored/provider period end and earlier
-  `ended_at` when supplied (`stripe-webhook.ts:1226-1243`). If no earlier end is
-  supplied, access can remain until the stored period end. Lifetime grants stay
-  unchanged; missing grants are not created and expired grants are not revived.
-  Because the grant row is shared, cancellation can **shorten or lengthen** other
-  access with an end date: `subscription-lifecycle.ts:310-311` applies the
-  computed cancellation expiry even when the existing expiry is earlier.
-- Provider acceptance alone does not apply access. Missing or failed webhook
-  processing can delay it. A non-deletion update older than stored `updatedAt`
-  is consumed without effect (`stripe-webhook.ts:1220-1224`); deletion is excluded
-  from that guard. Never advance `updatedAt` just to record a staff attempt.
+- Scheduling applies the earlier paid-period bound to an unexpired dated grant.
+  For past-due grace access that date may be past, so access **may end immediately
+  when the update is applied**. Receipt/consumption alone is not application.
+- Cancellation/deletion uses the earlier stored/provider end and earlier
+  `ended_at` when supplied (`stripe-webhook.ts:1226-1243`). Without an earlier end,
+  access can remain until the stored period end. Lifetime grants stay unchanged,
+  missing grants are not created and expired grants are not revived.
+- A grant is shared by member/product/mode, not owned by this subscription.
+  Cancellation can shorten **or lengthen** other dated access to the same
+  product. `syncGrantToSubscription` does not exclude future `startsAt`: an
+  **upcoming** unexpired grant can also have its expiry moved, possibly to before
+  it starts (`subscription-lifecycle.ts:280-318`; `core/domain/grant.ts:11-40`).
+  Do not label upcoming access as currently active or already removed.
+- Provider acceptance alone does not apply access. Missing/failed webhook
+  handling can delay it, and an older non-deletion update is consumed without
+  changing the grant (`stripe-webhook.ts:1220-1224`). Deletion is excluded from
+  that guard. Never advance `updatedAt` just to record a staff attempt.
 
-Studio and the CLI show the chosen subscription, current provider/local state,
-timing, the earlier date in Europe/Warsaw and the applicable access message
-before confirmation. Refresh the confirmation if these observations change.
-These are proposed English meanings; active English and Polish product copy
-belongs in dictionaries when the feature is implemented.
+Show three separate facts after an attempt: its latest outcome/reference/time;
+the effective confirmed billing decision/date and observation time; and the
+actual grant's status, startsAt and expiresAt (or lifetime/absent). Label the
+last as **Product access shared with other purchases**, not subscription-owned
+access. Show the latest observed provider schedule/discrepancy too; historical
+confirmation is not a guarantee of current provider or access state. Refresh
+all applicable bound observations before a new confirmation. English and Polish
+product copy belongs in dictionaries when implemented; these are English
+meaning requirements, not implemented strings.
 
-Always show **Recorded period end: <date and time> (Europe/Warsaw, UTC offset)**.
-For access that is still active and has an end date, use:
+Always show **Recorded access bound: <D> (Europe/Warsaw, UTC offset)** and the
+separate provider cancellation date P where applicable. Use these meanings:
 
-- **Now:** "Stop this subscription now. Access normally ends within minutes.
-  Lifetime access stays. Nothing is refunded."
-- Show this qualification with Now: "Stripe's message must be processed first.
-  If it does not include an earlier end date, access can last until <date and
-  time> (Europe/Warsaw, UTC offset). Other access with an end date to this product
-  may end earlier or later. Check any unpaid invoices separately."
-- **End of paid period:** "Stop renewal. Access end: <date and time>
-  (Europe/Warsaw, UTC offset). If that date has passed, access ends as soon as
-  Stripe's message is processed. Lifetime access stays. Nothing is refunded.
-  Other access with an end date to this product may end earlier or later.
-  Check any unpaid invoices separately."
-
-Use the matching access text instead of promising an access change for these
-other states, with either timing and the same recorded period-end display:
-
-- **Lifetime:** "Lifetime access stays. This action only stops subscription
-  billing. Nothing is refunded. Check any unpaid invoices separately."
+- **Now, active dated access:** "Stop this subscription now. Access may end within
+  minutes when Stripe's update is applied. If no earlier end is supplied, it can
+  last until <D>. Lifetime access stays. Nothing is refunded."
+- **End of paid period, active dated access:** "Stop renewal at <P>. Recorded
+  access bound: <D>. If that access date has passed, access may end immediately
+  when the update is applied. Lifetime access stays. Nothing is refunded."
+- With either dated-access choice: "Other access with an end date to this product
+  may end earlier or later. A Stripe message may be received without changing
+  access; check the current product access separately."
+- **Upcoming:** "Product access has not started yet. Its recorded start is
+  <startsAt> and end is <expiresAt>. Applying cancellation can change that end,
+  including to before the start. Nothing is refunded." Never promise existing
+  access will be removed; show lifetime instead if the upcoming grant has no end.
+- **Lifetime:** "Lifetime access stays. This action stops subscription billing,
+  not lifetime access. Nothing is refunded."
 - **Already expired:** "Access has already ended. This action will not restore
-  it. Nothing is refunded. Check any unpaid invoices separately."
-- **No grant:** "No access is recorded for this subscription. This action will
-  not create access. Nothing is refunded. Check any unpaid invoices separately."
+  it. Nothing is refunded."
+- **No grant:** "No product access is recorded. This action will not create
+  access. Nothing is refunded."
+
+Show the cross-subscription invoice-collection warning above for **every**
+access state, not only active access. Format every placeholder date/time with
+Europe/Warsaw and its offset. Do not present D or a confirmed schedule as proof
+of the actual current grant expiry.
 
 **Unconfirmed:** "Not confirmed, try again. We could not confirm whether Stripe
 changed this subscription. Nothing will be retried automatically. Check the
 current state before deciding again." While a missing result is younger than
 two minutes, show **Another attempt is in progress** instead of admitting a new
-request. The retry action opens the read-and-confirm flow, not a silent repeat.
-Show the attempt reference. Noninteractive CLI output separates provider outcome
-from whether access has actually changed.
+request. Retry opens preview; recording an observed end is an explicit no-write
+POST with its own opaque reference. Noninteractive CLI output separates billing
+proof, scheduling discrepancies and actual access.
 
 ## What the record retains after member erasure
 
-Member erasure pseudonymizes the existing member row and closes subscriptions;
-it does not delete the member or general `member_events` rows
-(`adapters/db/repositories.ts:2908-3290`). Email-subject redaction changes sends
-and timeline presentation, not arbitrary event JSON. The member-event foreign
+Member erasure pseudonymizes the existing row and closes subscriptions; it does
+not delete general `member_events` (`adapters/db/repositories.ts:2908-3290`).
+Email-subject redaction is not arbitrary JSON redaction. The member-event foreign
 key restricts physical member deletion; workspace deletion cascades events.
-Request/result payloads, including actor id, timing and key, therefore survive
-this member-erasure path. They must not copy the erased buyer's identity or
-require the actor account to continue existing. An erased actor's id can remain
-in JSON too; no new automatic actor redaction or retention purge is implied.
-The small form inherits this member-history retention and read authorization;
-its implementation must document that retention and enforce the scoped output
-above. It is not an independent permanent compliance archive.
+Request/result payloads, actor id, timing and key survive this erasure path.
+They must not copy erased buyer identity or depend on the actor still existing.
+No automatic actor redaction or retention purge is implied. Document this
+retention, enforce the narrow sanitized history and general-export/telemetry
+exclusions above, and do not call it an independent permanent compliance archive.
 
 ## Later option: an operation table and a bounded dispatcher
 
@@ -431,22 +622,47 @@ No subscription dispatcher, alerts or operation table are added here.
 
 ## Evidence required before product implementation
 
-Existing member-event, lifecycle, webhook, member-removal and refund tests
-support these premises, not completion of #890. Any implementation starts with
-failing barrier-controlled tests for member-before-subscription lock order,
-request commit before provider mutation, no provider call under a database lock,
-10-second/no-retry provider options, same-key re-delivery and payload conflicts,
-and the missing-result guard just before and exactly at two minutes.
+Existing tests support the premises, not completion of #890. Implementation
+starts with failing tests and barrier-controlled concurrency, without sleeps:
 
-Cover overlapping and late attempts in both timing orders, only-confirmed
-supersession, now priority, lost results, resumption before and after the read,
-provider proof versus local canceled/404, all eligible and excluded provider
-statuses, new event-derived keys for deliberate repeats, own rate-limit buckets,
-write/read capability separation, local ended rows remaining visible, workspace
-isolation, live/test and organization source changes, webhook/removal/refund
-winning first, and minimal retained erasure evidence. Check the exact earlier
-date, Europe/Warsaw/offset display, past-due and all access-state copy in both
-languages without changing access computation.
+- A real PostgreSQL webhook transaction holds the subscription, staff acquire
+  member `FOR NO KEY UPDATE` and wait for it, then the webhook inserts its actual
+  `subscription-change` event. Both transactions, including staff result append,
+  complete without the member-FK deadlock. Also cover erasure ordering and two
+  subscriptions of one member; the guard/revision must not bleed across them.
+- Request commits before provider work; no provider call occurs under any lock;
+  timeout/no-SDK-retry options are enforced. Test missing-result age **119.999 s**
+  and **exactly 120 s**, explicit uncertainty, delayed results, admission after a
+  slow preview/lock wait, and an aged handler not starting another mutation.
+- Assert provider **read and write counts separately**: duplicate success with
+  provider unavailable, duplicate after webhook/source changes, pending/aged
+  duplicate, changed immutable input, concurrent same-key arrivals, stale
+  confirmation, valid mutation, already-settled observation and preview GET.
+- Bind target/workspace/mode/kind/timing/source and exact decision revision;
+  reject a period-end preview used for now or another subscription. Test
+  schedule-confirm-resume ABA with unchanged local row/grant/provider fields,
+  and late older results advancing revision despite timestamp-first history.
+- Terminal unconfirmed followed by read-only preview and explicit observation
+  POST creates a new linked pair, never replaces the old result, never writes
+  to Stripe and never attributes the old cancellation to staff. Test precedence
+  of binding/revision conflicts versus independently observed termination.
+- Check ownership before disclosure/mutation: non-Stripe/missing ids, wrong
+  object/mode/metadata, adopted no-metadata bindings, erased members, shared
+  customers, foreign subscription/order evidence, ambiguous ownership, source
+  kind/id changes with equal digest, key rotation and organization-link changes.
+- Cover all eligible/excluded statuses, custom/attached/unknown schedules, exact
+  actual cancellation date, renewal between final read and write, mismatched or
+  incomplete response, and possible-renewal display without automatic repair.
+- Cover only-confirmed supersession and both timing orders, local canceled/404
+  versus provider proof, member resume, webhook/removal/refund winning first,
+  legacy shared-port callers, POST key changes versus DELETE ledger behavior,
+  own rate limits, capability separation and workspace isolation.
+- Check opaque reference/no key leakage, explicit timeline/export exclusions and
+  null telemetry, exact bigint sequence priority, retained erasure evidence,
+  earlier access bound versus provider date, Europe/Warsaw/offset, separate
+  attempt/decision/grant display, past-due consumed-but-not-applied update,
+  shared-product access, upcoming/lifetime/expired/absent grant copy and invoice
+  warning for every state, in both languages without changing access computation.
 
 The optional worker additionally needs deadline/attempt-limit, alert commit,
 slot release and stale-lease tests. New PostgreSQL files must be listed in

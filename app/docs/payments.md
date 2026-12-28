@@ -2207,13 +2207,26 @@ this action. A full refund cancels a subscription only under the existing
 refund-webhook conditions; revoking a grant does not stop provider billing.
 
 The [single-subscription cancellation proposal](staff-subscription-cancellation.md)
-records the smallest durable-operation schema needed for #890, the shared payment
-port extension and the current access consequences. It is design only under the
-no-migration constraint, not an available feature. In particular, immediate
-provider cancellation does not unconditionally remove access immediately:
-webhook processing bounds an unexpired finite grant by the recorded paid period
-and any earlier reported termination, leaves lifetime access unchanged and does
-not revive an expired grant. No access-computation change is proposed.
+puts a small form without a migration first: commit a typed request in the
+existing `member_events` table under the subscription-row lock before calling
+the shared provider mechanism, then append its result. A missing result means
+**Not confirmed, try again**, with no automatic retry and no unfinished slot
+blocking either timing. Trying again first reads the current state; replaying
+an old command must not silently cancel a subscription the member resumed.
+An operation table is a later option for automatic retry and one queryable
+state, not a prerequisite for the small form. Neither form is implemented here.
+
+The confirmation must show the exact access-end date and timezone. **Now** says
+that access normally ends within minutes, lifetime access stays and nothing is
+refunded, with the qualification that Stripe's message must be processed and
+access can last until the recorded date if no earlier end is supplied. **End of
+paid period** can end access at once when a past-due subscription's paid-period
+date has already passed: the text says, "If that date has passed, access ends
+as soon as Stripe's message is processed." Other access with an end date to the
+same product can also be shortened. Lifetime access stays and expired access is
+not revived. An older non-deletion provider update can be consumed without
+changing access; provider acceptance alone is not confirmation of access loss.
+No access-computation change is proposed.
 
 ## Staff refunds
 

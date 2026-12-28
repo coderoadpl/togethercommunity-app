@@ -9,6 +9,7 @@ import { CART_CURRENCY_MISMATCH_MESSAGE, checkoutCartInputSchema, checkoutSessio
 import { storefrontCart } from '#core/domain/storefront-cart.js';
 import { storefrontCheckoutAddress } from '#core/domain/storefront-product.js';
 
+import { actions } from '../../api.js';
 import { HostStorefrontContext, HostSurfaceOriginsContext } from '../../host-surfaces.js';
 import { en } from '../../i18n/en.js';
 import { LanguageProvider } from '../../i18n/language.js';
@@ -119,7 +120,7 @@ const serve = (input: {
       } });
       const product = Object.entries(products).find(([id, entry]) => (id === ref || entry.slug === ref) && !(input.missing ?? []).includes(id))?.[1];
       return product === undefined
-        ? HttpResponse.json({ ok: false, error: { code: 'not_found', message: 'No product' } }, { status: 404 })
+        ? HttpResponse.json({ ok: true, data: { tenant: { slug: 'acme', name: 'Acme School' }, contentVersion: 1, products: [] } })
         : HttpResponse.json({ ok: true, data: {
           tenant: { slug: 'acme', name: 'Acme School', legal: { termsUrl: 'https://acme.example/terms', privacyUrl: null } },
           contentVersion: 1, products: [{ ...product, ...input.overrides?.[product.id] }],
@@ -1441,6 +1442,24 @@ describe('hosted cart checkout', () => {
     expect(screen.queryByText(en.checkout.cartProductMissing)).not.toBeInTheDocument();
     expect(summaryAmount('products')).toHaveTextContent(exact(pln(3500)));
     expect(summaryAmount('vat')).toHaveTextContent(exact(pln(654)));
+    await userEvent.click(screen.getByRole('radio', { name: /^Courier/u }));
+    expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled();
+  });
+
+  it('enables Pay for the remaining cart after removing a line whose offer returned not_found', async () => {
+    serve();
+    server.use(http.get('/api/public/offer', ({ request }) => {
+      const ref = new URL(request.url).searchParams.get('productRef');
+      return ref === organizer
+        ? HttpResponse.json({ ok: false, error: { code: 'not_found', message: 'Product was not found' } }, { status: 404 })
+        : HttpResponse.json({ ok: true, data: { tenant: { slug: 'acme', name: 'Acme School' }, contentVersion: 1, products: ref === ebook ? [products[ebook]] : [] } });
+    }));
+    renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1~${organizer}.1`);
+    expect(await screen.findByTestId(`cart-line-${organizer}`)).toHaveTextContent(en.checkout.cartProductMissing);
+    expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+    await userEvent.click(line(organizer).getByRole('button', { name: en.checkout.cartRemoveLine }));
+    expect(screen.queryByTestId(`cart-line-${organizer}`)).not.toBeInTheDocument();
+    expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled();
   });
 
   it('takes the single one-time price of a product that also has a recurring price, as the server does', async () => {
@@ -1861,6 +1880,42 @@ describe('hosted cart checkout', () => {
       expect(screen.getByRole('alert')).toHaveTextContent(en.shipping.lockerRejected.not_operating);
       expect(screen.getByTestId('cart-pay-reason')).toHaveTextContent(en.checkout.payBlockedLockerRejected);
       expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+    });
+
+    it('abandons a locker hold after the added product catalogue fails and accepts Pay after recovery', async () => {
+      const bodies: unknown[] = [];
+      let release: () => void = () => undefined;
+      const lookup = new Promise<void>((resolve) => { release = resolve; });
+      const fixture = { catalogue: [poster, organizer], onSession: (body: unknown) => bodies.push(body) };
+      serve(fixture);
+      server.use(http.get('/api/public/parcel-lockers/:code', async () => {
+        await lookup;
+        return HttpResponse.json({ ok: true, data: { status: 'found', code: 'WAW01M', name: null, address: null, usable: true, reason: null } });
+      }));
+      const { queryClient } = renderCart(`${HOSTED_CART_PATH}?lines=${poster}.1`);
+      await userEvent.click(await screen.findByRole('button', { name: en.checkout.addItemFor({ title: 'Cart Organizer' }) }));
+      expect(screen.getByTestId(`cart-line-${organizer}`)).toBeVisible();
+      await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+      await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+      await userEvent.click(screen.getByRole('radio', { name: lockerOption }));
+      await userEvent.type(screen.getByLabelText(en.shipping.lockerPhoneLabel), '500000000');
+      await userEvent.type(screen.getByLabelText(en.shipping.lockerCodeLabel), 'waw01m');
+      const pay = screen.getByTestId('checkout-pay-cta');
+      fireEvent.click(pay);
+      await waitFor(() => expect(pay).toHaveTextContent(en.checkout.payPending));
+      server.use(http.get('/api/public/offer', () => HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Catalogue refresh refused' } }, { status: 500 })));
+      await act(async () => { await queryClient.refetchQueries({ queryKey: actions.publicOffer.queryKey, exact: true }); });
+      await waitFor(() => expect(screen.queryByTestId('checkout-pay-cta')).toBeNull());
+      await act(async () => { release(); });
+      expect(bodies).toHaveLength(0);
+      serve(fixture);
+      await userEvent.click(screen.getByRole('button', { name: en.common.retry }));
+      const recoveredPay = await screen.findByTestId('checkout-pay-cta');
+      await waitFor(() => expect(recoveredPay).toBeEnabled());
+      fireEvent.click(recoveredPay);
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({ lines: [{ productId: poster, quantity: 1 }, { productId: organizer, quantity: 1 }] });
+      await waitFor(() => expect(recoveredPay).toBeEnabled());
     });
 
     it('does not start the cart payment when the price changes while the submit-time check runs', async () => {

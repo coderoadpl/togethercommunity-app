@@ -1712,12 +1712,15 @@ new purchase and is fulfilled normally.
 ## Checkout continuations and repeated free requests
 
 The checkout Pay button and the continuation after a parcel-locker lookup use
-one readiness predicate on each page. Readiness requires successful offer and
-payment-configuration queries as well as the page's other visible-form loading,
-price, delivery and payment conditions. A failed refresh with cached data is
-not ready. The held continuation is invalidated in a layout effect when the
-page's committed request key or selected pickup-point code changes, readiness
-becomes false, or the component unmounts, before passive effects run. The single
+one readiness predicate on each page. Readiness requires successful payment
+configuration and product data. Each present cart line uses its initial
+per-product offer query, or the catalogue query for a suggestion added later.
+Removed lines do not contribute to cart readiness, loading/error displays or
+retries. The page's other visible-form loading, price, delivery and payment
+conditions still apply. A failed refresh with cached data is not ready. The held
+continuation is invalidated in a layout effect when the page's committed request
+key or selected pickup-point code changes, readiness becomes false, or the
+component unmounts, before passive effects run. The single
 checkout uses its full purchase key, including the resolved return URL; the cart
 key includes its submitted request and return URL. Request keys compare their
 represented values, including the single checkout's normalized buyer address,

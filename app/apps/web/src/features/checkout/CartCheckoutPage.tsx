@@ -447,7 +447,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     }
     setInlineError(null);
   }, [checkoutRequestKey, checkoutSession, inline]);
-  const checkoutReady = paymentConfig.isSuccess && offers.every(({ offer }) => offer.isSuccess) &&
+  const cartSources = lines.map(({ productId }) => offers.find((entry) => entry.productId === productId)?.offer ?? catalogue);
+  const checkoutReady = paymentConfig.isSuccess && cartSources.every((source) => source.isSuccess) &&
     allReady && currency !== null && delivery.status !== 'incomplete' && !testSession.isPending &&
     !checkoutSession.isPending && !inline.confirming && !couponResolving && !(testEnabled && payableCents === 0) &&
     (payableCents === 0 || stripeConfigured);
@@ -473,8 +474,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     checkoutSession.reset();
   };
 
-  const loading = offers.some(({ offer }) => offer.isPending) || paymentConfig.isPending;
-  const failedOffer = offers.find(({ offer }) => offer.isError && !(offer.error instanceof ApiError && offer.error.appError.code === 'not_found'));
+  const loading = cartSources.some((source) => source.isPending) || paymentConfig.isPending;
+  const failedOffer = cartSources.find((source) => source.isError && !(source.error instanceof ApiError && source.error.appError.code === 'not_found'));
   const socialLinks = tenant?.socialLinks ?? [];
   const socialFooter = socialLinks.length > 0 ? <TenantSocialLinks links={socialLinks} /> : undefined;
 
@@ -491,11 +492,11 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
       <FocusCard brand={<BrandMark size="compact" />} eyebrow={t.checkout.checkoutEyebrow} footer={socialFooter} width="wide">
         <StatusView state={{
           kind: 'error',
-          message: localizeError(failedOffer?.offer.error ?? paymentConfig.error, t),
+          message: localizeError(failedOffer?.error ?? paymentConfig.error, t),
           retry: {
             label: t.common.retry,
             onRetry: () => {
-              for (const { offer } of offers) void offer.refetch();
+              for (const source of new Set(cartSources)) void source.refetch();
               void paymentConfig.refetch();
             },
           },

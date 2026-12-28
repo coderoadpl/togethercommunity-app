@@ -5261,6 +5261,28 @@ export const createOnboardingStateRepository = (db: Db): OnboardingStateReposito
       .limit(1);
     return rows[0]?.onboardingDismissedAt ?? null;
   },
+  findSignals: async (tenantId) => {
+    const [row] = await db
+      .select({
+        dismissedAt: tenants.onboardingDismissedAt,
+        hasCourse: sql<boolean>`exists (select 1 from ${courses} as c where c.tenant_id = ${tenantId})`,
+        hasLesson: sql<boolean>`exists (select 1 from ${courseLessons} as cl where cl.tenant_id = ${tenantId})`,
+        hasPublishedProduct: sql<boolean>`exists (select 1 from ${products} as p where p.tenant_id = ${tenantId} and p.published = true)`,
+        hasProductWithActivePrice: sql<boolean>`exists (select 1 from ${productPrices} as pp inner join ${products} as p on p.tenant_id = pp.tenant_id and p.id = pp.product_id where pp.tenant_id = ${tenantId} and pp.active = true and pp.imported = false)`,
+        hasMember: sql<boolean>`exists (select 1 from ${members} as m where m.tenant_id = ${tenantId})`,
+      })
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .limit(1);
+    return row ?? {
+      dismissedAt: null,
+      hasCourse: false,
+      hasLesson: false,
+      hasPublishedProduct: false,
+      hasProductWithActivePrice: false,
+      hasMember: false,
+    };
+  },
   dismiss: async (tenantId, dismissedAt) => {
     await db
       .update(tenants)

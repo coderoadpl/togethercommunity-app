@@ -2888,8 +2888,18 @@ export interface DomainProvisioner {
 }
 
 /** The only persisted onboarding state; every checklist step is recomputed on read. */
+export interface OnboardingWorkspaceSignals {
+  hasCourse: boolean;
+  hasLesson: boolean;
+  hasPublishedProduct: boolean;
+  hasProductWithActivePrice: boolean;
+  hasMember: boolean;
+  dismissedAt: string | null;
+}
+
 export interface OnboardingStateRepository {
   findDismissedAt(tenantId: string): Promise<string | null>;
+  findSignals?(tenantId: string): Promise<OnboardingWorkspaceSignals>;
   dismiss(tenantId: string, dismissedAt: string): Promise<void>;
 }
 

@@ -42,6 +42,28 @@ export const getCreatorOnboarding = async (
   if (!tenant.ok) return tenant;
   const tenantId = tenant.value;
 
+  if (deps.onboardingState.findSignals !== undefined) {
+    const [signals, stripeKey, livePaymentSource] = await Promise.all([
+      deps.onboardingState.findSignals(tenantId),
+      deps.tenantSecrets.findByKey(tenantId, 'stripe.restrictedKey'),
+      deps.paymentSource.read(tenantId, 'live'),
+    ]);
+    return ok(
+      computeCreatorOnboarding(
+        {
+          hasCourseWithLesson: signals.hasCourse && signals.hasLesson,
+          hasProductWithActivePrice: signals.hasProductWithActivePrice,
+          hasPublishedProduct: signals.hasPublishedProduct,
+          hasMember: signals.hasMember,
+          paymentsConfigured: livePaymentSource.source === 'workspace'
+            ? deps.devEndpoints.simulatedPayments || stripeKey !== null
+            : organizationPaymentsReady(livePaymentSource),
+        },
+        signals.dismissedAt !== null,
+      ),
+    );
+  }
+
   const [products, courses, lessons, members, stripeKey, livePaymentSource, dismissedAt] = await Promise.all([
     deps.products.listByTenant(tenantId),
     deps.courses.list(tenantId),

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parsedUrl } from './web-address.js';
 
 import { stripTrailingDots } from './custom-domain.js';
 
@@ -18,7 +19,7 @@ export const signInClientHostSchema = z.string().max(DNS_NAME_MAX_LENGTH).refine
     && !/\.[0-9]+$/u.test(host)
     && labels.every((label) => dnsLabel.test(label) && !label.startsWith('xn--'))
     && !localSuffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`))
-    && URL.parse(`https://${host}/`)?.hostname === host;
+    && parsedUrl(`https://${host}/`)?.hostname === host;
 }, 'Expected a canonical DNS hostname');
 
 export const isSignInClientPlatformHost = (host: string, baseDomain: string): boolean => {
@@ -50,12 +51,12 @@ export const signInClientRedirectUriSchema = z.string().max(2048).refine((uri) =
   return host !== undefined && path !== undefined
     && signInClientHostSchema.safeParse(host).success
     && canonicalPathEscapes(path)
-    && URL.parse(uri)?.href === uri;
+    && parsedUrl(uri)?.href === uri;
 }, 'Expected a canonical HTTPS return address');
 
 export const signInClientRedirectUrisSchema = z.array(signInClientRedirectUriSchema).min(1).max(5).refine((uris) => {
-  const host = URL.parse(uris[0] ?? '')?.hostname;
-  return new Set(uris).size === uris.length && uris.every((uri) => URL.parse(uri)?.hostname === host);
+  const host = parsedUrl(uris[0] ?? '')?.hostname;
+  return new Set(uris).size === uris.length && uris.every((uri) => parsedUrl(uri)?.hostname === host);
 }, 'Expected distinct return addresses on one host');
 
 export const signInClientIdSchema = z.string().regex(/^sc_[A-Za-z0-9_-]{22}$/u);
@@ -113,7 +114,7 @@ export const signInClientPublicSchema = z.discriminatedUnion('state', [
     hostVerifiedAt: z.null(),
     activatedAt: z.null(),
   }),
-]).refine((client) => client.redirectUris.every((uri) => URL.parse(uri)?.hostname === client.redirectHost))
+]).refine((client) => client.redirectUris.every((uri) => parsedUrl(uri)?.hostname === client.redirectHost))
   .refine((client) => client.state !== 'pending_activation'
     || (client.hostVerifiedAt === null) === (client.hostProofMethod === undefined));
 

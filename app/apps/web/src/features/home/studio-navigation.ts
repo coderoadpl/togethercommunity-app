@@ -80,5 +80,5 @@ export const groupedSubsections = (destinations: StudioDestination[]): StudioDes
 };
 
 export const activeSubsection = (pathname: string, destinations: StudioDestination[]): string | false =>
-  destinations.toSorted((a, b) => b.to.length - a.to.length)
+  [...destinations].sort((a, b) => b.to.length - a.to.length)
     .find(({ to }) => pathname === to || pathname.startsWith(`${to}/`))?.to ?? false;

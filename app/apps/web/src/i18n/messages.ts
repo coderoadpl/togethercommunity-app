@@ -105,6 +105,7 @@ export interface OAuthMessages {
   previous: string;
   next: string;
   providerDisabled: string;
+  approvalsAtIssuer: string;
   dnsNotFound: string;
   challengeExpired: string;
   operatorEyebrow: string;

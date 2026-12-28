@@ -335,17 +335,23 @@ const createActivationRepository = (
       })));
     }),
     checkActivation: (tenantId, id, input, checkDns) => withDnsLookup(db, tenantId, id, input.clock, checkDns,
-      async (_tx, row, workspace) => workspace.status === 'active' ? ok(row) : err('workspace_unavailable'),
+      async (tx, row, workspace) => {
+        const refusal = await validateActivationHost(tx, workspace, row.redirectHost, input.allowedHosts);
+        return refusal === null ? ok(row) : err(refusal);
+      },
       (lookup) => async (tx, row, workspace) => {
-        if (workspace.status !== 'active') return err('workspace_unavailable');
+        const refusal = await validateActivationHost(tx, workspace, row.redirectHost, input.allowedHosts);
+        if (refusal !== null) return err(refusal);
         const proof = verifyChallenge(row, input.clock, lookup);
         if (!proof.ok) return proof;
         return ok(await updateActivation(tx, tenantId, row, { ...input, at: proof.value }, {
           kind: 'host_verified', actorKind: 'direct_owner',
         }, (at) => ({ pendingHostVerifiedAt: at, hostProofMethod: 'dns_txt' })));
       }),
-    attestHost: (tenantId, id, input) => withPendingClient(db, tenantId, id, async (tx, row) => {
+    attestHost: (tenantId, id, input) => withPendingClient(db, tenantId, id, async (tx, row, workspace) => {
       if (!input.attestationEnabled) return err('attestation_disabled');
+      const refusal = await validateActivationHost(tx, workspace, row.redirectHost, input.allowedHosts);
+      if (refusal !== null) return err(refusal);
       const client = await updateActivation(tx, tenantId, row, input, {
         kind: 'host_attested', actorKind: 'platform_owner', detail: input.reason,
       }, (at) => ({ ...clearedHostProof, pendingHostVerifiedAt: at, hostProofMethod: 'operator_attested' }));

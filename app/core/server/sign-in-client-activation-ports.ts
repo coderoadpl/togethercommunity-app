@@ -56,8 +56,11 @@ export interface SignInClientActivationRepository {
     allowedHosts: SignInClientHosts;
     challengeHash: string;
   }): Promise<Activation>;
-  checkActivation(tenantId: string, id: string, input: TimedMutation<DirectOwnerMutation>, checkDns: CheckDns): Promise<Activation>;
+  checkActivation(tenantId: string, id: string, input: TimedMutation<DirectOwnerMutation> & {
+    allowedHosts: SignInClientHosts;
+  }, checkDns: CheckDns): Promise<Activation>;
   attestHost(tenantId: string, id: string, input: PlatformOwnerMutation & {
+    allowedHosts: SignInClientHosts;
     attestationEnabled: boolean;
     reason: string;
   }): Promise<Activation>;

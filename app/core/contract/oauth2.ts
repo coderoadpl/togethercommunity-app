@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parsedUrl } from '#core/domain/web-address.js';
 
 import { OAUTH2_ACCESS_TOKEN_LIFETIME_SECONDS, OAUTH2_AUTHORIZE_PATH, OAUTH2_ISSUER_PATH, oauth2ErrorSchema, oauth2ScopeParamSchema, oauth2ScopesSchema } from '#core/domain/oauth2.js';
 import { signInClientHostSchema, signInClientNameSchema } from '#core/domain/sign-in-client.js';
@@ -33,7 +34,7 @@ export type OAuth2ConsentDecision = z.input<typeof oauth2ConsentDecisionInputSch
 export const oauth2ConsentDecisionInputSchema = z.object({ decision: z.enum(['allow', 'deny']) }).strict();
 export const oauth2ConsentDecisionOutputSchema = z.object({
   redirectTo: z.string().refine((value) => {
-    const url = URL.parse(value);
+    const url = parsedUrl(value);
     return url?.protocol === 'https:' && url.username === '' && url.password === '' && url.hash === '';
   }),
 }).strict();
@@ -49,7 +50,7 @@ export const oauth2TokenOutputSchema = z.object({
 export const oauth2UserinfoOutputSchema = z.object({
   sub: z.string().regex(/^u_[A-Za-z0-9_-]{22}$/u),
   name: z.string().optional(),
-  picture: z.string().refine((picture) => URL.parse(picture)?.protocol === 'https:').optional(),
+  picture: z.string().refine((picture) => parsedUrl(picture)?.protocol === 'https:').optional(),
   email: z.string().email().optional(),
   email_verified: z.literal(true).optional(),
 }).strict().refine((claims) => (claims.email === undefined) === (claims.email_verified === undefined));

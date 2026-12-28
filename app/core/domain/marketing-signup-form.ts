@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parsedUrl } from './web-address.js';
 
 import { normalizeEmail } from './email.js';
 import { consentDefinitionVersionSchema } from './marketing-email.js';
@@ -7,11 +8,14 @@ import { marketingTagsSchema } from './marketing-contact.js';
 export const marketingSignupFormSlugSchema = z.string().trim().min(1).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 
 const httpsUrlSchema = z.string().url().max(2000).refine((value) => {
-  if (!URL.canParse(value)) return false;
-  const url = new URL(value);
+  const url = parsedUrl(value);
+  if (url === null) return false;
   return url.protocol === 'https:' && url.username === '' && url.password === '';
 }, 'A HTTPS URL without credentials is required');
-const allowedOriginSchema = httpsUrlSchema.refine((value) => URL.canParse(value) && new URL(value).origin === value && !new URL(value).hostname.includes('*'), 'An exact HTTPS origin is required');
+const allowedOriginSchema = httpsUrlSchema.refine((value) => {
+  const url = parsedUrl(value);
+  return url !== null && url.origin === value && !url.hostname.includes('*');
+}, 'An exact HTTPS origin is required');
 
 const marketingSignupFormSuccessTextSchema = z.object({
   pl: z.string().trim().min(1).max(500),

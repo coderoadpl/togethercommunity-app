@@ -580,7 +580,7 @@ export const renderLegalDocumentPage = (input: {
   return renderPage({ nonce: input.nonce, brand: input.brand, language: input.language, path: null, title: input.title, eyebrow: t.legalEyebrow, body, testId: 'hosted-legal-document' });
 };
 
-const submitPendingScript = "(()=>{const form=document.querySelector('form[data-pending-label]');const button=form&&form.querySelector('button[type=\"submit\"]');if(!form||!button)return;const label=button.textContent;form.addEventListener('submit',(event)=>{if(form.dataset.pending==='true'){event.preventDefault();return;}form.dataset.pending='true';button.setAttribute('aria-busy','true');button.textContent=form.dataset.pendingLabel||label;setTimeout(()=>{button.disabled=true;},0);});window.addEventListener('pageshow',(event)=>{if(!event.persisted)return;delete form.dataset.pending;button.disabled=false;button.removeAttribute('aria-busy');button.textContent=label;});})();";
+export const submitPendingScript = "(()=>{const form=document.querySelector('form[data-pending-label]');const button=form&&form.querySelector('button[type=\"submit\"]');if(!form||!button)return;const label=button.textContent;form.addEventListener('submit',(event)=>{if(form.dataset.pending==='true'){event.preventDefault();return;}form.dataset.pending='true';button.setAttribute('aria-busy','true');button.textContent=form.dataset.pendingLabel||label;setTimeout(()=>{button.disabled=true;},0);});window.addEventListener('pageshow',(event)=>{if(!event.persisted)return;delete form.dataset.pending;button.disabled=false;button.removeAttribute('aria-busy');button.textContent=label;});})();";
 
 export const renderConfirmationPage = (input: {
   nonce: string;
@@ -657,7 +657,7 @@ export interface SignupFormValues {
   displayName: string;
 }
 
-const focusAlertScript = "document.getElementById('signup-error')?.focus();";
+export const focusAlertScript = "document.getElementById('signup-error')?.focus();";
 
 const valueAttribute = (value: string): string => value === '' ? '' : ` value="${escapeHtml(value)}"`;
 

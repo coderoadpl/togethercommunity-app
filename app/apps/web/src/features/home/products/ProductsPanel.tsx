@@ -168,8 +168,8 @@ export const ProductsPanel = () => {
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const query = useDebouncedValue(search);
-  const visibleProducts = (products.data?.products ?? [])
-    .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))
+  const visibleProducts = [...(products.data?.products ?? [])]
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .filter((product) => matchesQuery(query, product.title))
     .filter((product) => statusFilter === 'all' || (statusFilter === 'published' ? product.published : !product.published))
     .filter((product) => typeFilter === 'all' || product.type === typeFilter);

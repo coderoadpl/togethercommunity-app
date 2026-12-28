@@ -9779,12 +9779,18 @@ describe('anonymous public surface routes', () => {
       const verdicts = await Promise.all(memberRoutes.map(async (route) => {
         const target = activationRouteLabels.has(routeLabel(route)) ? enabledApp : app;
         const response = await withoutSession(target, route);
-        const body = errorCodeSchema.safeParse(await response.json());
+        const payload: unknown = await response.json();
+        if (route.path.startsWith('/api/platform/sign-in-clients/')) {
+          expect(response.status, routeLabel(route)).toBe(404);
+          expect(payload, routeLabel(route)).toEqual(dormantActivationError);
+          return `${route.method} ${route.path} issuer boundary`;
+        }
+        const body = errorCodeSchema.safeParse(payload);
         return `${route.method} ${route.path} ${response.status} ${body.success ? body.data.error.code : 'ok'}`;
       }));
 
       expect(memberRoutes.length).toBeGreaterThan(150);
-      expect(verdicts.filter((verdict) => !verdict.endsWith('401 unauthorized'))).toEqual([]);
+      expect(verdicts.filter((verdict) => !verdict.endsWith('401 unauthorized') && !verdict.endsWith('issuer boundary'))).toEqual([]);
     });
 
     it('varies every anonymous surface on the tenant and keeps hits and misses cached honestly', async () => {
@@ -12171,6 +12177,11 @@ describe('impersonation HTTP surface', () => {
         ? { ...actorHeaders, [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' }
         : actorHeaders;
       const response = await target.request(path, { method: route.method, headers: requestHeaders });
+      if (path.startsWith('/api/platform/sign-in-clients/')) {
+        expect(response.status, `${route.method} ${path}`).toBe(404);
+        expect(await response.json(), `${route.method} ${path}`).toEqual(dormantActivationError);
+        continue;
+      }
       expect(response.status, `${route.method} ${path}`).toBe(403);
       expect(await response.json(), `${route.method} ${path}`).toMatchObject({
         error: { code: 'impersonation_read_only' },

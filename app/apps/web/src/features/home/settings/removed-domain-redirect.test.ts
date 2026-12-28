@@ -18,6 +18,26 @@ describe('isOnDomain', () => {
 });
 
 describe('resolveRemovedDomainRedirect', () => {
+  it('accepts and refuses destinations without newer URL APIs', () => {
+    const descriptors = ['canParse', 'parse'].map((name) => [name, Object.getOwnPropertyDescriptor(URL, name)] as const);
+    try {
+      for (const [name] of descriptors) Object.defineProperty(URL, name, { configurable: true, value: undefined });
+      expect(URL.canParse).toBeUndefined();
+      expect(URL.parse).toBeUndefined();
+      expect(resolveRemovedDomainRedirect(current, removedDomain, 'https://academy.example'))
+        .toBe('https://academy.example/panel/settings?source=studio#domains');
+      expect(resolveRemovedDomainRedirect(current, removedDomain, 'http://acme.localhost:48900'))
+        .toBe('http://acme.localhost:48900/panel/settings?source=studio#domains');
+      for (const origin of ['invalid', 'http://academy.example', 'https://name:password@academy.example', 'https://academy.example/path']) {
+        expect(resolveRemovedDomainRedirect(current, removedDomain, origin)).toBeNull();
+      }
+    } finally {
+      for (const [name, descriptor] of descriptors) {
+        if (descriptor !== undefined) Object.defineProperty(URL, name, descriptor);
+        else Reflect.deleteProperty(URL, name);
+      }
+    }
+  });
   it.each([
     'https://academy.example',
     'https://acme.together.example',

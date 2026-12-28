@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parsedUrl } from '#core/domain/web-address.js';
 
 import {
   SIGN_IN_CLIENT_HOST_CHALLENGE_PREFIX,
@@ -31,7 +32,7 @@ const platformPendingClientSchema = z.object({
   name: signInClientNameSchema,
   redirectUris: signInClientRedirectUrisSchema,
   hostProofMethod: signInClientHostProofMethodSchema,
-}).strict().refine((client) => client.redirectUris.every((uri) => URL.parse(uri)?.hostname === client.redirectHost));
+}).strict().refine((client) => client.redirectUris.every((uri) => parsedUrl(uri)?.hostname === client.redirectHost));
 
 export const platformSignInClientsPendingOutputSchema = z.object({ clients: z.array(platformPendingClientSchema) }).strict();
 export const platformSignInClientAttestHostBodySchema = z.object({ reason: signInClientHostAttestationReasonSchema }).strict();

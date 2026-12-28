@@ -45,13 +45,15 @@ exchange. Validate the ID token against discovery and JWKS, including the
 signature, issuer, client ID audience, expiry and nonce. The single-use code
 expires after 60 seconds; ID and access tokens expire after 10 minutes.
 
-The token endpoint allows 5 failed client authentications per
-`client_id` and trusted source IP per minute. It checks the failure count
-before verification and counts failures after verification. Concurrent
-requests can exceed the failure limit, but the limit of 30 requests per
-`client_id` and source IP per minute bounds that overshoot. A throttled token
-request returns HTTP 429 with the OAuth error `temporarily_unavailable`,
-`Retry-After`, and `Cache-Control: no-store`.
+The token endpoint verifies the client secret first and then applies a limit.
+Failed client authentications are limited to 5 per minute for each `client_id`
+and trusted source IP, and to 30 per minute for each `client_id` across source
+IPs. An authenticated client may make 1,000 token requests per minute across
+source IPs, including requests that end in `invalid_grant`. Failures do not use
+up that budget, and a correct secret is accepted even after the failure limits
+are reached; the secret, generated from 256 random bits, is what resists
+guessing. A throttled token request returns HTTP 429 with the OAuth error
+`temporarily_unavailable`, `Retry-After`, and `Cache-Control: no-store`.
 
 | Scope | Claims disclosed in the ID token and UserInfo |
 | --- | --- |

@@ -22,6 +22,7 @@ import {
   signInClientActivationRequestOutputSchema,
 } from './sign-in-client-activation.js';
 import { PLATFORM_SIGN_IN_CLIENT_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES } from './sign-in-clients.js';
+import { tenantListOutputSchema } from './routes.js';
 
 const at = '2026-12-11T08:00:00.000Z';
 const id = `sc_${'a'.repeat(22)}`;
@@ -32,6 +33,53 @@ const pending = {
   id, redirectHost, redirectUris, name, credentialVersion: 1, state: 'pending_activation',
   createdAt: at, updatedAt: at, secretExpiresAt: at, secretRotatedAt: null, retiredAt: null, activatedAt: null,
 };
+
+it('preserves a public issuer origin in workspace listings without accepting a path or credentials', () => {
+  const listing = { tenants: [], canCreateTenant: false, oidcProviderEnabled: true, oidcIssuerOrigin: 'https://issuer.example.test' };
+  expect(tenantListOutputSchema.parse(listing).oidcIssuerOrigin).toBe(listing.oidcIssuerOrigin);
+  for (const oidcIssuerOrigin of ['invalid', 'https://issuer.example.test/api/oauth2', 'https://account:password@issuer.example.test', 'ftp://issuer.example.test']) {
+    expect(tenantListOutputSchema.safeParse({ ...listing, oidcIssuerOrigin }).success).toBe(false);
+  }
+});
+
+it('validates workspace listings without the newer URL.parse API', () => {
+  const descriptor = Object.getOwnPropertyDescriptor(URL, 'parse');
+  try {
+    Reflect.deleteProperty(URL, 'parse');
+    expect('parse' in URL).toBe(false);
+    const listing = { tenants: [], canCreateTenant: false, oidcProviderEnabled: true, oidcIssuerOrigin: 'https://issuer.example.test' };
+    expect(tenantListOutputSchema.parse(listing).oidcIssuerOrigin).toBe(listing.oidcIssuerOrigin);
+    expect(tenantListOutputSchema.safeParse({ ...listing, oidcIssuerOrigin: 'https://issuer.example.test/api/oauth2' }).success).toBe(false);
+    expect(tenantListOutputSchema.safeParse({ ...listing, oidcIssuerOrigin: 'invalid' }).success).toBe(false);
+  } finally {
+    if (descriptor !== undefined) Object.defineProperty(URL, 'parse', descriptor);
+  }
+});
+
+it('validates sign-in clients and consent responses without newer URL functions', () => {
+  const descriptors = ['canParse', 'parse'].map((key) => [key, Object.getOwnPropertyDescriptor(URL, key)] as const);
+  try {
+    for (const [key] of descriptors) Object.defineProperty(URL, key, { configurable: true, value: undefined });
+    expect(URL.canParse).toBeUndefined();
+    expect(URL.parse).toBeUndefined();
+    const client = { id, workspaceSlug: 'acme', redirectHost, redirectUris, name, hostProofMethod: 'dns_txt' };
+    expect(platformSignInClientsPendingOutputSchema.parse({ clients: [client] }).clients).toEqual([client]);
+    expect(platformSignInClientsPendingOutputSchema.safeParse({ clients: [{ ...client, redirectHost: 'other.example.org' }] }).success).toBe(false);
+    expect(oauth2ConsentDecisionOutputSchema.parse({ redirectTo: redirectUris[0] }).redirectTo).toBe(redirectUris[0]);
+    for (const redirectTo of ['invalid', 'http://client.example.org/callback', 'https://user:password@client.example.org/callback', 'https://client.example.org/callback#fragment']) {
+      expect(oauth2ConsentDecisionOutputSchema.safeParse({ redirectTo }).success).toBe(false);
+    }
+    const claims = { sub: `u_${'a'.repeat(22)}`, picture: 'https://example.org/avatar.png' };
+    expect(oauth2UserinfoOutputSchema.parse(claims)).toEqual(claims);
+    expect(oauth2UserinfoOutputSchema.safeParse({ ...claims, picture: 'invalid' }).success).toBe(false);
+    expect(oauth2UserinfoOutputSchema.safeParse({ ...claims, picture: 'http://example.org/avatar.png' }).success).toBe(false);
+  } finally {
+    for (const [key, descriptor] of descriptors) {
+      if (descriptor !== undefined) Object.defineProperty(URL, key, descriptor);
+      else Reflect.deleteProperty(URL, key);
+    }
+  }
+});
 
 it('pins the discovery, authorization, consent, token and userinfo paths and verbs', () => {
   expect(Object.values(OAUTH2_ROUTES).map(({ method, path }) => `${method} ${path}`)).toEqual([

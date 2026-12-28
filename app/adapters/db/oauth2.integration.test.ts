@@ -584,8 +584,8 @@ const seedActivation = async (tx: Db) => {
   const creator = await seedIdentity(tx);
   const operator = await seedIdentity(tx);
   const client = await seedClient(tx, tenantId, false);
-  const owner = (at = now) => ({ ...stamp(at), actorUserId: creator.userId, clock: { nowIso: () => at } });
-  const operation = (at = now) => ({ ...stamp(at), actorUserId: operator.userId, actorEmail: operator.email, auditId: nextId(), environment: 'staging' });
+  const owner = (at = now) => ({ ...stamp(at), actorUserId: creator.userId, clock: { nowIso: () => at }, allowedHosts: client.allowedHosts });
+  const operation = (at = now) => ({ ...stamp(at), actorUserId: operator.userId, actorEmail: operator.email, auditId: nextId(), environment: 'staging', allowedHosts: client.allowedHosts });
   const approval = (at = oneMinuteLater) => ({
     ...operation(at), allowedHosts: client.allowedHosts, attestationEnabled: true, selfApprovalAllowed: false,
     authenticatedAt: now, clock: { nowIso: () => at },

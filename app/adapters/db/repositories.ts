@@ -1,3 +1,4 @@
+import { domainOwnershipVerifiedAt, expiredPendingDomainCondition, expirePendingDomain, recordDomainOwnership } from './tenant-domain-expiry.js';
 import { createSurfaceAssignmentRepository, lockSurfaceWorkspace, reconcileSurfaceAssignments } from './surface-assignment-repository.js';
 import { cancelOwnedQueuedSends, eraseMemberSendSubjects, markOwnerSendsRedacted, markSendsByAddressOrConsent } from './email-send-erasure.js';
 import { failPendingFreeCheckoutsOfErasedBuyer } from './free-checkout-fulfilment-erasure.js';
@@ -4756,10 +4757,12 @@ const domainWriteCondition = (expected: Parameters<TenantDomainRepository['patch
     eq(tenantDomains.verified, false),
   );
 
+const tenantDomainColumns = () => ({ ...getTableColumns(tenantDomains), ownershipVerifiedAt: domainOwnershipVerifiedAt });
+
 export const createTenantDomainRepository = (db: Db): TenantDomainRepository => ({
   findByDomain: async (domain) => {
     const rows = await db
-      .select()
+      .select(tenantDomainColumns())
       .from(tenantDomains)
       .where(and(eq(tenantDomains.domain, domain), eq(tenantDomains.verified, true)))
       .limit(1);
@@ -4767,7 +4770,7 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
   },
   findAnyByDomain: async (domain) => {
     const rows = await db
-      .select()
+      .select(tenantDomainColumns())
       .from(tenantDomains)
       .where(eq(tenantDomains.domain, domain))
       .limit(1);
@@ -4778,29 +4781,47 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
       .map(toTenantDomain),
   listByTenant: async (tenantId) =>
     (await db
-      .select()
+      .select(tenantDomainColumns())
       .from(tenantDomains)
       .where(eq(tenantDomains.tenantId, tenantId))
       .orderBy(tenantDomains.domain)).map(toTenantDomain),
-  insert: async (tenantId, domain) => {
-    const rows = await db
+  insert: async (tenantId, domain, expiry) => db.transaction(async (tx) => {
+    if (expiry !== undefined) {
+      const [previous] = await tx.select({ id: tenantDomains.id, tenantId: tenantDomains.tenantId }).from(tenantDomains)
+        .where(eq(tenantDomains.domain, domain.domain));
+      if (previous !== undefined) await expirePendingDomain(tx, previous.tenantId, previous.id, expiry);
+    }
+    const rows = await tx
       .insert(tenantDomains)
       .values({ ...domain, tenantId })
       .onConflictDoNothing({ target: tenantDomains.domain })
       .returning();
     return rows[0] === undefined ? null : toTenantDomain(rows[0]);
+  }, { isolationLevel: 'read committed' }),
+  expirePending: (tenantId, id, change) => db.transaction(
+    (tx) => expirePendingDomain(tx, tenantId, id, change), { isolationLevel: 'read committed' }),
+  listExpiredPending: async (at, limit) => (await db.select(tenantDomainColumns()).from(tenantDomains)
+    .where(expiredPendingDomainCondition(at)).orderBy(tenantDomains.createdAt, tenantDomains.id).limit(limit)).map(toTenantDomain),
+  listExpiredDomains: async (tenantId, limit) => {
+    const rows = await db.select({ domain: tenantDomainEvents.domain, at: sql<string>`max(${tenantDomainEvents.at})`.as('at') })
+      .from(tenantDomainEvents).where(and(eq(tenantDomainEvents.tenantId, tenantId),
+        eq(tenantDomainEvents.kind, 'domain_removed'), eq(tenantDomainEvents.detail, 'pending_expired')))
+      .groupBy(tenantDomainEvents.domain).orderBy(sql`max(${tenantDomainEvents.at}) desc`, tenantDomainEvents.domain).limit(limit);
+    return rows.map(({ domain }) => domain);
   },
-  patch: async (tenantId, id, { records, ...patch }, expected) => {
-    const rows = await db
+  patch: async (tenantId, id, { records, ownershipVerifiedAt, ...patch }, expected) => db.transaction(async (tx) => {
+    const rows = await tx
       .update(tenantDomains)
       .set({
         ...patch,
+        ...(ownershipVerifiedAt === undefined ? {} : { ownershipVerifiedAt: sql`coalesce(${tenantDomains.ownershipVerifiedAt}, ${ownershipVerifiedAt}::timestamptz)` }),
         ...(records === undefined || expected !== undefined ? {} : { records: mergedRecordsSql(records) }),
       })
       .where(and(eq(tenantDomains.tenantId, tenantId), eq(tenantDomains.id, id), domainWriteCondition(expected)))
       .returning();
+    if (rows[0] !== undefined) await recordDomainOwnership(tx, rows[0]);
     return rows[0] === undefined ? null : toTenantDomain(rows[0]);
-  },
+  }, { isolationLevel: 'read committed' }),
   markVerified: async (tenantId, id, { records, ...patch }, event, expected) => db.transaction(async (tx) => {
     if (!await lockSurfaceWorkspace(tx, tenantId)) return null;
     const rows = await tx
@@ -4854,7 +4875,7 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
       ))
       .as('ranked');
     const rows = await db
-      .select({ domain: tenantDomains })
+      .select({ domain: tenantDomainColumns() })
       .from(tenantDomains)
       .innerJoin(ranked, eq(ranked.id, tenantDomains.id))
       .where(eq(ranked.rank, 1))

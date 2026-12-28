@@ -415,6 +415,50 @@ certificate already issued, including one issued during that window. See the
 Already verified manual and Vercel domains stay verified when DNS mode is enabled;
 remove and re-add any pending legacy domain you want to check in DNS mode.
 
+## Pending reservations expire
+
+A custom domain whose ownership has never been verified is reserved for 14 days
+from its stored `createdAt`, in every provider mode. Settings → Addresses shows
+that deadline. A successful ownership proof ends this expiry rule permanently,
+including a DNS TXT proof whose HTTP routing proof has not passed yet. Stored
+ownership timestamps, prior activation timestamps and legacy provider ownership
+also protect the reservation; a later routing, certificate or DNS failure never
+makes a previously proved domain available this way.
+
+At the deadline itself, another workspace can add the name without waiting for
+the scheduler. The old workspace lock and domain row lock serialize expiry with
+verification and removal. Deletion, surface-assignment cleanup and their events,
+the old workspace's `domain_removed` event with `detail = 'pending_expired'`, and
+the replacement row commit together. A verification that wins the lock protects
+the domain; one that loses cannot update the replacement attachment.
+
+The scheduled check removes at most 25 expired reservations per run, including
+in manual mode, before checking pending domains. An owner check also removes an
+expired reservation instead of verifying it. Until cleanup, an expired row may
+still be listed, but its displayed deadline has passed and another workspace can
+claim it immediately. Addresses shows up to six recently expired names from the
+workspace's own audit trail, with instructions to add them again. A new DNS
+attachment has a new identifier, token and verification checklist; an old proof
+cannot activate it. A held-name refusal never identifies another workspace or
+its deadline and says only that an unverified reservation may become free later.
+
+Pending domains cannot route requests, become sign-in origins, admit certificates
+or be assigned to surfaces. Expiry nevertheless clears stale assignments and
+invalidates the committing process's surface cache; other processes retain the
+existing 60-second cache limit. Storage CORS and certificate caches never admit a
+pending reservation. Expiry does not change independent sign-in client records,
+whose host proof is separate. A Vercel project attachment belongs to the
+installation, not the workspace: expiry does not detach it by hostname, which
+could detach a new claim. A subsequent add reuses it and still starts pending.
+
+No schema or index changes are needed. An older server still honours the same
+unique hostname and cannot overwrite a replacement; rollback simply stops
+scheduled expiry and immediate reclamation on that server. Partial ownership
+proofs are also recorded in append-only `domain_ownership_verified` events, keyed
+by attachment id, so an older server clearing a DNS observation does not erase
+the proof used by a newer server. Older clients ignore the optional routing
+fields `heldUntil` and `expiredCustomDomains`; newer clients accept their absence.
+
 ## Vercel mode
 
 1. The owner types a domain and presses **Add domain**. The platform
@@ -852,15 +896,15 @@ writes it again only if its source is not reserved.
 - domains must have at least two labels and no label longer than 63 characters;
   the total is limited to 253 characters, including the `_together.` prefix in DNS mode;
 - IP addresses and names ending in an all-numeric label are refused;
-- a pending domain holds the name against every other workspace until it is
-  removed, so a workspace that adds a domain it does not own blocks the real
-  owner. There is no automatic expiry yet; the platform operator deletes the
-  stale row (`DELETE FROM tenant_domains WHERE domain = '…' AND verified = false`)
-  after checking who controls the name.
+- a domain without any verified ownership holds the name for 14 days from
+  creation; at that boundary a new add can reclaim it atomically, and scheduled
+  checks also remove expired reservations in batches of at most 25;
+- a domain whose ownership was ever verified does not expire by this rule.
 
 Every add, verification and removal is appended to `tenant_domain_events`,
-which is never updated or deleted. The table is evidence for the platform
-operator and has no in-app reader; it is queried directly:
+which is never updated or deleted. Addresses reads only the workspace's recent
+expiry removals. The complete trail is evidence for the platform operator and
+can be queried directly:
 
 ```sql
 SELECT at, kind, domain, actor_user_id, detail FROM tenant_domain_events
@@ -934,7 +978,7 @@ the approval within 60 seconds. Change any other assignment afterwards with
 `tenant surfaces set <role> <domain>` or `tenant surfaces clear <role>`, not in
 SQL, so the role checks, the events and the cache clearing apply.
 
-Do not use SQL to approve a DNS-mode attachment. Scheduled checks do no work
-in manual mode. For unrelated custom hostnames, the bundled Caddy configuration
+Do not use SQL to approve a DNS-mode attachment. Scheduled checks in manual
+mode only remove expired reservations; they do not verify DNS. For unrelated custom hostnames, the bundled Caddy configuration
 requires a verified row at the private `/internal/domain-check` endpoint before
 issuing a certificate.

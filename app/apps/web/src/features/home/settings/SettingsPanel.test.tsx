@@ -412,6 +412,26 @@ describe('SettingsPanel information architecture', () => {
       .toHaveAttribute('href', '/panel/settings/redirects');
   });
 
+  it.each([{ language: 'en', t: en }, { language: 'pl', t: pl }] as const)(
+    'shows reservation deadlines and expired-domain recovery in $language', async ({ language, t }) => {
+      const host = 'pending.example.net';
+      const expired = 'expired.example.net';
+      const heldUntil = '2026-09-15T00:00:00.000Z';
+      renderPanel(EMPTY_SETTINGS, true, [], [], null, { language, routing: {
+        ...initialRouting(),
+        customDomains: [{ ...customDomainEntry({ domain: host, status: 'pending-dns' }), heldUntil }],
+        expiredCustomDomains: [expired],
+      } });
+      const deadline = await screen.findByTestId(`tenant-domain-held-until-${host}`);
+      expect(deadline.textContent).toContain('2026');
+      const notice = await screen.findByTestId(`tenant-domain-expired-${expired}`);
+      expect(notice).toHaveTextContent(t.tenantDomains.expired({ domain: expired }));
+      expect(screen.queryByTestId(`tenant-domain-${expired}`)).not.toBeInTheDocument();
+      expect(screen.getByTestId('tenant-domain-input')).toBeEnabled();
+      expect(screen.getByTestId('tenant-domain-add')).toHaveTextContent(t.tenantDomains.add);
+    },
+  );
+
   it('keeps verified ownership beside pending routing and collapses active records', async () => {
     renderPanel();
     await screen.findByTestId('tenant-domain-check-new.acme.example');

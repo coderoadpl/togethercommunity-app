@@ -2787,7 +2787,10 @@ export interface TenantDomainRepository {
   findAnyByDomain(domain: string): Promise<TenantDomain | null>;
   listVerifiedDomains(): Promise<TenantDomain[]>;
   listByTenant(tenantId: string): Promise<TenantDomain[]>;
-  insert(tenantId: string, domain: TenantDomain): Promise<TenantDomain | null>;
+  insert(tenantId: string, domain: TenantDomain, expiry?: { at: string; eventId: string }): Promise<TenantDomain | null>;
+  expirePending(tenantId: string, id: string, change: { at: string; eventId: string }): Promise<boolean>;
+  listExpiredPending(at: string, limit: number): Promise<TenantDomain[]>;
+  listExpiredDomains(tenantId: string, limit: number): Promise<string[]>;
   patch(
     tenantId: string,
     id: string,

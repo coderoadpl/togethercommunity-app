@@ -1,7 +1,6 @@
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import pg from 'pg';
-import { z } from 'zod';
 import * as emailDomain from '#core/domain/email-outbox.js';
 
 import { AUTH_BEARING_EMAIL_KINDS, emailOutboxPayloadSchema, emailSendError, err, internal, ok, type EmailOutboxPayload, type EmailSendFailure, type TransactionalEmailTransport } from '#core/domain/index.js';
@@ -136,20 +135,19 @@ describe('set-based provider route deferral', () => {
       captureUpdate = undefined;
       if (statement === undefined) throw new Error('Missing deferral statement');
       await client.query('begin');
-      const explained = await client.query(`explain (analyze, format json) ${statement.text}`, statement.values);
-      const parsed = z.array(z.object({ 'QUERY PLAN': z.array(z.object({ Plan: z.unknown(), 'Execution Time': z.number() })) })).parse(explained.rows);
-      const plan = parsed[0]?.['QUERY PLAN'][0];
+      type PlanNode = { 'Node Type': string; 'Actual Loops': number; Plans?: PlanNode[] };
+      const explained = await client.query<{ 'QUERY PLAN': [{ Plan: PlanNode; 'Execution Time': number }] }>(`explain (analyze, format json) ${statement.text}`, statement.values);
+      const plan = explained.rows[0]?.['QUERY PLAN'][0];
       if (plan === undefined) throw new Error('Missing execution plan');
       const lockingLoops: number[] = [];
-      const visit = (value: unknown): void => {
-        const node = z.object({ 'Node Type': z.string(), 'Actual Loops': z.number(), Plans: z.array(z.unknown()).optional() }).parse(value);
+      const visit = (node: PlanNode): void => {
         if (node['Node Type'] === 'LockRows') lockingLoops.push(node['Actual Loops']);
         node.Plans?.forEach(visit);
       };
       visit(plan.Plan);
       process.stdout.write(`route-deferral stale statistics: execution=${String(plan['Execution Time'])}ms locking-loops=${JSON.stringify(lockingLoops)}\n`);
-      const updated = await client.query(`select count(*)::integer as count from email_outbox where tenant_id = 'retry-a' and next_attempt_at = '2026-09-09T11:00:00.000Z'`);
-      expect(z.array(z.object({ count: z.number() })).parse(updated.rows)).toEqual([{ count: 10000 }]);
+      const updated = await client.query<{ count: number }>(`select count(*)::integer as count from email_outbox where tenant_id = 'retry-a' and next_attempt_at = '2026-09-09T11:00:00.000Z'`);
+      expect(updated.rows).toEqual([{ count: 10000 }]);
       expect(lockingLoops).toEqual([1]);
     } finally {
       captureUpdate = undefined;

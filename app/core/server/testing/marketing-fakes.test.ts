@@ -107,6 +107,26 @@ describe('marketing in-memory fakes', () => {
     await expect(sends.correlateBySesMessageId('tenant-1', 'ses-1')).resolves.toMatchObject({ id: 'send-1' });
   });
 
+  it.each([
+    { name: 'the same contact at a changed address', changes: { email: 'changed@example.test' }, claimed: false },
+    { name: 'another contact at the same address', changes: { contactId: 'contact-2' }, claimed: false },
+    { name: 'another contact at another address', changes: { contactId: 'contact-2', email: 'changed@example.test' }, claimed: true },
+    { name: 'an API send for the same contact', changes: { source: 'api' as const }, claimed: true },
+    { name: 'another campaign for the same contact', changes: { campaignId: 'campaign-2' }, claimed: true },
+  ])('matches broadcast address/contact uniqueness for $name', async ({ changes, claimed }) => {
+    const sends = new InMemoryCampaignSendRepository();
+    const first = { ...send(), contactId: 'contact-1', email: 'first@example.test' };
+    expect(await sends.claimRecipient('tenant-1', first)).toBe(true);
+    expect(await sends.claimRecipient('tenant-1', { ...first, ...changes, id: 'send-2' })).toBe(claimed);
+    expect(await sends.findById('tenant-1', 'send-2')).toEqual(claimed ? { ...first, ...changes, id: 'send-2' } : null);
+  });
+
+  it('permits a legacy member broadcast at a changed address without a contact identity', async () => {
+    const sends = new InMemoryCampaignSendRepository();
+    expect(await sends.claimRecipient('tenant-1', { ...send(), contactId: null })).toBe(true);
+    expect(await sends.claimRecipient('tenant-1', { ...send(), id: 'send-2', contactId: null, email: 'changed@example.test' })).toBe(true);
+  });
+
   it('pauses only the campaign run and the lease that the pause was decided for', async () => {
     const campaigns = new InMemoryCampaignRepository([{ ...campaign(), lockedBy: 'worker-2' }]);
     await campaigns.pauseRunning('tenant-1', 'campaign-1', 'Earlier worker', { workerId: 'worker-1' });

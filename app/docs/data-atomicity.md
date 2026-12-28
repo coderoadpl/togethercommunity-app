@@ -441,10 +441,11 @@ transaction's level.
   definition without taking a new snapshot: the tick reads recipients with the
   new values, but only up to the last member of the old snapshot, and a campaign
   whose old snapshot was empty finishes without sending. Rewinding a cursor can
-  revisit recipients and distort counters. Send uniqueness is per campaign and
-  address, with an additional contact-ID constraint for contact broadcasts; it
-  is not per person or member ID. After a legacy member's address changes and
-  the new address receives consent, an explicit cursor rewind can create another
+  revisit recipients and distort counters. Broadcast send uniqueness is per
+  campaign and address, with an additional contact-ID constraint; both apply
+  only to `source = 'broadcast'`. Neither is per person or member ID. After a
+  legacy member's address changes and the new address receives consent, an
+  explicit cursor rewind can create another
   send record, outbox entry and delivery for that member. Staff pause, resume
   and cancellation do not copy cursor fields; intentional draft and scheduling
   resets still clear their pre-run cursor fields.
@@ -1711,11 +1712,19 @@ new purchase and is fulfilled normally.
 ## Checkout continuations and repeated free requests
 
 The checkout Pay button and the continuation after a parcel-locker lookup use
-one readiness predicate on each page. The held continuation is invalidated in a
-layout effect when the committed request, delivery selection or readiness
-changes, and on unmount, before passive effects run. This prevents a stale
-lookup from starting payment after the offer sells out or while a payment-mode
-change is pending. It is a browser guard, not server-side request deduplication.
+one readiness predicate on each page. Readiness requires successful offer and
+payment-configuration queries as well as the page's other visible-form loading,
+price, delivery and payment conditions. A failed refresh with cached data is
+not ready. The held continuation is invalidated in a layout effect when the
+page's committed request key or selected pickup-point code changes, readiness
+becomes false, or the component unmounts, before passive effects run. The single
+checkout uses its full purchase key, including the resolved return URL; the cart
+key includes its submitted request and return URL. Request keys compare their
+represented values, including the single checkout's normalized buyer address,
+not every raw input spelling. `pagehide` also ends the hold when the component
+survives in the back-forward cache. A new press after return may start checkout;
+the old lookup alone cannot. These are browser continuation guards, not
+server-side request deduplication or cancellation of a session already started.
 
 Returning with browser Back releases the checkout submission guard, including
 a free order. Identical repeated free single-product and cart requests, even
@@ -1724,9 +1733,9 @@ checkout snapshots, free fulfilment event IDs and orders. Free fulfilment is
 idempotent for a stored event ID, not for the browser attempt. The paid attempt
 repository advances its generation on each claim and fences provider sessions;
 its provider-only fields do not persist a free request's original result.
-This change adds no migration or free-attempt result binding, so that limitation
-remains. Giving only the event a deterministic ID would not make the earlier
-consent, coupon and stock-reservation preparation idempotent.
+There is no durable binding from a browser attempt to its original free result.
+Giving only the event a deterministic ID would not make the earlier consent,
+coupon and stock-reservation preparation idempotent.
 
 ## Sales links and order lines
 

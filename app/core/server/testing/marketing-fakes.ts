@@ -831,7 +831,8 @@ export class InMemoryCampaignSendRepository implements CampaignSendRepository {
     if (!sameTenant(tenantId, send) || this.rows.some((row) => row.id === send.id)) return false;
     if (send.source === 'broadcast' && send.campaignId !== null && this.rows.some((row) =>
       row.source === 'broadcast' &&
-      row.tenantId === tenantId && row.campaignId === send.campaignId && row.email === normalizeEmail(send.email)
+      row.tenantId === tenantId && row.campaignId === send.campaignId &&
+      (row.email === normalizeEmail(send.email) || (send.contactId != null && row.contactId === send.contactId))
     )) return false;
     this.rows.push(structuredClone(send));
     if (this.events !== undefined) {

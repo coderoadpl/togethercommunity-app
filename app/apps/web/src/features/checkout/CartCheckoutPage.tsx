@@ -447,7 +447,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     }
     setInlineError(null);
   }, [checkoutRequestKey, checkoutSession, inline]);
-  const checkoutReady = allReady && currency !== null && delivery.status !== 'incomplete' && !testSession.isPending &&
+  const checkoutReady = paymentConfig.isSuccess && offers.every(({ offer }) => offer.isSuccess) &&
+    allReady && currency !== null && delivery.status !== 'incomplete' && !testSession.isPending &&
     !checkoutSession.isPending && !inline.confirming && !couponResolving && !(testEnabled && payableCents === 0) &&
     (payableCents === 0 || stripeConfigured);
   const lockerHold = useLockerHold({

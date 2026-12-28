@@ -277,6 +277,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   useSuppressGlobalChrome();
   const catalogue = useQuery(actions.publicOffer);
   const [lines, setLines] = useState(initialLines);
+  const sourceRefreshCount = useRef(0);
+  const [sourceRefreshPending, setSourceRefreshPending] = useState(false);
   const paymentConfig = useQuery(actions.publicPaymentConfig);
   const mapIdentity = useHostSession({ enabled: paymentConfig.data?.furgonetkaMap !== undefined });
   const testSession = useMutation({
@@ -304,7 +306,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const [inlineError, setInlineError] = useState<string | null>(null);
   const inline = useInlineCheckoutAttempt();
 
-  const cartSources = lines.map(({ productId }) => offers.find((entry) => entry.productId === productId)?.offer ?? catalogue);
+  const sourceForProduct = (productId: string) => offers.find((entry) => entry.productId === productId)?.offer ?? catalogue;
+  const cartSources = lines.map(({ productId }) => sourceForProduct(productId));
   const catalogueData = availableOfferData(catalogue);
   const productsById = new Map(offers.flatMap(({ productId, offer }) => {
     const product = availableOfferData(offer)?.products.find((candidate) => candidate.id === productId);
@@ -416,7 +419,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     ...(appliedCoupon === undefined ? {} : { couponCode }),
   });
   const startCheckout = () => {
-    if (inlineSessionRequestKey.current !== null) return;
+    if (inlineSessionRequestKey.current !== null || sourceRefreshCount.current > 0) return;
     const code = checkoutState.pickupPointCode;
     paymentRedirect.forget();
     inlineSessionRequestKey.current = checkoutRequestKey;
@@ -449,7 +452,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     }
     setInlineError(null);
   }, [checkoutRequestKey, checkoutSession, inline]);
-  const checkoutReady = paymentConfig.isSuccess && cartSources.every((source) => source.isSuccess) &&
+  const checkoutReady = !sourceRefreshPending && paymentConfig.isSuccess && cartSources.every((source) => source.isSuccess && !source.isFetching) &&
     allReady && currency !== null && delivery.status !== 'incomplete' && !testSession.isPending &&
     !checkoutSession.isPending && !inline.confirming && !couponResolving && !(testEnabled && payableCents === 0) &&
     (payableCents === 0 || stripeConfigured);
@@ -464,6 +467,15 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
 
   const changeLines = (next: readonly CartLine[]) => {
     if (inline.confirming) return;
+    const addedSources = [...new Set(next.map(({ productId }) => sourceForProduct(productId)))].filter((source) => !cartSources.includes(source));
+    if (addedSources.length > 0) {
+      sourceRefreshCount.current += 1;
+      setSourceRefreshPending(true);
+      void Promise.allSettled(addedSources.map((source) => source.refetch())).then(() => {
+        sourceRefreshCount.current -= 1;
+        setSourceRefreshPending(sourceRefreshCount.current > 0);
+      });
+    }
     const remainingConsents = new Set(next.flatMap((line) => productsById.get(line.productId)?.marketingConsents.map((entry) => entry.definitionId) ?? []));
     setMarketingConsentDefinitionIds((ids) => ids.filter((id) => remainingConsents.has(id)));
     setLines(next);
@@ -540,7 +552,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     const product = details.success ? productsById.get(details.data.productId) : undefined;
     return product === undefined ? checkoutSessionError(error, t) : t.checkout.cartStockRefusal({ title: product.title });
   };
-  const pending = checkoutSession.isPending || lockerHold.holding || inline.confirming;
+  const pending = sourceRefreshPending || checkoutSession.isPending || lockerHold.holding || inline.confirming;
 
   const payReason = blockedByLines ? t.checkout.cartPayBlockedLines
     : delivery.status !== 'incomplete' ? null
@@ -557,7 +569,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     : pending ? t.checkout.payPending : hosted ? t.checkout.goToPayment({ price }) : t.checkout.payIdle({ price });
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (payDisabled) return;
+    if (payDisabled || sourceRefreshCount.current > 0) return;
     if (inlineSessionMatches) {
       if (inlineConfirm.current === null) setInlineError(t.checkout.inlineLoading);
       else void inlineConfirm.current();

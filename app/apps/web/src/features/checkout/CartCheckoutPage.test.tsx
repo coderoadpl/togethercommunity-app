@@ -175,6 +175,59 @@ const line = (productId: string) => within(screen.getByTestId(`cart-line-${produ
 const summaryAmount = (row: 'products' | 'discount' | 'delivery' | 'vat' | 'total') => within(screen.getByTestId(`cart-summary-${row}`)).getByRole('definition');
 const summaryRows = () => within(screen.getByTestId('cart-summary')).getAllByRole('term').map((term) => `${term.textContent ?? ''} ${term.nextElementSibling?.textContent ?? ''}`);
 
+const returningSourceCases = [
+  { name: 'initial offer', original: [ebook, organizer], removed: organizer, remaining: ebook, activeRef: ebook, returningRef: organizer },
+  { name: 'catalogue', original: [ebook], removed: organizer, remaining: ebook, activeRef: ebook, returningRef: '' },
+  { name: 'initial offer after catalogue refresh', original: [ebook], removed: ebook, remaining: organizer, activeRef: '', returningRef: ebook },
+] as const;
+
+const openReturningSourceCart = async (scenario: typeof returningSourceCases[number]) => {
+  const bodies: unknown[] = [];
+  const reads: string[] = [];
+  const state: { version: number; failedRef: string | null; heldRef: string | null; barrier: Promise<void> } = {
+    version: 1, failedRef: null, heldRef: null, barrier: Promise.resolve(),
+  };
+  serve({ onSession: (body) => bodies.push(body) });
+  server.use(http.get('/api/public/offer', async ({ request }) => {
+    const ref = new URL(request.url).searchParams.get('productRef') ?? '';
+    reads.push(ref);
+    if (ref === state.heldRef) await state.barrier;
+    if (ref === state.failedRef) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Offer refresh refused' } }, { status: 500 });
+    const increase = (state.version - 1) * 100;
+    return HttpResponse.json({ ok: true, data: {
+      tenant: { slug: 'acme', name: 'Acme School', legal: {
+        termsUrl: `https://shop.example.test/terms-v${state.version}`, privacyUrl: `https://shop.example.test/privacy-v${state.version}`,
+      }, socialLinks: [{ label: 'Seller', url: `https://shop.example.test/seller-v${state.version}` }] },
+      contentVersion: state.version,
+      products: [products[ebook], products[organizer]].filter((product) => ref === '' || product.id === ref).map((product) => ({
+        ...product, vatRate: 23, priceCents: product.priceCents + increase,
+        prices: product.prices.map((price) => ({ ...price, amountCents: price.amountCents + increase })),
+      })),
+    } });
+  }));
+  const { queryClient } = renderCart(`${HOSTED_CART_PATH}?lines=${scenario.original.map((id) => `${id}.1`).join('~')}`);
+  await userEvent.type(await screen.findByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+  await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+  if (!scenario.original.some((id) => id === organizer)) {
+    await userEvent.click(await screen.findByRole('button', { name: en.checkout.addItemFor({ title: products[organizer].title }) }));
+    await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled());
+  }
+  await userEvent.click(line(scenario.removed).getByRole('button', { name: en.checkout.cartRemove({ title: products[scenario.removed].title }) }));
+  const queryKey = scenario.activeRef === '' ? actions.publicOffer.queryKey : actions.checkoutOffer(scenario.activeRef).queryKey;
+  return {
+    state, reads, bodies,
+    refreshRemaining: () => queryClient.refetchQueries({ queryKey, exact: true }),
+    add: () => screen.getByRole('button', { name: en.checkout.addItemFor({ title: products[scenario.removed].title }) }),
+    holdReturning: () => {
+      let release: () => void = () => undefined;
+      state.heldRef = scenario.returningRef;
+      state.barrier = new Promise<void>((resolve) => { release = resolve; });
+      reads.length = 0;
+      return () => { state.heldRef = null; release(); };
+    },
+  };
+};
+
 const phoneStyle = (element: Element | null, property: string) => [...document.querySelectorAll('style')]
   .flatMap((style) => [...(style.sheet?.cssRules ?? [])])
   .flatMap((rule) => rule instanceof CSSMediaRule && rule.media.mediaText.replace(/\s/gu, '') === '(min-width:0px)' ? [...rule.cssRules] : [])
@@ -1476,6 +1529,86 @@ describe('hosted cart checkout', () => {
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0]).toMatchObject({ lines: [{ productId: currentId, quantity: 1 }] });
     expect(bodies[0]).not.toHaveProperty('marketingConsentDefinitionIds');
+  });
+
+  describe.each(returningSourceCases)('reactivating $name', (scenario) => {
+    it.each(['Retry', 'refresh'] as const)('refreshes an absent source after another source changes through %s', async (refresh) => {
+      const fixture = await openReturningSourceCart(scenario);
+      if (refresh === 'Retry') {
+        fixture.state.failedRef = scenario.activeRef;
+        await act(async () => { await fixture.refreshRemaining(); });
+        const retry = await screen.findByRole('button', { name: en.common.retry });
+        fixture.state.failedRef = null;
+        fixture.state.version = 2;
+        await userEvent.click(retry);
+      } else {
+        fixture.state.version = 2;
+        await act(async () => { await fixture.refreshRemaining(); });
+      }
+      await waitFor(() => expect(screen.getByRole('link', { name: en.consent.terms })).toHaveAttribute('href', 'https://shop.example.test/terms-v2'));
+      await userEvent.click(fixture.add());
+      await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled());
+      await userEvent.click(line(scenario.remaining).getByRole('button', { name: en.checkout.cartRemove({ title: products[scenario.remaining].title }) }));
+      expect(screen.getByRole('link', { name: en.consent.terms })).toHaveAttribute('href', 'https://shop.example.test/terms-v2');
+      expect(screen.getByRole('link', { name: en.consent.privacy })).toHaveAttribute('href', 'https://shop.example.test/privacy-v2');
+      expect(screen.getByRole('link', { name: 'Seller' })).toHaveAttribute('href', 'https://shop.example.test/seller-v2');
+      expect(summaryAmount('products')).toHaveTextContent(exact(pln(products[scenario.removed].priceCents + 100)));
+      await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+      await waitFor(() => expect(fixture.bodies).toHaveLength(1));
+      expect(fixture.bodies[0]).toMatchObject({ lines: [{ productId: scenario.removed, quantity: 1 }] });
+    });
+
+    it('blocks payment during reactivation and shows Retry if its request fails', async () => {
+      const fixture = await openReturningSourceCart(scenario);
+      fixture.state.failedRef = scenario.returningRef;
+      const release = fixture.holdReturning();
+      try {
+        fireEvent.click(fixture.add());
+        expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+        await waitFor(() => expect(fixture.reads).toEqual([scenario.returningRef]));
+        expect(fixture.bodies).toEqual([]);
+      } finally {
+        release();
+      }
+      const retry = await screen.findByRole('button', { name: en.common.retry });
+      expect(screen.queryByTestId('checkout-pay-cta')).not.toBeInTheDocument();
+      expect(fixture.bodies).toEqual([]);
+      fixture.state.failedRef = null;
+      fixture.state.version = 2;
+      await userEvent.click(retry);
+      await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled());
+      await userEvent.click(line(scenario.remaining).getByRole('button', { name: en.checkout.cartRemove({ title: products[scenario.remaining].title }) }));
+      expect(screen.getByRole('link', { name: en.consent.terms })).toHaveAttribute('href', 'https://shop.example.test/terms-v2');
+      await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+      await waitFor(() => expect(fixture.bodies).toHaveLength(1));
+      expect(fixture.bodies[0]).toMatchObject({ lines: [{ productId: scenario.removed, quantity: 1 }] });
+    });
+
+    it('unblocks payment when an unchanged reactivation response settles', async () => {
+      const fixture = await openReturningSourceCart(scenario);
+      const form = screen.getByLabelText(en.checkout.emailLabel).closest('form');
+      if (form === null) throw new Error('Checkout form is missing');
+      const release = fixture.holdReturning();
+      try {
+        act(() => {
+          fireEvent.click(fixture.add());
+          fireEvent.submit(form);
+        });
+        expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+        await waitFor(() => expect(fixture.reads).toEqual([scenario.returningRef]));
+        expect(fixture.bodies).toEqual([]);
+      } finally {
+        release();
+      }
+      await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled());
+      expect(fixture.reads).toEqual([scenario.returningRef]);
+      expect(screen.getByRole('link', { name: en.consent.terms })).toHaveAttribute('href', 'https://shop.example.test/terms-v1');
+      await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+      await waitFor(() => expect(fixture.bodies).toHaveLength(1));
+      expect(fixture.bodies[0]).toMatchObject({ lines: [
+        { productId: scenario.remaining, quantity: 1 }, { productId: scenario.removed, quantity: 1 },
+      ] });
+    });
   });
 
   it.each(['initial offer', 'catalogue'] as const)('shows the unavailable-product message when the present line %s returns not_found after success', async (source) => {

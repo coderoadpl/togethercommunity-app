@@ -1,3 +1,4 @@
 [
-  "adapters/db/marketing-campaign-state.integration.test.ts"
+  "adapters/db/marketing-campaign-state.integration.test.ts",
+  "adapters/db/shop-management-key-events.integration.test.ts"
 ]

@@ -1236,7 +1236,7 @@ export interface ShopManagementKeyEventRepository {
   record(tenantId: string, event: ShopManagementKeyEvent): Promise<void>;
   list(
     tenantId: string,
-    query: { apiKeyId?: string; cursor?: string; limit: number },
+    query: { apiKeyId?: string; cursor?: string; limit: number; shopKeysOnly?: boolean },
   ): Promise<ShopManagementKeyEventPage>;
 }
 

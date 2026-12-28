@@ -24,7 +24,7 @@ const offerBody = {
       coverUrl: null,
       priceCents: 4900,
       currency: 'PLN',
-      prices: [],
+      prices: [{ id: 'price-configured', kind: 'one_time', interval: null, amountCents: 4900, currency: 'PLN' }],
     },
   ],
 };
@@ -339,6 +339,7 @@ describe('CheckoutPage', () => {
       invoiceRequested: false,
       email: 'buyer@together.dev',
       productId: 'course-1',
+      priceId: 'price-configured',
       language: 'en',
     }]);
   });
@@ -546,6 +547,7 @@ describe('CheckoutPage', () => {
       ...(invoiceRequested ? { billing: { nip: null, companyName: 'Buyer Ltd', address: 'Main Street 2', postalCode: '00-001', city: 'Warsaw', country: 'PL' } } : {}),
       email: 'buyer@together.dev',
       productId: 'course-1',
+      priceId: 'price-configured',
       language: 'en',
       termsAccepted: true,
     }]);
@@ -623,6 +625,7 @@ describe('CheckoutPage', () => {
       invoiceRequested: false,
       email: 'buyer@together.dev',
       productId: 'course-1',
+      priceId: 'price-configured',
       language: 'en',
       marketingConsentDefinitionIds: ['consent-news'],
     }]);
@@ -726,6 +729,7 @@ describe('CheckoutPage', () => {
       invoiceRequested: false,
       email: 'buyer@together.dev',
       productId: 'course-1',
+      priceId: 'price-configured',
       priceId: 'price-monthly',
       language: 'en',
     }]);
@@ -1049,7 +1053,7 @@ it('loads a direct unlisted checkout and enables a free purchase without a payme
     http.get('/api/public/offer', ({ request }) => {
       const direct = new URL(request.url).searchParams.get('productRef') === 'course-1';
       return HttpResponse.json({ ok: true, data: {
-        ...offerBody, products: direct ? [{ ...offerBody.products[0], priceCents: 0 }] : [],
+        ...offerBody, products: direct ? [{ ...offerBody.products[0], priceCents: 0, prices: [{ id: 'price-free', kind: 'one_time', interval: null, amountCents: 0, currency: 'PLN' }] }] : [],
       } });
     }),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {

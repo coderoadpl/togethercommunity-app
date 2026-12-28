@@ -2898,7 +2898,6 @@ export interface DomainProvisioner {
   readonly reaches?: (domain: string, options?: Pick<DomainProvisionerCall, 'signal'>) => Promise<Result<boolean, AppError>>;
 }
 
-/** The only persisted onboarding state; every checklist step is recomputed on read. */
 export interface OnboardingWorkspaceSignals {
   hasCourse: boolean;
   hasLesson: boolean;
@@ -2908,6 +2907,7 @@ export interface OnboardingWorkspaceSignals {
   dismissedAt: string | null;
 }
 
+/** The only persisted onboarding state; every checklist step is recomputed on read. */
 export interface OnboardingStateRepository {
   findDismissedAt(tenantId: string): Promise<string | null>;
   findSignals?(tenantId: string): Promise<OnboardingWorkspaceSignals>;

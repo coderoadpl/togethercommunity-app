@@ -1431,6 +1431,76 @@ describe('hosted cart checkout', () => {
     expect(screen.getByRole('heading', { level: 1, name: en.checkout.cartEmptyTitle }).parentElement).toHaveStyle({ alignItems: 'flex-start', textAlign: 'start' });
   });
 
+  it.each(['initial offer', 'catalogue'] as const)('uses the present line %s legal data after removal and Retry', async (source) => {
+    const bodies: unknown[] = [];
+    serve({ onSession: (body) => bodies.push(body) });
+    let phase: 'initial' | 'failed' | 'updated' = 'initial';
+    const currentId = source === 'initial offer' ? ebook : organizer;
+    const currentRef = source === 'initial offer' ? ebook : '';
+    const queryKey = source === 'initial offer' ? actions.checkoutOffer(ebook).queryKey : actions.publicOffer.queryKey;
+    server.use(http.get('/api/public/offer', ({ request }) => {
+      const ref = new URL(request.url).searchParams.get('productRef') ?? '';
+      if (phase === 'failed' && ref === currentRef) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Offer refresh refused' } }, { status: 500 });
+      const version = phase === 'updated' ? 'v2' : 'v1';
+      const selected = ref === '' ? [{ ...products[organizer], vatRate: 23 }]
+        : ref === poster ? [{ ...products[poster], marketingConsents: [{ definitionId: 'poster-news', label: 'Poster news', doubleOptIn: false, documentUrl: null }] }]
+          : [products[ebook]];
+      return HttpResponse.json({ ok: true, data: {
+        tenant: { slug: 'acme', name: 'Acme School', legal: { termsUrl: `https://shop.example.test/terms-${version}`, privacyUrl: `https://shop.example.test/privacy-${version}` },
+          socialLinks: [{ label: 'Seller', url: `https://shop.example.test/seller-${version}` }] },
+        contentVersion: phase === 'updated' ? 2 : 1, products: selected,
+      } });
+    }));
+    const { queryClient } = renderCart(`${HOSTED_CART_PATH}?lines=${poster}.1~${ebook}.1`);
+    await userEvent.type(await screen.findByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+    await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Poster news' }));
+    if (source === 'catalogue') await userEvent.click(await screen.findByRole('button', { name: en.checkout.addItemFor({ title: 'Cart Organizer' }) }));
+    await userEvent.click(line(poster).getByRole('button', { name: en.checkout.cartRemove({ title: 'Poster' }) }));
+    if (source === 'catalogue') await userEvent.click(line(ebook).getByRole('button', { name: en.checkout.cartRemove({ title: 'E-book' }) }));
+    expect(screen.queryByRole('checkbox', { name: 'Poster news' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: /^Courier/u })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: en.consent.terms })).toHaveAttribute('href', 'https://shop.example.test/terms-v1');
+    phase = 'failed';
+    await act(async () => { await queryClient.refetchQueries({ queryKey, exact: true }); });
+    const retry = await screen.findByRole('button', { name: en.common.retry });
+    phase = 'updated';
+    await userEvent.click(retry);
+    const pay = await screen.findByTestId('checkout-pay-cta');
+    expect(pay).toBeEnabled();
+    expect(screen.getByRole('link', { name: en.consent.terms })).toHaveAttribute('href', 'https://shop.example.test/terms-v2');
+    expect(screen.getByRole('link', { name: en.consent.privacy })).toHaveAttribute('href', 'https://shop.example.test/privacy-v2');
+    expect(screen.getByRole('link', { name: 'Seller' })).toHaveAttribute('href', 'https://shop.example.test/seller-v2');
+    expect(summaryAmount('products')).toHaveTextContent(exact(pln(source === 'initial offer' ? 2500 : 1500)));
+    await userEvent.click(pay);
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toMatchObject({ lines: [{ productId: currentId, quantity: 1 }] });
+    expect(bodies[0]).not.toHaveProperty('marketingConsentDefinitionIds');
+  });
+
+  it.each(['initial offer', 'catalogue'] as const)('shows the unavailable-product message when the present line %s returns not_found after success', async (source) => {
+    const fixture = { catalogue: [organizer] };
+    serve(fixture);
+    const { queryClient } = renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1`);
+    await screen.findByTestId(`cart-line-${ebook}`);
+    if (source === 'catalogue') {
+      await userEvent.click(await screen.findByRole('button', { name: en.checkout.addItemFor({ title: 'Cart Organizer' }) }));
+      await userEvent.click(line(ebook).getByRole('button', { name: en.checkout.cartRemove({ title: 'E-book' }) }));
+    }
+    const currentId = source === 'initial offer' ? ebook : organizer;
+    const queryKey = source === 'initial offer' ? actions.checkoutOffer(ebook).queryKey : actions.publicOffer.queryKey;
+    expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled();
+    server.use(http.get('/api/public/offer', () => HttpResponse.json({ ok: false, error: { code: 'not_found', message: 'Product was not found' } }, { status: 404 })));
+    await act(async () => { await queryClient.refetchQueries({ queryKey, exact: true }); });
+    await waitFor(() => expect(line(currentId).getByText(en.checkout.cartProductMissing)).toBeVisible());
+    expect(line(currentId).getByRole('button', { name: en.checkout.cartRemoveLine })).toBeEnabled();
+    expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveAccessibleDescription(en.checkout.cartPayBlockedLines);
+    serve(fixture);
+    await act(async () => { await queryClient.refetchQueries({ queryKey, exact: true }); });
+    await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled());
+  });
+
   it('hides product VAT and asks to remove a product that is no longer available before paying', async () => {
     serve({ missing: [ebook], overrides: { [poster]: { vatRate: 23 } } });
     renderCart(`${HOSTED_CART_PATH}?lines=${poster}.1~${ebook}.1`);

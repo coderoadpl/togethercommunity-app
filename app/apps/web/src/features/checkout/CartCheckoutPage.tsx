@@ -72,6 +72,7 @@ const LazyInlineStripePayment = lazy(() => import('./InlineStripePayment.js').th
 type Translations = ReturnType<typeof useTranslations>;
 type OfferProduct = PublicOfferOutput['products'][number];
 type ProductOffer = { productId: string; offer: UseQueryResult<PublicOfferOutput> };
+const availableOfferData = (source: UseQueryResult<PublicOfferOutput>) => source.isError && source.error instanceof ApiError && source.error.appError.code === 'not_found' ? undefined : source.data;
 type CartItem =
   | { kind: 'missing'; productId: string }
   | { kind: 'unavailable'; productId: string; product: OfferProduct }
@@ -303,11 +304,13 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const [inlineError, setInlineError] = useState<string | null>(null);
   const inline = useInlineCheckoutAttempt();
 
+  const cartSources = lines.map(({ productId }) => offers.find((entry) => entry.productId === productId)?.offer ?? catalogue);
+  const catalogueData = availableOfferData(catalogue);
   const productsById = new Map(offers.flatMap(({ productId, offer }) => {
-    const product = offer.data?.products.find((candidate) => candidate.id === productId);
+    const product = availableOfferData(offer)?.products.find((candidate) => candidate.id === productId);
     return product === undefined ? [] : [[productId, product] as const];
   }));
-  for (const product of catalogue.data?.products ?? []) {
+  for (const product of catalogueData?.products ?? []) {
     if (!initialLines.some((line) => line.productId === product.id)) productsById.set(product.id, product);
   }
   const productsInCart = lines.flatMap((line) => {
@@ -346,7 +349,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const shipping = delivery.status === 'ready' ? { shipping: delivery.shipping } : {};
   const marketingConsents = [...new Map(readyItems.flatMap((item) => item.product.marketingConsents)
     .map((definition) => [definition.definitionId, definition] as const)).values()];
-  const tenant = offers.find(({ offer }) => offer.data !== undefined)?.offer.data?.tenant;
+  const tenant = cartSources.map(availableOfferData).find((data) => data !== undefined)?.tenant;
   const legal = tenant?.legal ?? null;
   const consentRequired = legal !== null && (legal.termsUrl !== null || legal.privacyUrl !== null);
   const consent = consentRequired ? { termsAccepted } : {};
@@ -367,8 +370,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
           window.location.assign(storefrontCartAddress);
           return;
         }
-        for (const { offer } of offers) void offer.refetch();
-        if (lines.some((line) => !initialLines.some((entry) => entry.productId === line.productId))) void catalogue.refetch();
+        for (const source of new Set(cartSources)) void source.refetch();
       }
     },
   });
@@ -447,7 +449,6 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     }
     setInlineError(null);
   }, [checkoutRequestKey, checkoutSession, inline]);
-  const cartSources = lines.map(({ productId }) => offers.find((entry) => entry.productId === productId)?.offer ?? catalogue);
   const checkoutReady = paymentConfig.isSuccess && cartSources.every((source) => source.isSuccess) &&
     allReady && currency !== null && delivery.status !== 'incomplete' && !testSession.isPending &&
     !checkoutSession.isPending && !inline.confirming && !couponResolving && !(testEnabled && payableCents === 0) &&
@@ -507,7 +508,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
 
   if (items.length === 0) return <CartNotice title={t.checkout.cartEmptyTitle} body={t.checkout.cartEmptyBody} />;
 
-  const suggestions = !allReady || currency === null ? [] : (catalogue.data?.products ?? []).flatMap((product) => {
+  const suggestions = !allReady || currency === null ? [] : (catalogueData?.products ?? []).flatMap((product) => {
     if (product.personalization != null || product.vatRate == null || product.variants.length > 1 ||
       lines.some((line) => line.productId === product.id)) return [];
     const line = { productId: product.id, quantity: 1 };

@@ -3,6 +3,7 @@ import { and, eq, gte, ne, inArray, isNotNull, isNull, lt, lte, notInArray, or, 
 import { scrubErasedEmailEvent } from '#core/domain/email-event-erasure.js';
 import { appError, emailEventSchema, err, emailOutboxPayloadSchema, internal, isTransactionalSuppressionReason, ok, EMAIL_TERMINAL_NEXT_ATTEMPT, AUTH_BEARING_EMAIL_KINDS, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
 import type { EmailOutboxItem, EnrollmentEmailOutboxRepository, EnrollmentTransactionPort, PlatformAuthSendLog, PlatformTransactionalPool } from '#core/server/index.js';
+import { emailDeadline } from '#core/server/usecases/email-outbox-policy.js';
 import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.js';
 
 import { buyerOrderReference } from './buyer-order-reference.js';
@@ -156,15 +157,27 @@ export const createEmailOutboxRepository = (
   attemptsCap = 5,
 ): EnrollmentEmailOutboxRepository => ({
   deferTenant: async (tenantId, input) => {
-    await db.update(emailOutbox).set({ nextAttemptAt: input.nextAttemptAt, status: 'queued',
-      cleanThroughAttempt: sql`case when ${emailOutbox.status} = 'failed' then null else ${emailOutbox.cleanThroughAttempt} end`,
-    }).where(and(
-      eq(emailOutbox.tenantId, tenantId), lte(emailOutbox.nextAttemptAt, input.now),
-      lt(emailOutbox.attempts, 2_147_483_647), dispatchableKinds,
-      notInArray(emailOutbox.kind, AUTH_BEARING_EMAIL_KINDS),
-      input.tenantTransportRequired === undefined ? undefined : eq(emailOutbox.tenantTransportRequired, input.tenantTransportRequired),
-      or(eq(emailOutbox.status, 'queued'), and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, input.attemptsCap), lt(emailOutbox.nextAttemptAt, EMAIL_TERMINAL_NEXT_ATTEMPT))),
-    ));
+    await db.transaction(async (tx) => {
+      const rows = await tx.select({ id: emailOutbox.id, createdAt: emailOutbox.createdAt, payload: emailOutbox.payload,
+        status: emailOutbox.status, cleanThroughAttempt: emailOutbox.cleanThroughAttempt,
+      }).from(emailOutbox).where(and(
+        eq(emailOutbox.tenantId, tenantId), lte(emailOutbox.nextAttemptAt, input.now),
+        lt(emailOutbox.attempts, 2_147_483_647), dispatchableKinds,
+        notInArray(emailOutbox.kind, AUTH_BEARING_EMAIL_KINDS),
+        input.tenantTransportRequired === undefined ? undefined : eq(emailOutbox.tenantTransportRequired, input.tenantTransportRequired),
+        or(eq(emailOutbox.status, 'queued'), and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, input.attemptsCap), lt(emailOutbox.nextAttemptAt, EMAIL_TERMINAL_NEXT_ATTEMPT))),
+      )).for('update', { skipLocked: true });
+      for (const row of rows) {
+        const parsed = emailOutboxPayloadSchema.safeParse(row.payload);
+        if (!parsed.success) continue;
+        const deadline = emailDeadline({ createdAt: row.createdAt }, parsed.data, input.now);
+        if (Date.parse(input.now) >= deadline) continue;
+        await tx.update(emailOutbox).set({
+          nextAttemptAt: new Date(Math.min(deadline, Date.parse(input.nextAttemptAt))).toISOString(), status: 'queued',
+          cleanThroughAttempt: row.status === 'failed' ? null : row.cleanThroughAttempt,
+        }).where(and(eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.id, row.id)));
+      }
+    }, { isolationLevel: 'read committed' });
   },
   hasPurchaseConfirmation: async (tenantId, { orderId, outboxId }) => {
     const [existing] = await db.select({ id: emailOutbox.id }).from(emailOutbox).where(and(
@@ -249,26 +262,23 @@ export const createEmailOutboxRepository = (
     try {
       const outcome = await db.transaction(async (tx) => {
         const staleBefore = new Date(Date.parse(input.now) - 15 * 60 * 1000).toISOString();
-        const recovered = await tx
-          .update(emailOutbox)
-          .set({
-            status: 'queued',
-            attempts: sql`${emailOutbox.attempts} + 1`,
-            cleanThroughAttempt: null,
-            nextAttemptAt: input.now,
-          })
-          .where(and(
-            eq(emailOutbox.status, 'sending'),
-            lt(emailOutbox.nextAttemptAt, staleBefore),
-          ))
-          .returning({ id: emailOutbox.id });
-        await cancelErasedOwnerOutboxSends(tx, recovered.map((row) => row.id), input.now);
-        const capped = await tx.select({ id: emailOutbox.id, tenantId: emailOutbox.tenantId, attempts: emailOutbox.attempts })
+        const stale = await tx.select({ id: emailOutbox.id }).from(emailOutbox).where(and(
+          eq(emailOutbox.status, 'sending'), lt(emailOutbox.nextAttemptAt, staleBefore),
+        )).orderBy(emailOutbox.nextAttemptAt, emailOutbox.id).limit(input.limit).for('update', { skipLocked: true });
+        const recovered = await tx.update(emailOutbox).set({
+          status: 'queued', attempts: sql`${emailOutbox.attempts} + 1`, cleanThroughAttempt: null, nextAttemptAt: input.now,
+        }).where(inArray(emailOutbox.id, stale.map((row) => row.id)))
+          .returning({ id: emailOutbox.id, tenantId: emailOutbox.tenantId, attempts: emailOutbox.attempts });
+        const erasedRecovered = await cancelErasedOwnerOutboxSends(tx, recovered.map((row) => row.id), input.now);
+        const recoveredCapped = recovered.filter((row) => !erasedRecovered.has(row.id)
+          && (row.attempts >= input.attemptsCap || row.attempts >= 2_147_483_646));
+        const remaining = input.limit - recoveredCapped.length;
+        const capped = [...recoveredCapped, ...(remaining > 0 ? await tx.select({ id: emailOutbox.id, tenantId: emailOutbox.tenantId, attempts: emailOutbox.attempts })
           .from(emailOutbox).where(and(eq(emailOutbox.status, 'queued'), dispatchableKinds,
             lt(emailOutbox.attempts, 2_147_483_647),
             or(gte(emailOutbox.attempts, 2_147_483_646), and(gte(emailOutbox.attempts, input.attemptsCap),
               sql`${emailOutbox.cleanThroughAttempt} is distinct from ${emailOutbox.attempts}`)),
-          )).orderBy(emailOutbox.id).limit(input.limit).for('update', { skipLocked: true });
+          )).orderBy(emailOutbox.id).limit(remaining).for('update', { skipLocked: true }) : [])];
         const erasedCapped = await cancelErasedOwnerOutboxSends(tx, capped.map((row) => row.id), input.now);
         for (const row of capped) {
           if (erasedCapped.has(row.id)) continue;
@@ -441,7 +451,7 @@ export const createEmailOutboxRepository = (
           tenantId: emailOutbox.tenantId,
           redacted: ownedSendRedaction(tx, emailOutbox),
         });
-        if (row === undefined) return { redacted: true };
+        if (row === undefined) return { applied: false, redacted: true };
         const priorBlocks = input.failureKind === 'blocked' && row.tenantId !== null
           ? await tx.select({ id: emailEvents.id }).from(emailEvents).where(and(eq(emailEvents.tenantId, row.tenantId),
               eq(emailEvents.mailKind, 'transactional'), eq(emailEvents.refId, input.id), eq(emailEvents.type, 'failed'),
@@ -473,7 +483,7 @@ export const createEmailOutboxRepository = (
           });
           await tx.insert(emailEvents).values(scrubbed ? scrubErasedEmailEvent(event) : event);
         }
-        return { redacted: scrubbed, firstBlocked };
+        return { applied: true, redacted: scrubbed, firstBlocked };
       }, { isolationLevel: 'read committed' });
       return ok(outcome);
     } catch (cause) {

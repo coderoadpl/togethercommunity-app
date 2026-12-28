@@ -7,7 +7,7 @@ export const EMAIL_AUTH_USEFUL_AGE_MS = 55 * MINUTE;
 export const emailTokenIssuedAt = (payload: EmailOutboxPayload, createdAt: string): number =>
   Date.parse('tokenIssuedAt' in payload && payload.tokenIssuedAt !== undefined ? payload.tokenIssuedAt : createdAt);
 
-export const emailDeadline = (item: EmailOutboxItem, payload: EmailOutboxPayload, now: string): number => {
+export const emailDeadline = (item: Pick<EmailOutboxItem, 'createdAt'>, payload: EmailOutboxPayload, now: string): number => {
   const createdAt = item.createdAt ?? now;
   if (payload.kind === 'welcome-sign-in' && payload.purchase !== undefined) return Date.parse(createdAt) + 24 * 60 * MINUTE;
   if (isAuthBearingEmailPayload(payload)) return emailTokenIssuedAt(payload, createdAt) + EMAIL_AUTH_USEFUL_AGE_MS;
@@ -31,7 +31,7 @@ export const emailFailurePolicy = (input: {
   const deferralBackoff = Math.min(15 * MINUTE, Math.max(MINUTE, MINUTE * 2 ** Math.min(attempts - 1, 4)));
   const wait = input.failure.kind === 'retry_later' && input.failure.reason === 'daily_quota' ? 60 * MINUTE
     : input.failure.kind === 'ambiguous' ? boundedBackoff : deferralBackoff;
-  return { attempts, cleanThroughAttempt, retryable, nextAttemptAt: retryable
+  return { attempts, cleanThroughAttempt, retryable, routeNextAttemptAt: new Date(Date.parse(input.now) + wait).toISOString(), nextAttemptAt: retryable
     ? new Date(Math.min(input.deadline, Date.parse(input.now) + wait)).toISOString()
     : EMAIL_TERMINAL_NEXT_ATTEMPT };
 };

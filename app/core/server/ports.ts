@@ -2558,6 +2558,7 @@ export interface TransactionalEmailSender {
     tenantTransportRequired?: boolean;
     disableProviderRetries?: boolean;
     forcePlatformTransport?: boolean;
+    canSubmit?: () => boolean;
     /** Sign-in mail must keep working after the lifetime starter pool is spent, so it is never charged to it. */
     unmeteredPlatformSend?: boolean;
   } & EmailMessage): Promise<Result<{ messageId: string; transport: TransactionalEmailTransport }, EmailSendError>>;
@@ -2649,7 +2650,7 @@ export interface EmailOutboxRepository {
   enqueue(input: EmailOutboxEnqueueInput): Promise<Result<{ id: string }, AppError>>;
   claimBatch(input: { now: string; limit: number; attemptsCap: number; runId: string; excludedRoutes?: EmailOutboxDeferral[]; excludedIds?: string[]; onTerminal?: (row: { id: string; attempts: number }) => void }): Promise<Result<EmailOutboxItem[], AppError>>;
   markSent(input: { id: string; sentAt: string; sesMessageId: string; transport: TransactionalEmailTransport; runId: string; claimedAttempts?: number; cleanThroughAttempt?: number | null }): Promise<Result<void, AppError>>;
-  markFailed(input: { id: string; attempts: number; nextAttemptAt: string; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string; retryable?: boolean; cleanThroughAttempt?: number | null; failureKind?: EmailSendFailure['kind'] }): Promise<Result<{ redacted: boolean; firstBlocked?: boolean }, AppError>>;
+  markFailed(input: { id: string; attempts: number; nextAttemptAt: string; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string; retryable?: boolean; cleanThroughAttempt?: number | null; failureKind?: EmailSendFailure['kind'] }): Promise<Result<{ applied: boolean; redacted: boolean; firstBlocked?: boolean }, AppError>>;
   correlateBySesMessageId?(tenantId: string, sesMessageId: string, hmac?: EmailHmac): Promise<(EmailOutboxItem & { redacted?: boolean }) | null>;
   markDelivery?(input: {
     tenantId: string;

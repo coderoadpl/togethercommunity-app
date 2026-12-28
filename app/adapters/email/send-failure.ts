@@ -16,10 +16,13 @@ export const sesSendFailure = (value: unknown): EmailSendFailure => {
   if (typeof status === 'number' && status >= 500) return { kind: 'ambiguous' };
   if (status === 401) return { kind: 'blocked', scope: 'account' };
   if (['AccessDenied', 'AccessDeniedException'].includes(String(field(value, 'name')))) return { kind: 'blocked', scope: 'message' };
-  if (status === 429) return { kind: 'retry_later', reason: 'rate', scope: 'account' };
   if (['AuthFailure', 'InvalidSignatureException', 'EventDestinationDoesNotExistException'].includes(String(field(value, 'name')))) return { kind: 'blocked', scope: 'account' };
   const classified = classifySesSendError(value);
   if (classified.kind === 'throttled') return { kind: 'retry_later', reason: classified.scope === 'daily_quota' ? 'daily_quota' : 'rate', scope: 'account' };
+  if (status === 429) {
+    const message = field(value, 'message');
+    return { kind: 'retry_later', reason: typeof message === 'string' && message.includes('Daily message quota') ? 'daily_quota' : 'rate', scope: 'account' };
+  }
   if (classified.kind === 'blocked') return { kind: 'blocked', scope: 'account' };
   const definiteMessageRejection = ['MessageRejected', 'InvalidParameterValue', SES_PRESEND_VALIDATION_ERROR].includes(String(field(value, 'name')));
   if (classified.kind === 'rejected' && (status !== 403 || definiteMessageRejection)) return { kind: 'rejected' };
@@ -39,7 +42,7 @@ export const smtpSendFailure = (value: unknown): EmailSendFailure => {
   if (status === 530 || status === 535 || status === 534 || status === 538) return { kind: 'blocked', scope: 'account' };
   if (typeof status === 'number' && status >= 400 && status < 500) {
     const command = field(value, 'command');
-    return { kind: 'retry_later', reason: 'rate', scope: command === 'CONN' || command === 'EHLO' || command === 'HELO' || command === 'MAIL FROM'
+    return { kind: 'retry_later', reason: 'rate', scope: command === 'CONN' || command === 'EHLO' || command === 'HELO' || command === 'STARTTLS' || command === 'MAIL FROM'
       || typeof command === 'string' && command.startsWith('AUTH') ? 'account' : 'message' };
   }
   if (field(value, 'code') === 'EAUTH') return { kind: 'blocked', scope: 'account' };
@@ -49,7 +52,7 @@ export const smtpSendFailure = (value: unknown): EmailSendFailure => {
 };
 
 export const resendSendFailure = (status: number, body: unknown): EmailSendFailure => {
-  if (status >= 500) return { kind: 'ambiguous' };
+  if (status === 408 || status >= 500) return { kind: 'ambiguous' };
   const name = field(body, 'name');
   if (name === 'daily_quota_exceeded') return { kind: 'retry_later', reason: 'daily_quota', scope: 'account' };
   if (['concurrent_idempotent_requests', 'resource_locked'].includes(String(name))) return { kind: 'retry_later', reason: 'rate', scope: 'message' };

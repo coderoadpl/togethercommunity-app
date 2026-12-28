@@ -182,13 +182,16 @@ including consent confirmations. A transactional message may explicitly override
 ### Transactional provider failures
 
 Transactional adapters return typed send evidence through the ports. A safe
-refusal waits in `queued`, not finally `failed`; Studio can therefore show it
-as waiting without new product text. Each failed attempt still has its history
-event. Daily quota waits one hour. Other safe refusals and blocked configuration
+refusal waits in `queued` while the message remains eligible; a final age or
+ambiguous-attempt limit still ends it. Studio can show waiting without new
+product text. Each applied failed attempt has its history event. Daily quota waits one hour. Other safe refusals and blocked configuration
 use exponential waits from one minute to 15 minutes; configuration is resolved
 again on each send. Only the first block of a workspace row and its terminal
-failure are logged, not every blocked attempt. Redacted rows never log the
-recipient address; cap finalization logs contain only the row ID and attempt count. Missing SES configuration
+failure are logged, not every blocked attempt. All failure logs contain only
+the row ID and error code, never `to=` or raw provider text, even before a row
+is redacted. Scheduler error lists and failed-run telemetry also retain codes
+only; returned errors and infrastructure rejections still reach their existing
+caller seam. Missing SES configuration
 still requests the existing repair. Refusal by the lifetime platform starter
 pool is also a clean `blocked` admission result: no provider was called. It
 waits by message age while an operator configures a workspace-owned transport;
@@ -198,12 +201,15 @@ the pool allowance and its accounting do not reset or change.
 |---|---|---|---|---|
 | Tenant and platform SES | Throttling, daily quota, proven pre-send connection failure | Credentials, paused account, missing configuration or MAIL FROM identity | `MessageRejected`, invalid message | Every HTTP 5xx, timeout, lost connection, missing message ID |
 | SMTP | Explicit SMTP 4xx; documented daily quota (including Gmail 550 5.4.5 and customer relay 550 5.7.1); proven pre-send connection failure | Authentication required (530), invalid credentials including 535 | Other permanent SMTP message rejection | Timeout or disconnect without an explicit rejection |
-| Resend | HTTP 429, named quota or concurrency refusal, proven pre-send connection failure | Missing, invalid or restricted credentials | Other definite client refusal | Every HTTP 5xx, lost connection, timeout, invalid success response |
+| Resend | HTTP 429, named quota or concurrency refusal, proven pre-send connection failure | Missing, invalid or restricted credentials | Other definite client refusal | HTTP 408 and every HTTP 5xx, lost connection, timeout, invalid success response |
 | Sink | None | None | None | A thrown infrastructure failure follows normal lease recovery |
 
 SMTP 5xx replies are protocol rejections, not HTTP server errors. Only worker
 SES sends disable SDK retries; API-process redacted auth mail keeps its current
-behaviour. Marketing keeps its separate classification and retry policy below.
+behaviour. SMTP 454 at `STARTTLS` is account-scoped, not recipient-scoped. SES
+HTTP 429 daily-quota evidence keeps its one-hour wait instead of being replaced
+by generic rate backoff. Marketing keeps its separate classification and retry
+policy below.
 
 Before every send, including the first, the worker enforces a useful age limit:
 24 hours from creation in general, 23 hours for consent confirmations, and
@@ -212,9 +218,16 @@ Enrollment records the token-issue timestamp before requesting the token;
 older payloads use the outbox creation time. A purchase confirmation carrying a
 sign-in link remains useful for 24 hours: after 55 minutes it omits the expired
 button and validity promise and reuses the existing localized sign-in-page text.
-It remains one message, with no regenerated token or additional delivery.
+It remains one message, with no regenerated token or additional delivery. The
+layered sender checks the worker's deadline again synchronously immediately
+before the provider call, after awaited transport selection and pool admission.
+If selection or reservation crossed the deadline, it returns a clean expiry
+rejection without provider submission; an acquired pool reservation is settled
+as unsuccessful and released.
 
-`attempts` always increases, preserving lifecycle IDs and late-failure fencing.
+`attempts` is never reset or reused: applied failed attempts and recovered
+leases increment it, while finalizing an already-exhausted queued row retains
+its current count. This preserves lifecycle IDs and late-failure fencing.
 Migration `0218_email_outbox_clean_attempt` adds one nullable integer,
 `clean_through_attempt`, without a default, backfill, index or status change.
 A row with previous attempts is clean only when that value equals `attempts`;
@@ -237,13 +250,18 @@ not reduce a workspace's marketing campaign budget. Claims also finalize
 uncertain queued rows already at or above the current cap, even before their
 next due time, with a normal `failed` history entry and no provider call or
 attempt increment. This sweep is bounded by the claim limit and uses row locks
-with `SKIP LOCKED`. The member-erasure attempt marker is never dispatchable.
+with `SKIP LOCKED`. Lease recovery also selects at most the claim limit with
+`SKIP LOCKED`; every recovered row already at the cap is finalized in that same
+transaction, ahead of unrelated queued cap work. Unselected stale leases stay
+`sending` until a later recovery, not spuriously `queued` under the lower cap.
+The dispatcher continues within its remaining batch after cap-only progress.
+The member-erasure attempt marker is never dispatchable.
 
 The worker claims one row at a time. Typed clean-refusal evidence distinguishes
 `account` from `message` scope. Only an account-scoped refusal can group other
 waiting work. SMTP `MAIL FROM` and authentication-stage 4xx responses are
 account-scoped, including nodemailer commands such as `AUTH PLAIN`, `AUTH LOGIN`
-and `AUTH XOAUTH2`. SMTP `RCPT TO` and `DATA` refusals are message-scoped unless a
+and `AUTH XOAUTH2`, as well as `STARTTLS`. SMTP `RCPT TO` and `DATA` refusals are message-scoped unless a
 documented account quota is present; a bad recipient cannot defer another
 buyer or consent confirmation. SES account throttles and credential failures
 are account-scoped, but potentially recipient-constrained access denials are
@@ -266,17 +284,35 @@ link-only sign-in/reset/verification mail and purchase confirmations always use
 the platform transport and bypass pool admission. Routing and both repositories
 use one shared exhaustive kind classification.
 
-For a grouped account refusal on a workspace route, a larger-than-batch matching
-backlog cannot hold back another route beyond the next pass, including batch
-size one. **Platform-provider refusals are not grouped**, and neither are
-message-scoped refusals, successful/rejecting/ambiguous providers or expired
-backlogs. There is no general next-pass fairness guarantee for these cases. If
-N initially due rows precede a healthy row and batch size is B, that row can
-wait floor(N/B) additional passes (for example 200 preceding rows with B = 5
-can consume 40 passes). With interval T between passes this contributes
-floor(N/B) × T plus processing time; continuous earlier arrivals have no fixed
-bound. No never-tried-first priority was added: without a persistent fair cursor,
-that rule could starve waiting rows under continuous arrivals.
+An applied account refusal defers its route even when the refusing message
+has reached its own attempt or age limit. The route wait is computed separately
+from that message's retry eligibility. Each sibling's wait is clamped to its
+own useful-age deadline; already-expired or invalid payloads are left due for a
+claim to end them, not postponed by another message's quota window.
+`deferTenant` selects eligible rows with `FOR UPDATE SKIP LOCKED` before updating
+only those locked rows. A skipped row keeps its original due time and attempt
+count. After release it is eligible for a later claim; if the provider still
+refuses, that claim persists the row's own wait. It is not discarded or excluded
+from future passes. Both queued and expired-lease lock cases are tested while
+another workspace is delivered.
+
+For an applied, grouped account refusal, unlocked and unexpired matching
+waiting rows actually deferred together cannot hold back another route beyond
+the next pass, including batch size one. This includes a refusing row's final
+allowed attempt. **Platform-provider refusals are not grouped**; skipped locks,
+message-scoped refusals, successful/rejecting/ambiguous providers and expired or
+invalid backlogs have no general next-pass fairness guarantee. If N initially
+due rows precede a healthy row and batch size is B, that row can wait floor(N/B)
+additional passes (200 preceding rows with B = 5 can consume 40 passes). With
+interval T this contributes floor(N/B) × T plus processing time; continuous
+earlier arrivals have no fixed bound. No never-tried-first priority was added:
+without a persistent fair cursor, that could starve waiting rows.
+
+`markFailed` reports whether its claim-fenced settlement was applied. A stale
+failure after a newer claim's acceptance changes no queue state, attempt/failure
+statistics, failure history, log or sibling wait. The in-memory implementation
+also rechecks its fence after awaiting history; PostgreSQL holds the settling
+row lock through that history write.
 
 The clean wait schedule remains 1, 2, 4, 8, then 15 minutes between attempts;
 daily quota waits one hour. Retaining those opportunities matters for short-lived

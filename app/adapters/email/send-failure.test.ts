@@ -16,8 +16,8 @@ describe('typed transactional provider failures', () => {
     expect(resendSendFailure(408, { name: 'request_timeout', message: 'Request timed out' })).toEqual({ kind: 'ambiguous' });
   });
 
-  it('preserves SES daily quota evidence on an HTTP 429 response', () => {
-    expect(sesSendFailure({ name: 'ThrottlingException', message: 'Daily message quota exceeded.', $metadata: { httpStatusCode: 429 } }))
+  it.each(['ThrottlingException', 'UnlistedQuotaError'])('preserves SES daily quota evidence on an HTTP 429 response (%s)', (name) => {
+    expect(sesSendFailure({ name, message: 'Daily message quota exceeded.', $metadata: { httpStatusCode: 429 } }))
       .toEqual({ kind: 'retry_later', reason: 'daily_quota', scope: 'account' });
   });
 

@@ -183,7 +183,7 @@ describe('member erasure requests', () => {
         deferTenant: async () => undefined,
         claimBatch: async () => ok([]),
         markSent: async () => ok(undefined),
-        markFailed: async () => ok({ redacted: false }),
+        markFailed: async () => ok({ applied: true, redacted: false }),
       },
       surfaceOrigins: scenario.origins('tenant-1', { appBaseUrl: 'https://app.example.com', baseDomain: 'example.com', singleTenantMode: false }),
       dispatchEmail: () => {
@@ -249,7 +249,7 @@ describe('member erasure requests', () => {
         deferTenant: async () => undefined,
         claimBatch: async () => ok([]),
         markSent: async () => ok(undefined),
-        markFailed: async () => ok({ redacted: false }),
+        markFailed: async () => ok({ applied: true, redacted: false }),
       },
       surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: 'https://app.example.com', baseDomain: 'example.com', singleTenantMode: false }),
       dispatchEmail: () => undefined,

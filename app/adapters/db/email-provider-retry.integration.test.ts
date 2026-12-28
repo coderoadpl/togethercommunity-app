@@ -112,6 +112,33 @@ const enqueueTransportSiblings = async (run: Awaited<ReturnType<typeof harness>>
 };
 
 describe.each(['memory', 'postgres'] as const)('service provider retry policy (%s)', (repository) => {
+  it.each(['returned', 'thrown'] as const)('keeps a %s infrastructure failure out of personal scheduler telemetry', async (mode) => {
+    const run = await harness(repository);
+    const finalize = vi.spyOn(run.deps.runs, 'finalize');
+    const text = 'Provider failed recipient@example.test token=private';
+    if (mode === 'thrown') {
+      run.send.mockRejectedValue(new Error(text));
+      await expect(run.dispatch()).rejects.toThrow(text);
+    } else {
+      vi.spyOn(run.outbox, 'claimBatch').mockResolvedValue(err(internal(text)));
+      expect(await run.dispatch()).toMatchObject({ ok: false, error: { message: text } });
+    }
+    expect(finalize.mock.calls[0]?.[1].error).toBe('internal');
+    expect(JSON.stringify(finalize.mock.calls)).not.toContain('recipient@example.test');
+    expect(JSON.stringify(finalize.mock.calls)).not.toContain('token=private');
+  });
+
+  it('prioritizes exhausted recovered leases over an older queued cap sweep', async () => {
+    const run = await harness(repository);
+    const older = '000-capped';
+    await run.outbox.enqueue({ id: older, tenantId: 'retry-a', owner: { memberId: null, contactId: null }, to: 'recipient@example.test', payload, now: NOW });
+    await run.mutate({ attempts: 5, cleanThroughAttempt: null }, older);
+    await run.mutate({ status: 'sending', attempts: 4, cleanThroughAttempt: null, nextAttemptAt: new Date(Date.parse(NOW) - 960_000).toISOString() });
+    await run.outbox.claimBatch({ now: NOW, limit: 1, attemptsCap: 5, runId: 'lower-cap' });
+    expect(await run.state()).toMatchObject({ status: 'failed', attempts: 5 });
+    expect(await run.stateOf(older)).toMatchObject({ status: 'queued', attempts: 5 });
+  });
+
   it('settles every recovered exhausted lease even when the claim limit is one', async () => {
     const run = await harness(repository);
     const sibling = await enqueueSibling(run, { required: false });
@@ -576,9 +603,24 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
   });
 });
 
-it('skips locked group siblings, serves another workspace and eventually retries the skipped row', async () => {
+it('rechecks the in-memory failure fence after awaiting history', async () => {
+  const run = await harness('memory');
+  await run.outbox.claimBatch({ now: NOW, limit: 1, attemptsCap: 5, runId: 'original' });
+  vi.spyOn(run.events, 'listByRef').mockImplementationOnce(async () => {
+    await run.outbox.markSent({ id: run.id, sentAt: NOW, sesMessageId: 'accepted-during-history', transport: 'tenant-ses', runId: 'newer' });
+    return [];
+  });
+  const marked = await run.outbox.markFailed({ id: run.id, attempts: 1, failedAt: NOW, nextAttemptAt: NOW,
+    error: 'Late refusal', errorCode: 'internal', transport: 'tenant-ses', runId: 'original', retryable: true });
+  expect(marked).toMatchObject({ ok: true, value: { applied: false } });
+  expect(await run.state()).toMatchObject({ status: 'sent', attempts: 0 });
+});
+
+it.each(['queued', 'sending'] as const)('skips locked %s group siblings, serves another workspace and eventually retries the skipped row', async (status) => {
   const run = await harness('postgres');
   const sibling = await enqueueSibling(run, { required: false });
+  const staleAt = new Date(Date.parse(NOW) - 960_000).toISOString();
+  if (status === 'sending') await run.mutate({ status, nextAttemptAt: staleAt }, sibling);
   const healthy = `${run.id}-healthy`;
   await run.outbox.enqueue({ id: healthy, tenantId: 'retry-b', owner: { memberId: null, contactId: null }, to: 'healthy@example.test', payload, now: NOW });
   run.send.mockImplementation(async (message) => message.tenantId === 'retry-a'
@@ -597,14 +639,14 @@ it('skips locked group siblings, serves another workspace and eventually retries
     const completion = await Promise.race([pass.then(() => 'completed'), new Promise<string>((resolve) => { timer = setTimeout(() => resolve('blocked'), 1000); })]);
     expect(completion).toBe('completed');
     expect(await run.stateOf(healthy)).toMatchObject({ status: 'sent' });
-    expect(await run.stateOf(sibling)).toMatchObject({ status: 'queued', attempts: 0, nextAttemptAt: NOW });
+    expect(await run.stateOf(sibling)).toMatchObject({ status, attempts: 0, nextAttemptAt: status === 'sending' ? staleAt : NOW });
   } finally { if (timer !== undefined) clearTimeout(timer); release(); await holder; await pass; }
   await run.dispatch();
   const waiting = await run.stateOf(sibling);
-  expect(waiting).toMatchObject({ status: 'queued', attempts: 1 });
+  expect(waiting).toMatchObject({ status: 'queued', attempts: status === 'sending' ? 2 : 1 });
   expect(Date.parse(waiting.nextAttemptAt)).toBeGreaterThan(Date.parse(NOW));
-  run.send.mockResolvedValue(ok({ messageId: 'repaired', transport: 'tenant-ses' }));
-  run.setNow(Date.parse(waiting.nextAttemptAt)); await dispatchEmailBatch({ ...run.deps, batchSize: 8 });
+  run.send.mockImplementation(async () => ok({ messageId: crypto.randomUUID(), transport: 'tenant-ses' }));
+  run.setNow(Date.parse(waiting.nextAttemptAt)); expect(await dispatchEmailBatch({ ...run.deps, batchSize: 8 })).toMatchObject({ ok: true });
   expect(await run.stateOf(sibling)).toMatchObject({ status: 'sent' });
 });
 

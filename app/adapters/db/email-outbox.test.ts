@@ -392,7 +392,7 @@ describe('email outbox database adapter', () => {
     expect(await readRow()).toEqual(held);
     expect((await db.select({ type: emailEvents.type }).from(emailEvents).where(eq(emailEvents.refId, id))).map((event) => event.type)).not.toContain('failed');
     expect(await claim('worker-c', recoveredAt)).toEqual(ok([]));
-    expect(lateFailure).toEqual(ok({ redacted: true }));
+    expect(lateFailure).toEqual(ok({ applied: false, redacted: true }));
   });
 
   it('does not send a platform message again after a late failure', async () => {

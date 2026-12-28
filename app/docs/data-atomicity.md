@@ -512,10 +512,14 @@ transaction's level.
   `EmailOutboxRepository.markDelivery` keep delivery state, attempts,
   reservations, and events consistent. `markFailed` writes only a row that is
   still `sending` at the attempt count of its claim; a late failure from a
-  worker whose lease was recovered writes no state and no event. Every lease
-  recovery in `claimBatch` raises the attempt count by one, also above the
-  attempt limit of the calling process; the recovered row becomes `queued`, then the bounded claim sweep closes an
-  exhausted ambiguous row as `failed` with a failure event in the same transaction. A recovered row of an erased owner that can
+  worker whose lease was recovered writes no state and no event. Its explicit
+  `applied = false` also suppresses statistics, failure logs and group deferral.
+  Memory rechecks that fence after awaiting history; PostgreSQL keeps the row
+  locked through settlement. Recovery selects at most the claim limit with
+  `FOR UPDATE SKIP LOCKED` and increments each selected lease once. Every
+  recovered row already at the calling cap is prioritized and finalized as
+  `failed` with a failure event in the same transaction, before unrelated cap
+  work. Unselected stale leases stay `sending`. A recovered row of an erased owner that can
   still be cancelled is cancelled in the same transaction instead and is not
   claimed again. Two claims of one row therefore never share an attempt count,
   even when processes run with different limits. Waiting provider refusals use
@@ -528,11 +532,18 @@ transaction's level.
   failure keeps its real attempt number and a far-future due time, preventing
   older workers from reviving it below their cap. `deferTenant` moves only due,
   unclaimed ordinary waiting rows sharing that workspace route after an
-  account-scoped refusal. Missing required integration matches only required
+  applied account-scoped refusal, even on the refusing message's final attempt.
+  Route waiting is separate from that message's retry eligibility. Each sibling
+  keeps its own deadline; expired or invalid payloads stay due for termination.
+  Deferral selects rows with `FOR UPDATE SKIP LOCKED` and updates only those it
+  locked, rather than waiting on another workspace's locked sibling. Skipped
+  rows keep their due time and remain eligible after release; a later refused
+  claim persists their own wait, so they cannot lose eligibility permanently.
+  Missing required integration matches only required
   rows; exhausted lifetime starter-pool admission matches only pool-eligible
   rows; workspace-provider refusal matches both ordinary kinds. Message-scoped
   refusals never group siblings. SMTP 4xx at `MAIL FROM` and authentication
-  commands, including `AUTH PLAIN`, are account-scoped; `RCPT TO` remains
+  commands, including `AUTH PLAIN`, and `STARTTLS` are account-scoped; `RCPT TO` remains
   message-scoped. A documented daily customer relay limit is account quota even
   with a 550/5.7.1 response. Unknown SES 403 client faults wait as message-scoped
   `blocked`: a repairable permission denial is not a permanent content rejection
@@ -551,6 +562,11 @@ transaction's level.
   above a lowered cap without another send or attempt increment. Blocked-history
   metadata retains only a validated non-personal failure kind and retryable
   flag after erasure, allowing first-block logging without retaining an address.
+  Failure logs contain only row IDs and codes for all rows, not just redacted
+  ones; scheduler errors retain codes rather than personal provider text. The
+  layered sender rechecks the worker deadline after transport selection or
+  pool reservation, directly before provider submission; expiry makes no send
+  and releases any acquired reservation through unsuccessful settlement.
   See [Provider-aware dispatch](deliverability.md#transactional-provider-failures).
 - Hosted document drafts: `TenantDocumentRepository.saveDraft` and
   `TenantDocumentRepository.publishDraft` lock the document row before they

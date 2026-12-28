@@ -1,5 +1,6 @@
+import { emailDeadline } from '../usecases/email-outbox-policy.js';
 import { emailHasAmbiguousSend, EMAIL_TERMINAL_NEXT_ATTEMPT } from '#core/domain/email-send-failure.js';
-import { AUTH_BEARING_EMAIL_KINDS, isRedactedAuthEmailKind } from '#core/domain/email-outbox.js';
+import { AUTH_BEARING_EMAIL_KINDS, emailOutboxPayloadSchema, isRedactedAuthEmailKind } from '#core/domain/email-outbox.js';
 import {
   consumeUnsubscribeToken,
   deriveCampaignResults,
@@ -1104,22 +1105,29 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
     for (const row of this.items) if (row.tenantId === tenantId && dispatchableFakeEmail(row) && !authBearingFakeEmail(row) && row.nextAttemptAt <= input.now && row.attempts < 2_147_483_647
       && (input.tenantTransportRequired === undefined || row.tenantTransportRequired === input.tenantTransportRequired)
       && (row.status === 'queued' || (row.status === 'failed' && row.attempts < input.attemptsCap && row.nextAttemptAt < EMAIL_TERMINAL_NEXT_ATTEMPT))) {
+      const parsed = emailOutboxPayloadSchema.safeParse(row.payload);
+      if (!parsed.success) continue;
+      const deadline = emailDeadline(row, parsed.data, input.now);
+      if (Date.parse(input.now) >= deadline) continue;
       if (row.status === 'failed') row.cleanThroughAttempt = null;
       row.status = 'queued';
-      row.nextAttemptAt = input.nextAttemptAt;
+      row.nextAttemptAt = new Date(Math.min(deadline, Date.parse(input.nextAttemptAt))).toISOString();
     }
   }
 
   async claimBatch(input: Parameters<EmailOutboxRepository['claimBatch']>[0]): Promise<Result<EmailOutboxItem[], AppError>> {
-    for (const row of this.items) if (row.status === 'sending' && Date.parse(row.nextAttemptAt) < Date.parse(input.now) - 900_000) {
+    const recovered = this.items.filter((row) => row.status === 'sending' && Date.parse(row.nextAttemptAt) < Date.parse(input.now) - 900_000)
+      .sort((left, right) => left.nextAttemptAt.localeCompare(right.nextAttemptAt) || left.id.localeCompare(right.id)).slice(0, input.limit);
+    for (const row of recovered) {
       row.attempts += 1;
       row.cleanThroughAttempt = null;
       row.status = 'queued';
       row.nextAttemptAt = input.now;
     }
-    const capped = this.items.filter((row) => row.status === 'queued' && dispatchableFakeEmail(row) && row.attempts < 2_147_483_647
+    const recoveredCapped = recovered.filter((row) => row.attempts >= input.attemptsCap || row.attempts >= 2_147_483_646);
+    const capped = [...recoveredCapped, ...this.items.filter((row) => !recoveredCapped.includes(row) && row.status === 'queued' && dispatchableFakeEmail(row) && row.attempts < 2_147_483_647
       && (row.attempts >= 2_147_483_646 || row.attempts >= input.attemptsCap && emailHasAmbiguousSend(row.attempts, row.cleanThroughAttempt)))
-      .sort((left, right) => left.id.localeCompare(right.id)).slice(0, input.limit);
+      .sort((left, right) => left.id.localeCompare(right.id)).slice(0, input.limit - recoveredCapped.length)];
     for (const row of capped) {
       row.status = 'failed'; row.nextAttemptAt = EMAIL_TERMINAL_NEXT_ATTEMPT; row.cleanThroughAttempt = null;
       if (row.tenantId !== null) await this.events.append(row.tenantId, emailEventSchema.parse({
@@ -1194,10 +1202,11 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
     return ok(undefined);
   }
 
-  async markFailed(input: Parameters<EmailOutboxRepository['markFailed']>[0]): Promise<Result<{ redacted: boolean; firstBlocked?: boolean }, AppError>> {
+  async markFailed(input: Parameters<EmailOutboxRepository['markFailed']>[0]): Promise<Result<{ applied: boolean; redacted: boolean; firstBlocked?: boolean }, AppError>> {
     const found = this.items.find((row) => row.id === input.id);
-    if (found === undefined || found.status !== 'sending' || found.attempts !== input.attempts - 1) return ok({ redacted: true });
+    if (found === undefined || found.status !== 'sending' || found.attempts !== input.attempts - 1) return ok({ applied: false, redacted: true });
     const priorEvents = found.tenantId === null ? [] : await this.events.listByRef(found.tenantId, 'transactional', found.id);
+    if (found.status !== 'sending' || found.attempts !== input.attempts - 1) return ok({ applied: false, redacted: true });
     const firstBlocked = input.failureKind === 'blocked' && (found.tenantId === null ? input.attempts === 1
       : !priorEvents.some((event) => event.type === 'failed' && event.meta['failureKind'] === 'blocked'));
     found.status = input.retryable === true ? 'queued' : 'failed';
@@ -1225,7 +1234,7 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
         createdAt: input.failedAt,
       }));
     }
-    return ok({ redacted: false, firstBlocked });
+    return ok({ applied: true, redacted: false, firstBlocked });
   }
 
   async correlateBySesMessageId(tenantId: string, sesMessageId: string): Promise<EmailOutboxItem | null> {

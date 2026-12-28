@@ -1,4 +1,4 @@
-import { appError, emailSendError, isSmokeTenant, ok, type TransactionalEmailTransport } from '#core/domain/index.js';
+import { appError, emailSendError, internal, isSmokeTenant, ok, type TransactionalEmailTransport } from '#core/domain/index.js';
 
 import type { EmailIntegrationTransportResolver, EmailPort, PlatformTransactionalPool, TransactionalEmailSender } from '../ports.js';
 
@@ -17,7 +17,11 @@ export const resolveTenantTransactionalTransport = async (
 ): ReturnType<EmailIntegrationTransportResolver['resolveFirst']> => transports.resolveFirst(tenantId);
 
 const sendWith = async (transport: TransactionalEmailTransport, email: EmailPort, message: Parameters<TransactionalEmailSender['send']>[0]) => {
-  const sent = await email.send(message);
+  const { canSubmit, ...providerMessage } = message;
+  if (canSubmit?.() === false) return { ok: false as const,
+    error: emailSendError(internal('Email outbox message exceeded its useful delivery age'), { kind: 'rejected' }),
+  };
+  const sent = await email.send(providerMessage);
   return sent.ok ? ok({ ...sent.value, transport }) : {
     ok: false as const,
     error: { ...sent.error, details: { transport, cause: sent.error.details } },

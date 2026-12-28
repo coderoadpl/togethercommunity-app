@@ -1435,6 +1435,44 @@ const scopedApp = (
   });
 };
 
+describe('checkout consent attachment through HTTP', () => {
+  it.each(['local', 'foreign', 'missing'])('uses the workspace definition reader for a %s id', async (selection) => {
+    const marketing = marketingDeps();
+    for (const [tenantId, id] of [[acme.id, 'local'], [globex.id, 'foreign']] as const) {
+      await marketing.definitions.create(tenantId, {
+        id, tenantId, key: id, kind: 'optional_marketing', channel: 'email', doubleOptIn: true,
+        documentRef: { mode: 'url', url: 'https://example.test/privacy' }, status: 'active',
+        createdAt: '2026-06-01T00:00:00.000Z', updatedAt: '2026-06-01T00:00:00.000Z',
+      }, {
+        id: `${id}-v1`, tenantId, definitionId: id, version: 1, label: 'News',
+        documentVersionRef: { mode: 'url', url: 'https://example.test/privacy' },
+        createdAt: '2026-06-01T00:00:00.000Z', createdBy: null,
+      });
+    }
+    const item = product({ id: 'example-product', tenantId: acme.id, title: 'Example product', published: false });
+    const updateAccessItems = vi.fn<AppDeps['products']['updateAccessItems']>(async (_tenantId, _id, _items, _snapshot, definitionIds) => ({
+      ...item, checkoutConsentDefinitionIds: definitionIds ?? [],
+    }));
+    const app = scopedApp('owner', { marketing, overrides: { products: {
+      ...deps().products,
+      findById: async (tenantId, id) => tenantId === acme.id && id === item.id ? item : null,
+      updateAccessItems,
+    } } });
+    const result = await app.request(API_PATHS.productsAccessItems, {
+      method: 'POST', headers: { [TENANT_HEADER]: 'acme', 'content-type': 'application/json' },
+      body: JSON.stringify({ id: item.id, accessItems: [], checkoutConsentDefinitionIds: [selection] }),
+    });
+    expect(result.status).toBe(selection === 'local' ? 200 : 400);
+    if (selection === 'local') {
+      expect(await result.json()).toMatchObject({ ok: true, data: { product: { checkoutConsentDefinitionIds: ['local'] } } });
+      expect(updateAccessItems).toHaveBeenCalledOnce();
+    } else {
+      expect(await result.json()).toMatchObject({ ok: false, error: { code: 'validation', details: { reason: 'checkout_consent_not_found' } } });
+      expect(updateAccessItems).not.toHaveBeenCalled();
+    }
+  });
+});
+
 describe('order list payment mode', () => {
   const harness = () => {
     const stored = [

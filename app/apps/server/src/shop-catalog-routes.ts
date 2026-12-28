@@ -98,7 +98,7 @@ export const shopCatalogRoutes = (deps: AppDeps): readonly ShopMachineRoute[] =>
     respond(await deleteProductDraft(ctx, input, deps))),
   proposableWrite(SHOP_CATALOG_ROUTES.setProductAccess, 'product.set-access', shopCatalogContracts.setProductAccess.input, 'Invalid product access payload', async (ctx, input) => {
     const result = await updateProductAccessItems(ctx, input, {
-      ...deps, ...(deps.marketing === undefined ? {} : { checkoutConsentDefinitions: deps.marketing.definitions }),
+      ...deps, checkoutConsentDefinitions: deps.marketing?.definitions ?? { findById: async () => null },
     });
     return respond(result.ok ? ok({ product: result.value }) : result);
   }),

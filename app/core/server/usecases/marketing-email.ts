@@ -252,7 +252,7 @@ export const recordCheckoutMarketingConsents = async (
   let pendingConfirmations = 0;
   for (const definitionId of selected) {
     const definition = await deps.definitions.findById(tenantId.value, definitionId);
-    if (definition === null) continue;
+    if (definition === null || definition.status !== 'active' || definition.kind !== 'optional_marketing') continue;
     const rows = await deps.consents.listByEmail(tenantId.value, input.email, definitionId);
     const state = deriveConsentState(rows, definition);
     const pendingStillValid = state.state === 'pending_confirmation'

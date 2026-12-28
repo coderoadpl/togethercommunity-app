@@ -28,9 +28,11 @@ When staff attach checkout marketing consent definitions through the product
 access editor, every newly added id must exist in the product's workspace.
 An unknown id refuses the whole update with a validation message. An id already
 stored on the product can be kept while editing or removed, even if its
-definition is no longer available. Checkout skips unavailable stored definitions
-and continues recording the other selected consents. Product-access proposals
-still cannot set checkout consent definitions.
+definition is no longer available. When recording the selected checkout consents,
+checkout skips missing, archived and non-optional-marketing definitions; only
+active optional marketing definitions are recorded. Skipping one does not prevent
+recording later valid selections. Product-access proposals still cannot set
+checkout consent definitions.
 
 ## Gallery
 

@@ -988,7 +988,7 @@ const removeLessonFromProduct = async (
 
 type ProductAccessItemsDeps = ProductAccessCatalog & Pick<CourseManagementDeps, 'products' | 'ids' | 'clock'> & {
   accessCheck?: ProductAccessCheck;
-  checkoutConsentDefinitions?: Pick<ConsentDefinitionRepository, 'findById'>;
+  checkoutConsentDefinitions: Pick<ConsentDefinitionRepository, 'findById'>;
 };
 
 const productAccessBusy = (): AppError =>
@@ -1014,7 +1014,7 @@ export const updateProductAccessItems = async (
   const storedConsentIds = new Set(product.checkoutConsentDefinitionIds ?? []);
   for (const id of new Set(parsed.data.checkoutConsentDefinitionIds ?? [])) {
     if (storedConsentIds.has(id)) continue;
-    if (await deps.checkoutConsentDefinitions?.findById(tenant.value, id) == null) {
+    if (await deps.checkoutConsentDefinitions.findById(tenant.value, id) === null) {
       return err(validation('A checkout consent definition was not found in this workspace', { reason: 'checkout_consent_not_found' }));
     }
   }

@@ -1092,6 +1092,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
       lessons: scope.repositories.lessons,
       ids: deps.ids,
       clock: deps.clock,
+      checkoutConsentDefinitions: { findById: async () => null },
       accessCheck: accessCheckOf(proposer),
     })),
   }),

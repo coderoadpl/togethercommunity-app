@@ -80,8 +80,8 @@ export const getMemberNavigation = async (
 
   const now = deps.clock.nowIso();
   let activeGrantsPromise: ReturnType<ProductGrantRepository['listActiveForMember']> | null = null;
-  const cachedGrants: ProductGrantRepository = scope === null ? deps.grants : {
-    ...deps.grants,
+  const cachedGrants: Pick<ProductGrantRepository, 'listActiveForMember' | 'listGrantedProducts'> = scope === null ? deps.grants : {
+    listGrantedProducts: (grantTenantId, memberId) => deps.grants.listGrantedProducts(grantTenantId, memberId),
     listActiveForMember: (grantTenantId, memberId, at) => {
       if (grantTenantId !== scope.tenantId || memberId !== scope.memberId) {
         return deps.grants.listActiveForMember(grantTenantId, memberId, at);
@@ -90,7 +90,7 @@ export const getMemberNavigation = async (
       return activeGrantsPromise;
     },
   };
-  const navigationDeps = scope === null ? deps : { ...deps, grants: cachedGrants, clock: { nowIso: () => now } };
+  const navigationDeps = scope === null ? deps : { grants: cachedGrants, clock: { nowIso: () => now } };
 
   const [spaces, courses, modules, lessons, products, settings, progressRows] = await Promise.all([
     deps.spaces.list(tenantId),

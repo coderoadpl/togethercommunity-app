@@ -157,7 +157,7 @@ export interface SpaceAccessDeps {
 export const spaceVisibleToMemberScope = async (
   scope: Pick<MemberScope, 'tenantId' | 'memberId'>,
   space: Space,
-  deps: Pick<SpaceAccessDeps, 'grants' | 'clock'>,
+  deps: Pick<SpaceAccessDeps, 'clock'> & { grants: Pick<SpaceAccessDeps['grants'], 'listActiveForMember'> },
 ): Promise<boolean> => {
   if (space.visibility === 'members') return true;
   const activeGrants = await deps.grants.listActiveForMember(

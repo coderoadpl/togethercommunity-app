@@ -842,3 +842,27 @@ describe('active grants read once per request', () => {
     expect(instants).toEqual([NOW]);
   });
 });
+
+it('works with a grants adapter whose methods live on its prototype', async () => {
+  class GrantStore {
+    activeReads = 0;
+    readonly #source: ProductGrantRepository;
+    constructor(source: ProductGrantRepository) { this.#source = source; }
+    findById(...args: Parameters<ProductGrantRepository['findById']>) { return this.#source.findById(...args); }
+    findGrant(...args: Parameters<ProductGrantRepository['findGrant']>) { return this.#source.findGrant(...args); }
+    createGrant(...args: Parameters<ProductGrantRepository['createGrant']>) { return this.#source.createGrant(...args); }
+    setGrantWindow(...args: Parameters<ProductGrantRepository['setGrantWindow']>) { return this.#source.setGrantWindow(...args); }
+    revokeGrant(...args: Parameters<ProductGrantRepository['revokeGrant']>) { return this.#source.revokeGrant(...args); }
+    listForMemberWithProductNames(...args: Parameters<ProductGrantRepository['listForMemberWithProductNames']>) { return this.#source.listForMemberWithProductNames(...args); }
+    listActiveForMember(...args: Parameters<ProductGrantRepository['listActiveForMember']>) { this.activeReads += 1; return this.#source.listActiveForMember(...args); }
+    listGrantedProducts(...args: Parameters<ProductGrantRepository['listGrantedProducts']>) { return this.#source.listGrantedProducts(...args); }
+  }
+  const base = deps({ ...entitledToModuleM1, spaces: [...allSpaces, secondModuleSpace] });
+  const grants = new GrantStore(base.grants);
+
+  const result = await getMemberNavigation(memberCtx(), { ...base, grants });
+
+  expect(result).toEqual(await getMemberNavigation(memberCtx(), base));
+  expect(result).toMatchObject({ ok: true, value: { courses: [{ courseId: 'c1', accessibleLessonCount: 3 }] } });
+  expect(grants.activeReads).toBe(1);
+});

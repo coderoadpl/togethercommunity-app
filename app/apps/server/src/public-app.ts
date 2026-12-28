@@ -538,7 +538,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       return respondNotModified(publicHeaders(etag));
     }
 
-    const result = await getPublicCourseStructure(tenant.value.tenant, course.value.id, deps);
+    const result = await getPublicCourseStructure(tenant.value.tenant, course.value.id, deps, course.value);
     if (!result.ok) return respondPublic(result);
     const parsed = courseStructureOutputSchema.safeParse({ structure: result.value });
     if (!parsed.success) {

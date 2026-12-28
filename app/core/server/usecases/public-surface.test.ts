@@ -187,7 +187,7 @@ const structureDeps = (input: {
   tenants: { findSettings: async () => null },
   courses: { findById: async (_tenantId, id) => input.courses.find((row) => row.id === id) ?? null },
   modules: { list: async () => input.modules },
-  lessons: { list: async () => input.lessons },
+  lessons: { listOutlines: async () => input.lessons },
   products: { listPublishedByTenant: async () => input.products ?? [] },
 });
 

@@ -465,3 +465,27 @@ it('hides archived courses from member learning summaries and restores them', as
   courses[0] = course('c1');
   expect(await getMemberLearningSummary(staff(), 'mem1', d)).toMatchObject({ ok: true, value: { courses: [{ courseId: 'c1' }] } });
 });
+
+it('reads lesson outlines instead of full lesson contents for learning summaries', async () => {
+  let fullListCalls = 0;
+  let outlineCalls = 0;
+  const p = product('p1', [{ level: 'course', courseId: 'c1' }]);
+  const base = deps({ products: [p], grants: [grant('g1', 'p1', null)] });
+  const result = await getMemberLearningSummary(staff(), 'mem1', {
+    ...base,
+    lessons: {
+      ...base.lessons,
+      list: async (tenantId) => {
+        fullListCalls += 1;
+        return base.lessons.list(tenantId);
+      },
+      listOutlines: async (tenantId) => {
+        outlineCalls += 1;
+        return base.lessons.listOutlines(tenantId);
+      },
+    },
+  });
+  expect(result.ok).toBe(true);
+  expect(fullListCalls).toBe(0);
+  expect(outlineCalls).toBe(1);
+});

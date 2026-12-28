@@ -24,6 +24,7 @@ import {
   marketingSuppressionApiSchema,
   marketingSuppressionQuerySchema,
   normalizeEmail,
+  notFound,
   ok,
   snsWebhookMessageType,
   scrubErasedEmailEvent,
@@ -290,6 +291,13 @@ export const registerAuthenticatedMarketingRoutes = (app: Hono<Vars>, deps: AppD
         return response(err(validation('The requested marketing template was not found')));
       }
       templates.set(message.templateId, template);
+    }
+    for (const definitionId of new Set(parsed.data.messages.map((message) => message.consentDefinitionId))) {
+      const definition = await marketingResult.value.definitions.findById(authenticated.value.tenant.id, definitionId);
+      if (definition === null) {
+        if (idempotencyKey !== undefined) await completeIdempotentRequest(authenticated.value.ctx, { key: idempotencyKey, status: 404 }, { repository: marketingResult.value.idempotency });
+        return response(err(notFound('Consent definition was not found')));
+      }
     }
     const campaignIds = new Map<string, string>();
     const existingCampaigns = await marketingResult.value.campaigns.list(authenticated.value.tenant.id);

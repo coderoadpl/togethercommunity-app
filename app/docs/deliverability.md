@@ -195,7 +195,10 @@ Pending and explicitly throttled requests can be retried under a fenced lease. T
 ambiguous transport failure becomes `uncertain`; it is never automatically resent. Signed provider
 feedback, including the SES `Send` event, can reconcile that state through the stable
 `together-send-id` SES tag, also after the message was closed as failed. API campaign keys remain
-reusable across separate automation steps.
+reusable across separate automation steps. Before starting or reusing an API campaign,
+Together checks that every requested consent definition belongs to the workspace.
+An unknown definition returns `404 Consent definition was not found` without creating
+any campaign; archived definitions retain their per-recipient result.
 
 SES send errors are classified before the worker decides what to do:
 

@@ -2691,6 +2691,35 @@ describe('marketing HTTP surfaces', () => {
     expect(JSON.stringify(claimedPayload?.payload)).not.toContain('acme.localhost:9999');
   });
 
+  it.each(['definition-foreign', 'definition-missing'])('requires workspace consent definitions before starting an API campaign (%s)', async (definitionId) => {
+    const marketing = await memberSurfaceMarketing();
+    const now = '1998-07-01T00:00:00.000Z';
+    await marketing.definitions.create('t-globex', {
+      id: 'definition-foreign', tenantId: 't-globex', key: 'product-news', kind: 'optional_marketing',
+      channel: 'email', doubleOptIn: false, documentRef: { mode: 'url', url: 'https://example.test/privacy' },
+      status: 'active', createdAt: now, updatedAt: now,
+    }, {
+      id: 'definition-foreign-v1', tenantId: 't-globex', definitionId: 'definition-foreign', version: 1,
+      label: 'Product news', documentVersionRef: { mode: 'url', url: 'https://example.test/privacy' },
+      createdAt: now, createdBy: 'staff',
+    });
+    const app = marketingApp(marketing);
+    const request = {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', 'x-api-key': 'marketing-key', 'content-type': 'application/json', 'Idempotency-Key': 'campaign-request' },
+      body: JSON.stringify({ messages: [
+        { to: 'member@example.test', consentDefinitionId: 'definition-news', campaignKey: 'news', subject: 'News', bodyHtml: '<p>News</p>' },
+        { to: 'member@example.test', consentDefinitionId: definitionId, campaignKey: 'updates', subject: 'Updates', bodyHtml: '<p>Updates</p>' },
+      ] }),
+    };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const response = await app.request('/api/m2m/marketing/messages', request);
+      expect.soft(await marketing.campaigns.list('t-acme')).toEqual([]);
+      expect(response.status).toBe(404);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'not_found', message: 'Consent definition was not found' } });
+    }
+  });
+
   it('queues eligible marketing messages while SES capacity is unavailable', async () => {
     const marketing = await memberSurfaceMarketing();
     marketing.sesSettings = new InMemoryTenantSesSettingsRepository([{

@@ -1667,6 +1667,7 @@ describe('marketing e-mail use-case integration', () => {
     const deps = await setup();
     deps.outbox.items.push({
       id: 'transactional-1',
+      nextAttemptAt: NOW,
       tenantId: 'tenant-1',
       to: 'x@example.test',
       payload: { kind: 'reset-password', language: 'en', actionUrl: 'https://tenant.test/reset' },
@@ -1687,6 +1688,7 @@ describe('marketing e-mail use-case integration', () => {
     const deps = await setup();
     deps.outbox.items.push({
       id: 'transactional-exhausted',
+      nextAttemptAt: NOW,
       tenantId: 'tenant-1',
       to: 'x@example.test',
       payload: {

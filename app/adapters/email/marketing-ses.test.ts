@@ -89,6 +89,16 @@ describe('SES marketing sender', () => {
       .resolves.toMatchObject({ ok: false, error: { kind: 'throttled', scope: 'rate' } });
   });
 
+  it.each(['Throttling', 'ThrottlingException'])('recognizes a daily quota refusal from %s', async (name) => {
+    const client: RawSesClient = {
+      sendRaw: async () => { throw Object.assign(new Error('Daily message quota exceeded.'), { name, $fault: 'client', $metadata: { httpStatusCode: 400 } }); },
+      getQuota: quota,
+    };
+    await expect(createSesMarketingSender(() => client).send(message)).resolves.toMatchObject({
+      ok: false, error: { kind: 'throttled', scope: 'daily_quota' },
+    });
+  });
+
   it('derives the cached throttle values and sandbox state from GetSendQuota', async () => {
     const client: RawSesClient = {
       sendRaw: async () => ({ messageId: 'unused' }),

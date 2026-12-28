@@ -14,6 +14,8 @@ export * from './transactional-email.js';
 export * from './marketing-email.js';
 export * from './marketing-automation.js';
 export * from './email-outbox.js';
+export * from './email-outbox-age.js';
+export * from './email-send-failure.js';
 export * from './scheduler-run.js';
 export * from './deep-health.js';
 export * from './instance-description.js';

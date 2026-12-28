@@ -392,7 +392,7 @@ describe('email outbox database adapter', () => {
     expect(await readRow()).toEqual(held);
     expect((await db.select({ type: emailEvents.type }).from(emailEvents).where(eq(emailEvents.refId, id))).map((event) => event.type)).not.toContain('failed');
     expect(await claim('worker-c', recoveredAt)).toEqual(ok([]));
-    expect(lateFailure).toEqual(ok({ redacted: true }));
+    expect(lateFailure).toEqual(ok({ applied: false, redacted: true }));
   });
 
   it('does not send a platform message again after a late failure', async () => {
@@ -410,7 +410,7 @@ describe('email outbox database adapter', () => {
     expect(await db.select({ status: emailOutbox.status, sesMessageId: emailOutbox.sesMessageId }).from(emailOutbox)).toEqual([{ status: 'sent', sesMessageId: 'accepted-b' }]);
   });
 
-  it('never repeats a claim attempt count when a process with a lower attempts cap recovers the lease', async () => {
+  it('ends a recovered lease at a lowered cap without reusing its attempt or reviving it at a higher cap', async () => {
     const repo = createEmailOutboxRepository(db);
     const id = 'mixed-attempts-caps';
     const later = (minutes: number) => new Date(Date.parse(NOW) + minutes * 60 * 1000).toISOString();
@@ -425,13 +425,13 @@ describe('email outbox database adapter', () => {
     expect(await claim('worker-a', NOW, 5)).toMatchObject({ ok: true, value: [{ id, attempts: 1 }] });
     expect(await claim('lower-cap', later(16), 1)).toEqual(ok([]));
     expect.soft(await readRow()).toMatchObject({ status: 'failed', attempts: 2 });
-    expect.soft(await claim('worker-b', later(16), 5)).toMatchObject({ ok: true, value: [{ id, attempts: 2 }] });
+    expect.soft(await claim('worker-b', later(16), 5)).toEqual(ok([]));
     const held = await readRow();
 
     await fail('worker-a', later(16), 2);
 
     expect(await readRow()).toEqual(held);
-    expect(held).toMatchObject({ status: 'sending' });
+    expect(held).toMatchObject({ status: 'failed', attempts: 2, nextAttemptAt: expect.stringContaining('9999-12-31') });
     expect(await claim('worker-c', later(16), 5)).toEqual(ok([]));
   });
 
@@ -474,7 +474,7 @@ describe('email outbox database adapter', () => {
       ...instrumentation(),
     });
 
-    expect(result).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
+    expect(result).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 1 }));
     expect(sent).toEqual(['stale-sending@example.test']);
     const rows = await db.select().from(emailOutbox);
     expect(rows.find((row) => row.id === 'stale-sending')).toMatchObject({

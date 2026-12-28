@@ -30,6 +30,7 @@ const USAGE = `Usage: pnpm run import --bundle <dir> --tenant <bundleSlug>=<targ
   [--dry-run | --apply] [--create-tenants --owner-email <email>] [--database-url <url>]
 
 The bundle directory is an import bundle (contains tenants/<slug>/*.json).
+Required environment: SECRETS_MASTER_KEY must match the target deployment.
 Default mode is --dry-run: nothing is written, a diff report is produced.`;
 
 interface CliArgs {

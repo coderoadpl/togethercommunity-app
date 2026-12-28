@@ -3,6 +3,20 @@ import { createServer } from 'node:net';
 
 import { expect, it } from 'vitest';
 
+it('names the required deployment key in the usage text', async () => {
+  const child = spawn(process.execPath, ['--import', 'tsx', 'scripts/import.ts'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+  child.stderr.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+  const code = await new Promise<number | null>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+  expect(code).not.toBe(0);
+  expect(output).toContain('Usage:');
+  expect(output).toContain('SECRETS_MASTER_KEY');
+});
+
 it.each(['--dry-run', '--apply'])('requires the erasure key before opening a database connection (%s)', async (mode) => {
   let connections = 0;
   const server = createServer((socket) => { connections += 1; socket.destroy(); });

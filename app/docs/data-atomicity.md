@@ -234,9 +234,35 @@ at all.
   version that were read, under the workspace lock; finish, lease release and
   reputation pause require the running status and the worker's lease. Dispatcher
   automatic pause requires the running status. Refused writes preserve progress
-  and do not schedule another tick. Staff content, audience and status writes still
-  replace whole records and can race with each other or worker progress. A message
-  whose dispatcher already passed its status check can still leave after a stop.
+  and do not schedule another tick. Staff pause, resume, cancellation, legacy
+  scheduling, content edits, audience changes and return-to-draft use conditional,
+  column-scoped writes through `CampaignRepository.transition`. They require the
+  status, send time and audience version read before the action; a lost race returns
+  `conflict` without changing the row. A transition to running takes the workspace
+  row's `FOR NO KEY UPDATE` lock before updating the campaign, as worker start does.
+  Contact scheduling retains its transaction-scoped campaign row lock and re-reads
+  the draft before building its snapshot and replacing the row. A state invalid
+  on the first use-case read, shared by audience routing and contact scheduling
+  validation, returns `validation`; a state changed before the retained locked
+  re-read, or PostgreSQL serialization failure `40001`, returns `conflict`
+  without retrying. Resume is accepted only from paused, never from scheduled.
+  Same-state edits of the same fields remain last-writer-wins; legacy scheduling
+  does not fence a concurrent same-state change to its audience source. There is
+  no run number or revision fence against a state that changes away and back.
+  Draft deletion still checks status before an unconditional delete and can race
+  with scheduling. During mixed-version serving, an old process can still write
+  a stale whole record, undo progress or a stop, or restart a cancelled campaign;
+  the new writer cannot protect against that later old write. The release's
+  marketing dispatch hold therefore remains required until old work drains.
+  Rewinding a cursor can revisit recipients and distort counters. Uniqueness is
+  per campaign and address, with an additional contact-ID constraint for contact
+  broadcasts; it is not per person or member ID. After a legacy member's address
+  changes and the new address receives consent, a rewind can create another send
+  record, outbox entry and delivery for that member. The reproduced progress
+  rewind requires an OLD whole-row writer or an explicit data rewrite; NEW staff
+  pause, resume and cancellation no longer copy cursor fields. Intentional draft
+  and scheduling resets still clear their pre-run cursor fields. A message whose
+  dispatcher already passed its status check can still leave after a stop.
 - Transactional e-mail: `EmailOutboxRepository.enqueue`,
   `EmailOutboxRepository.claimBatch`, `EmailOutboxRepository.markSent`,
   `EmailOutboxRepository.markFailed`, and

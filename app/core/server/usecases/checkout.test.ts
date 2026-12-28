@@ -2314,6 +2314,26 @@ describe('inline checkout attempts', () => {
     expect(h.create.mock.calls[0]?.[0].expiresAt).toBe('2026-12-22T11:00:00.000Z');
   });
 
+  it.each(['never arrived', 'answer lost', 'expiry failed', 'already retired'] as const)('creates a fresh inline generation on the same attempt after best-effort retirement: %s', async (outcome) => {
+    const h = attemptHarness();
+    expect(await h.start(inlineInput)).toMatchObject({ ok: true, value: { clientSecret: 'cs_live_1_secret', inlineGeneration: 1 } });
+    if (outcome === 'answer lost' || outcome === 'already retired') expect(await h.retire(1)).toEqual(ok({ retired: true }));
+    if (outcome === 'expiry failed') {
+      h.expire.mockRejectedValueOnce(new Error('Answer lost'));
+      await expect(h.retire(1)).rejects.toThrow('Answer lost');
+    }
+    if (outcome === 'expiry failed' || outcome === 'already retired') expect(await h.retire(1)).toEqual(ok({ retired: false }));
+    const generation = outcome === 'never arrived' ? 2 : 3;
+    expect(await h.start(inlineInput)).toMatchObject({ ok: true, value: { clientSecret: 'cs_live_2_secret', inlineGeneration: generation } });
+    expect(h.create.mock.calls.map(([input]) => input.inlineAttempt)).toEqual([
+      { id: attemptId, generation: 1 }, { id: attemptId, generation },
+    ]);
+    expect(h.openSessions()).toEqual(['cs_live_2']);
+    expect(h.payable()).toEqual(['cs_live_2']);
+    expect(await h.retire(1)).toEqual(ok({ retired: false }));
+    expect(h.openSessions()).toEqual(['cs_live_2']);
+  });
+
   it('retires only the generation the client holds and only within its workspace', async () => {
     const h = attemptHarness();
     expect(await h.retire(1)).toEqual(ok({ retired: false }));

@@ -434,17 +434,20 @@ export const createCampaignRepository = (db: Db): CampaignRepository => ({
     return row === undefined ? null : parseCampaign(row);
   },
   transition: async (tenantId, campaignId, read, changes) => {
-    if (read.status !== 'scheduled' || changes.status !== 'running') return null;
-    const values = campaignSchema.pick({ status: true, startedAt: true }).partial({ startedAt: true }).parse(changes);
-    return db.transaction(async (tx) => {
-      await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
-      const [row] = await tx.update(campaigns).set(values).where(and(
+    const values = campaignSchema.omit({ id: true, tenantId: true, createdAt: true }).partial().required({ status: true }).parse(changes);
+    const write = async (executor: Pick<Db, 'update'>) => {
+      const [row] = await executor.update(campaigns).set(values).where(and(
         eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId),
-        eq(campaigns.status, 'scheduled'), eq(campaigns.audienceVersion, read.audienceVersion),
+        eq(campaigns.status, read.status), eq(campaigns.audienceVersion, read.audienceVersion),
         read.sendAt === null ? isNull(campaigns.sendAt) : eq(campaigns.sendAt, read.sendAt),
       )).returning();
       return row === undefined ? null : parseCampaign(row);
-    });
+    };
+    if (values.status !== 'running') return write(db);
+    return db.transaction(async (tx) => {
+      await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
+      return write(tx);
+    }, { isolationLevel: 'read committed' });
   },
   pauseRunning: async (tenantId, campaignId, pausedReason, decidedFor) => {
     await db.update(campaigns).set({

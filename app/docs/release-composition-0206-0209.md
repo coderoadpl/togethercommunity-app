@@ -35,8 +35,10 @@ is the proposal for later releases; this release needs no second decision record
   `5b170ef70566dc8618cceeb9cb337d350518cd16`: `2d11aca0a3304d17ed70b6e1cda062924707f62d`.
 - **NEW:** composed candidate `23cb94914e451e78c4e890b3d09def2340f3c4c7`, including
   the mixed-version repair and Stripe-origin restriction, not its unpatched predecessor, plus the
-  later local-only guard for the inline form flag in `apps/server/src/env.ts` and the conditional
-  campaign worker writes.
+  later local-only guard for the inline form flag in `apps/server/src/env.ts`, conditional
+  campaign worker and staff writes, and checkout submission/response guards. The staff
+  repair adds no migration or run-number column; the checkout repair preserves the
+  browser-Back payment redirect recovery and the local-only inline form restriction.
 
 Scope: the four hashed SQL files and rollback to OLD, not another predecessor or later migrations. Nothing here authorizes mail.
 
@@ -287,8 +289,10 @@ Passkeys, ordinary hosted/free purchases without attempt IDs, payment webhooks,
 transactional mail and jobs other than marketing dispatch and automatic invoice
 issuance need no hold. The previous ShipX hold does not apply.
 Until all OLD servers, requests, Jobs and workers have drained, do not rely on
-campaign pause or cancellation to stop delivery: OLD can overwrite either
-decision. If a stop must be effective during overlap, first suspend and drain
+campaign pause or cancellation to stop delivery: OLD's whole-row worker or staff
+write can overwrite either decision, rewind progress or restart a cancelled campaign.
+NEW's conditional, column-scoped staff and worker writes do not fence a later OLD
+write. If a stop must be effective during overlap, first suspend and drain
 marketing dispatch, including scheduled and manual ticks and standalone workers;
 apply and verify the stop before resuming dispatch on NEW alone. A message already
 past its dispatch status check can still leave. OLD jobs/webhooks build canonical-domain links rather than overrides;
@@ -448,6 +452,46 @@ Inline: local/test only; validation rejects it elsewhere. No deployed-origin app
 A separate change must link owner approval and accept session-cookie risk ([details](payments.md#inline-payment-form)).
 Furgonetka buyer maps stay off (`mapEnabled` omitted, default false). Assignments deploy no storefront;
 there is no `storefront_mode` activation ([surface decision](decisions/2026-12-22-surface-domains-and-storefront.md)).
+
+On NEW alone, campaign staff actions preserve worker-owned progress and refuse a
+changed status, send time or audience version with `conflict`. Content and audience
+writes use the same guard; contact scheduling retains its locked draft transaction.
+Same-state edits of the same fields, legacy scheduling against a concurrently edited
+audience source, draft deletion against scheduling, and a state changing away and
+back remain limits: this repair adds no revision or run-number fence. A cursor
+rewind revisits recipients and can distort counters. Send uniqueness protects the
+same campaign/address and, for contact broadcasts, the same contact ID, not the
+same person or member ID: a legacy member whose address changes and whose new
+address has consent can receive another message after a rewind. The reproduced
+progress rewind requires an OLD whole-row writer or an explicit data rewrite;
+NEW staff pause/resume/cancel no longer copy cursor fields. Intentional draft and
+scheduling resets still clear pre-run cursors. Resume accepts only paused, not a
+campaign scheduled for the future. Contact scheduling returns `conflict` for a
+lost lifecycle race or serialization failure without retrying; the first campaign
+read is shared by routing and contact validation: an initially wrong state stays
+`validation`, and a concurrent return to draft cannot make that request eligible.
+An already admitted dispatch can still leave after a stop; all overlap holds
+above remain.
+See [the writer inventory and limits](data-atomicity.md#must-atomic-operations).
+
+NEW checkout takes a synchronous hold before awaiting a parcel-locker lookup,
+invalidates that hold when the submitted form changes, and ignores a detached or
+superseded session's redirect. A thrown or rejected lookup releases the hold and
+permits retry; a timeout retains the existing unavailable-point fallback. These
+browser guards do not expire an already-created provider session, provide
+cross-tab idempotency, or repair an OLD browser bundle. During overlap a reload
+can still fetch the OLD page and its bundle because the serving process supplies
+both; it selects neither a NEW bundle nor a NEW backend. Attempt-bearing caller
+controls above remain unchanged.
+
+Free-order returns retain a separate limit: after browser Back restores the form
+from cache, Pay can look enabled while an identical press is ignored without a
+message. The request key deliberately remains held: the server does not deduplicate
+identical free requests even with the same attempt ID, so rearming it can create
+a second order. The earlier hosted-payment Back repair explicitly left free-order
+navigation unchanged; this repair preserves that boundary. Reloading or opening
+another tab is not an idempotency guarantee. Hosted paid returns continue to
+release the key through the existing Back recovery.
 
 Isolated UTC PostgreSQL checks cover migrations, SQL cases, grants/denials and CLI repair. No
 production/cluster stop, provider retry/receipt, hardware WebAuthn, production-volume timing, full app

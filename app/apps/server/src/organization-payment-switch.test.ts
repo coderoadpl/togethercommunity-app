@@ -546,6 +546,19 @@ describe('switching the payment source end to end', () => {
     expect(await snapshotsOf(tenantId)).toEqual(snapshots);
   });
 
+  it('creates separate orders for identical free requests even with the same attempt', async () => {
+    const tenantId = 'free-checkout';
+    const before = (await ordersOf(tenantId)).length;
+    const input = { productId: productOf(tenantId), email: 'repeat-free@example.test', language: 'en', inlineAttemptId: crypto.randomUUID() };
+    const app = buildApp(deps);
+    const request = () => app.request(`${baseUrl}${API_PATHS.checkoutSession}`, {
+      method: 'POST', headers: { [TENANT_HEADER]: tenantId, 'content-type': 'application/json' }, body: JSON.stringify(input),
+    });
+    expect((await request()).status).toBe(200);
+    expect((await request()).status).toBe(200);
+    expect(await ordersOf(tenantId)).toHaveLength(before + 2);
+  });
+
   it('fulfills one order per event when a same-account workspace receives it on both routes, also concurrently', async () => {
     const first = await checkout('shared', 'first-buyer@example.test');
     expect(calls.at(-1)).toEqual({ authorization: `Bearer ${sharedKey}`, method: 'POST', path: '/v1/checkout/sessions' });

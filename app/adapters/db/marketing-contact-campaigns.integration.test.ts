@@ -1,8 +1,9 @@
+import { InMemoryCampaignRepository } from '#core/server/testing/marketing-fakes.js';
 import { withWorkspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
-import { and, eq } from 'drizzle-orm';
-import { afterEach, describe, expect, it } from 'vitest';
-import { addMarketingListContacts, createMarketingList, createCampaign, scheduleCampaign, campaignTick, dispatchMarketingOutbox, updateMarketingCampaign, pauseCampaign, cancelCampaign } from '#core/server/index.js';
-import type { ContactCampaignAudience } from '#core/domain/index.js';
+import { and, eq, sql } from 'drizzle-orm';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { addMarketingListContacts, createMarketingList, createCampaign, scheduleCampaign, campaignTick, dispatchMarketingOutbox, updateMarketingCampaign, pauseCampaign, cancelCampaign, returnMarketingCampaignToDraft } from '#core/server/index.js';
+import { appError, err, ok, type ContactCampaignAudience } from '#core/domain/index.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
 import { campaignBarrier, createContactCampaignFixture } from './marketing-contact-campaign-test-fixture.js';
 import { deliveryCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
@@ -24,6 +25,53 @@ const setup = async (eligible = true) => {
 const enumerate = (id: string) => campaignTick(deliveryWorkerCtx(), { campaignId: id, workerId: crypto.randomUUID(), tickSeconds: 50 }, withWorkspaceEmailTransport({ ...fixture.deps, marketingOutbox: { ...fixture.deps.marketingOutbox, claim: async () => null } }));
 
 describe('contact campaign materialization and delivery', () => {
+  it('reports a lost scheduling race as conflict but refuses an initially invalid state as validation', async () => {
+    const { campaign } = await setup();
+    expect(await scheduleCampaign(deliveryCtx(), { campaignId: campaign.id, sendAt: DELIVERY_NOW }, fixture.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    await fixture.db.update(campaigns).set({ status: 'draft' }).where(eq(campaigns.id, campaign.id));
+    const original = fixture.deps.contactAudienceDeps.contactCampaigns.schedule;
+    const reached = campaignBarrier();
+    const resume = campaignBarrier();
+    fixture.deps.contactAudienceDeps.contactCampaigns = { schedule: async (tenantId, input) => {
+      reached.resolve();
+      await resume.promise;
+      return original(tenantId, input);
+    } };
+    const scheduling = scheduleCampaign(deliveryCtx(), { campaignId: campaign.id, sendAt: DELIVERY_NOW }, fixture.deps);
+    await reached.promise;
+    directoryValue(await cancelCampaign(deliveryCtx(), { campaignId: campaign.id }, fixture.deps));
+    const stored = await fixture.deps.campaigns.findById('delivery-a', campaign.id);
+    resume.resolve();
+    expect(await scheduling).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await fixture.deps.campaigns.findById('delivery-a', campaign.id)).toEqual(stored);
+  });
+
+  it('reports PostgreSQL serialization loss during scheduling as conflict without retrying', async () => {
+    const { campaign } = await setup();
+    await fixture.db.update(campaigns).set({ status: 'draft' }).where(eq(campaigns.id, campaign.id));
+    const transaction = fixture.db.transaction.bind(fixture.db);
+    const reached = campaignBarrier();
+    const resume = campaignBarrier();
+    let attempts = 0;
+    const intercepted = vi.spyOn(fixture.db, 'transaction').mockImplementationOnce((operation, config) => transaction(async (tx) => {
+      attempts += 1;
+      await tx.execute(sql`select id from campaigns where id = ${campaign.id}`);
+      reached.resolve();
+      await resume.promise;
+      return operation(tx);
+    }, config));
+    const scheduling = scheduleCampaign(deliveryCtx(), { campaignId: campaign.id, sendAt: DELIVERY_NOW }, fixture.deps).catch((cause: unknown) => ({ rejected: cause }));
+    await reached.promise;
+    await fixture.db.update(campaigns).set({ status: 'cancelled' }).where(eq(campaigns.id, campaign.id));
+    const stored = await fixture.deps.campaigns.findById('delivery-a', campaign.id);
+    resume.resolve();
+    try {
+      expect(await scheduling).toMatchObject({ ok: false, error: { code: 'conflict' } });
+      expect(attempts).toBe(1);
+      expect(await fixture.deps.campaigns.findById('delivery-a', campaign.id)).toEqual(stored);
+    } finally { intercepted.mockRestore(); }
+  });
+
   it('rolls back payload, token, send and cursor together, then resumes after the lease expires', async () => {
     const { campaign } = await setup();
     const delivery = fixture.deps.delivery;
@@ -179,5 +227,43 @@ describe('contact campaign materialization and delivery', () => {
     expect(directoryValue(await dispatch()).skipped).toBe(0);
     expect(fixture.sent).toHaveLength(0);
     expect(await fixture.deps.campaigns.findById('delivery-a', campaign.id)).toMatchObject({ status: 'cancelled', skipped: 1 });
+  });
+});
+
+
+describe.each(['PostgreSQL', 'memory'] as const)('contact scheduling initial read on %s', (backend) => {
+  it.each(['cancel', 'return to draft'] as const)('keeps the first read when %s crosses scheduling', async (action) => {
+    const { campaign } = await setup();
+    const initial = action === 'cancel' ? { ...campaign, status: 'draft' as const } : campaign;
+    await fixture.deps.campaigns.update('delivery-a', initial);
+    const repository = backend === 'PostgreSQL' ? fixture.deps.campaigns : new InMemoryCampaignRepository([initial]);
+    const reached = campaignBarrier();
+    const resume = campaignBarrier();
+    const campaigns = { ...fixture.deps.campaigns, findById: repository.findById.bind(repository), update: repository.update.bind(repository), transition: repository.transition.bind(repository) };
+    const contactCampaigns = backend === 'PostgreSQL' ? fixture.deps.contactAudienceDeps.contactCampaigns : {
+      schedule: async (tenantId: string, input: { campaignId: string; sendAt: string }) => {
+        const locked = await repository.findById(tenantId, input.campaignId);
+        if (locked === null || locked.status !== 'draft') return err(appError('conflict', 'Campaign changed'));
+        const updated = await repository.transition(tenantId, input.campaignId, locked, { status: 'scheduled', sendAt: input.sendAt });
+        return updated === null ? err(appError('conflict', 'Campaign changed')) : ok(updated);
+      },
+    };
+    let reads = 0;
+    const scheduling = scheduleCampaign(deliveryCtx(), { campaignId: campaign.id, sendAt: DELIVERY_NOW }, { ...fixture.deps,
+      contactAudienceDeps: { ...fixture.deps.contactAudienceDeps, contactCampaigns },
+      campaigns: { ...campaigns, findById: async (tenantId, campaignId) => {
+        const read = await repository.findById(tenantId, campaignId);
+        if (++reads === 1) { reached.resolve(); await resume.promise; }
+        return read;
+      } },
+    });
+    await reached.promise;
+    if (action === 'cancel') directoryValue(await cancelCampaign(deliveryCtx(), { campaignId: campaign.id }, { ...fixture.deps, campaigns }));
+    else directoryValue(await returnMarketingCampaignToDraft(deliveryCtx(), { campaignId: campaign.id }, { campaigns }));
+    const changed = await repository.findById('delivery-a', campaign.id);
+    resume.resolve();
+    expect(await scheduling).toMatchObject({ ok: false, error: { code: action === 'cancel' ? 'conflict' : 'validation' } });
+    expect(await repository.findById('delivery-a', campaign.id)).toEqual(changed);
+    expect(reads).toBe(1);
   });
 });

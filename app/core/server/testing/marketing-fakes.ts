@@ -608,9 +608,8 @@ export class InMemoryCampaignRepository implements CampaignRepository {
   }
 
   async transition(tenantId: string, campaignId: string, read: CampaignReadState, changes: CampaignTransitionChanges): Promise<Campaign | null> {
-    if (read.status !== 'scheduled' || changes.status !== 'running') return null;
     const campaign = this.rows.find((row) => sameTenant(tenantId, row) && row.id === campaignId
-      && row.status === 'scheduled' && row.sendAt === read.sendAt && row.audienceVersion === read.audienceVersion);
+      && row.status === read.status && row.sendAt === read.sendAt && row.audienceVersion === read.audienceVersion);
     if (campaign === undefined) return null;
     return structuredClone(Object.assign(campaign, structuredClone(changes)));
   }

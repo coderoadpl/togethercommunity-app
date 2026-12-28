@@ -241,6 +241,7 @@ export const localizePanelError = (error: unknown, t: Messages): string => {
   const code = errorCodeOf(error);
   if (code === 'validation') {
     const reason = reasonOf(error);
+    if (reason === 'checkout_consent_not_found') return t.errors.checkoutConsentNotFound;
     if (reason === 'api_key_name_reserved') return t.errors.apiKeyNameReserved;
     if (reason === 'api_key_name_in_use') return t.errors.apiKeyNameInUse;
   }

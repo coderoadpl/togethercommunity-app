@@ -1351,6 +1351,16 @@ describe('marketing e-mail use-case integration', () => {
     memberLanguages.clear();
   });
 
+  it('records valid checkout consents after an unavailable stored definition', async () => {
+    const deps = await setup([]);
+    expect(await recordCheckoutMarketingConsents(anonymousCtx, {
+      email: 'buyer@example.test', selectedDefinitionIds: ['unknown', definition.id],
+      attachedDefinitionIds: ['unknown', definition.id], evidence: { collectedAt: NOW, proofRef: 'checkout:example' },
+      confirmationBaseUrl: 'https://example.test/marketing/confirm',
+    }, deps)).toEqual({ ok: true, value: { recorded: 1, pendingConfirmations: 1 } });
+    expect(await deps.consents.listByEmail('tenant-1', 'buyer@example.test')).toMatchObject([{ definitionId: definition.id, source: 'checkout' }]);
+  });
+
   it('records only selected checkout consents with the current wording snapshot and DOI mail', async () => {
     const deps = await setup([]);
     await deps.definitions.appendVersion('tenant-1', {

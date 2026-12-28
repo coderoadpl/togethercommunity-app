@@ -536,6 +536,7 @@ export const en: Messages = {
     messageImpersonationReadOnly: 'While viewing as a member you cannot change anything or open messages.',
     messageNotFound: "We couldn't find what you were looking for.",
     messageValidation: 'Please check the details you entered and try again.',
+    checkoutConsentNotFound: 'A selected checkout consent is not available in this workspace. Refresh the consent list and choose again.',
     apiKeyNameReserved: 'This API key name is reserved for platform messages. Choose another name.',
     apiKeyNameInUse: 'An active API key already uses this name. Choose another name or revoke that key.',
     messageConflict: 'Someone changed this in the meantime. Refresh and try again.',

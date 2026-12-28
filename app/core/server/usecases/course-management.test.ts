@@ -4,6 +4,7 @@ import {
   err,
   integrationUnavailable,
   ok,
+  type ConsentDefinition,
   type Course,
   type CourseLesson,
   type CourseModule,
@@ -15,6 +16,7 @@ import {
 } from '#core/domain/index.js';
 
 import type {
+  ConsentDefinitionRepository,
   CourseLessonIdLookup,
   CourseLessonRepository,
   CourseModuleRepository,
@@ -263,6 +265,11 @@ const progressRepo = (store: MemberCourseProgress[] = []): MemberCourseProgressR
     ).length,
 });
 
+const consentDefinition = (id: string, tenantId = 't-acme'): ConsentDefinition => ({
+  id, tenantId, key: id, kind: 'optional_marketing', channel: 'email', doubleOptIn: false,
+  documentRef: { mode: 'url', url: 'https://example.test/privacy' }, status: 'active', createdAt: now, updatedAt: now,
+});
+
 const deps = (input: {
   courses?: Course[];
   modules?: CourseModule[];
@@ -276,7 +283,7 @@ const deps = (input: {
   removedObjects?: string[];
   storageDeleteFails?: boolean;
   errors?: string[];
-} = {}): CourseWriteDeps & { courses: CourseRepository & CourseArchiveRepository; lessons: CourseLessonRepository & CourseLessonIdLookup } => {
+} = {}): CourseWriteDeps & { checkoutConsentDefinitions: Pick<ConsentDefinitionRepository, 'findById'>; courses: CourseRepository & CourseArchiveRepository; lessons: CourseLessonRepository & CourseLessonIdLookup } => {
   const ids = input.ids ?? ['generated-id'];
   const versions = input.versions ?? [];
   const attachments = input.attachments ?? [];
@@ -285,6 +292,7 @@ const deps = (input: {
   const lessons = lessonRepo(input.lessons ?? [], versions);
   return {
     logger: { error: (message) => input.errors?.push(message) },
+    checkoutConsentDefinitions: { findById: async (tenantId, id) => id === 'consent-1' ? consentDefinition(id, tenantId) : null },
     courses,
     modules,
     lessons,
@@ -632,6 +640,29 @@ describe('course management use-cases', () => {
       { level: 'modules', courseId: 'c2', moduleIds: ['m1'] },
       { level: 'lessons', courseId: 'c2', lessonIds: ['l1'] },
     ]);
+  });
+
+  it.each(['foreign', 'unknown'])('requires newly attached checkout consents to belong to the workspace (%s)', async (id) => {
+    const products = [product('p1', 't-acme')];
+    const versions: EntityVersionRecord[] = [];
+    const foreign = consentDefinition('foreign', 't-other');
+    const d = { ...deps({ products, versions }), checkoutConsentDefinitions: {
+      findById: async (tenantId: string, definitionId: string) => tenantId === foreign.tenantId && definitionId === foreign.id ? foreign : null,
+    } };
+    expect(await updateProductAccessItems({ identity: identity('t-acme', 'owner') }, {
+      id: 'p1', accessItems: [], checkoutConsentDefinitionIds: [id],
+    }, d)).toMatchObject({ ok: false, error: { code: 'validation', details: { reason: 'checkout_consent_not_found' } } });
+    expect(products[0]?.checkoutConsentDefinitionIds ?? []).toEqual([]);
+    expect(versions).toEqual([]);
+  });
+
+  it('keeps already attached unknown checkout consents editable and allows clearing them', async () => {
+    const products = [{ ...product('p1', 't-acme'), checkoutConsentDefinitionIds: ['unknown'] }];
+    const d = { ...deps({ products, ids: ['kept-snapshot', 'cleared-snapshot'] }), checkoutConsentDefinitions: { findById: async () => null } };
+    const ctx = { identity: identity('t-acme', 'owner') };
+    expect((await updateProductAccessItems(ctx, { id: 'p1', accessItems: [], checkoutConsentDefinitionIds: ['unknown'] }, d)).ok).toBe(true);
+    expect((await updateProductAccessItems(ctx, { id: 'p1', accessItems: [], checkoutConsentDefinitionIds: [] }, d)).ok).toBe(true);
+    expect(products[0]?.checkoutConsentDefinitionIds).toEqual([]);
   });
 
   it('invalidates the public offer after changing checkout consent definitions', async () => {

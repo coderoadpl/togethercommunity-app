@@ -252,14 +252,13 @@ export const recordCheckoutMarketingConsents = async (
   let pendingConfirmations = 0;
   for (const definitionId of selected) {
     const definition = await deps.definitions.findById(tenantId.value, definitionId);
-    if (definition !== null) {
-      const rows = await deps.consents.listByEmail(tenantId.value, input.email, definitionId);
-      const state = deriveConsentState(rows, definition);
-      const pendingStillValid = state.state === 'pending_confirmation'
-        && state.row !== null
-        && Date.parse(state.row.occurredAt) + confirmationTokenTtlMs > Date.parse(deps.clock.nowIso());
-      if (state.active || pendingStillValid) continue;
-    }
+    if (definition === null) continue;
+    const rows = await deps.consents.listByEmail(tenantId.value, input.email, definitionId);
+    const state = deriveConsentState(rows, definition);
+    const pendingStillValid = state.state === 'pending_confirmation'
+      && state.row !== null
+      && Date.parse(state.row.occurredAt) + confirmationTokenTtlMs > Date.parse(deps.clock.nowIso());
+    if (state.active || pendingStillValid) continue;
     const recorded = await recordMarketingConsent(ctx, {
       email: input.email,
       memberId: null,

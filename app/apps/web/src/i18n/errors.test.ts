@@ -28,6 +28,10 @@ describe.each([['en', en], ['pl', pl]] as const)('DNS messages in %s', (_languag
 });
 
 describe('localizeError', () => {
+  it.each([en, pl])('explains checkout consent refusals in the panel language', (t) => {
+    expect(localizePanelError({ appError: { code: 'validation', details: { reason: 'checkout_consent_not_found' } } }, t)).toBe(t.errors.checkoutConsentNotFound);
+  });
+
   it.each([en, pl])('explains key name refusals in the panel language', (t) => {
     expect(localizePanelError({ appError: { code: 'validation', details: { reason: 'api_key_name_reserved' } } }, t)).toBe(t.errors.apiKeyNameReserved);
     expect(localizePanelError({ appError: { code: 'validation', details: { reason: 'api_key_name_in_use' } } }, t)).toBe(t.errors.apiKeyNameInUse);

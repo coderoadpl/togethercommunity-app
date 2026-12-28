@@ -542,6 +542,7 @@ export const pl: Messages = {
     messageImpersonationReadOnly: 'W podglądzie uczestnika nie można nic zmieniać ani otwierać wiadomości.',
     messageNotFound: 'Nie znaleźliśmy tego, czego szukasz.',
     messageValidation: 'Sprawdź wprowadzone dane i spróbuj ponownie.',
+    checkoutConsentNotFound: 'Wybrana zgoda przy zakupie jest niedostępna w tej przestrzeni. Odśwież listę zgód i wybierz ponownie.',
     apiKeyNameReserved: 'Ta nazwa klucza API jest zarezerwowana dla wiadomości platformy. Wybierz inną nazwę.',
     apiKeyNameInUse: 'Aktywny klucz API ma już tę nazwę. Wybierz inną nazwę lub unieważnij tamten klucz.',
     messageConflict: 'Ktoś zmienił te dane w międzyczasie. Odśwież stronę i spróbuj ponownie.',

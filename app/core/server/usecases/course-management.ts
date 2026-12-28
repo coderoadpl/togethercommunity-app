@@ -48,6 +48,7 @@ import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
 import type {
   Clock,
+  ConsentDefinitionRepository,
   CourseArchiveRepository,
   CourseDescriptionRepository,
   CourseFieldChanges,
@@ -985,7 +986,10 @@ const removeLessonFromProduct = async (
   return ok('busy');
 };
 
-type ProductAccessItemsDeps = ProductAccessCatalog & Pick<CourseManagementDeps, 'products' | 'ids' | 'clock'> & { accessCheck?: ProductAccessCheck };
+type ProductAccessItemsDeps = ProductAccessCatalog & Pick<CourseManagementDeps, 'products' | 'ids' | 'clock'> & {
+  accessCheck?: ProductAccessCheck;
+  checkoutConsentDefinitions?: Pick<ConsentDefinitionRepository, 'findById'>;
+};
 
 const productAccessBusy = (): AppError =>
   appError('unavailable', 'The product is busy; nothing was changed, retry the request', { retryAfterSeconds: 1 });
@@ -1005,6 +1009,14 @@ export const updateProductAccessItems = async (
 
   if (product.type === 'physical' && parsed.data.accessItems.length > 0) {
     return err(validation('Physical products cannot grant access items'));
+  }
+
+  const storedConsentIds = new Set(product.checkoutConsentDefinitionIds ?? []);
+  for (const id of new Set(parsed.data.checkoutConsentDefinitionIds ?? [])) {
+    if (storedConsentIds.has(id)) continue;
+    if (await deps.checkoutConsentDefinitions?.findById(tenant.value, id) == null) {
+      return err(validation('A checkout consent definition was not found in this workspace', { reason: 'checkout_consent_not_found' }));
+    }
   }
 
   const accessCheck = deps.accessCheck ?? 'now';

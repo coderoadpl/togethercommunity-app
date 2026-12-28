@@ -640,9 +640,10 @@ const applyCheckoutCompleted = async (
       productId: metadata.productId,
       ...(price === null ? {} : { priceId: price.id }),
       grossCents: couponContext?.session.originalCents ?? event.checkoutSession.discountTotalCents ?? 0,
-    }] : productLines(snapshot.lines);
+    }] : productLines(snapshot.lines).map((line, _index, all) =>
+      line.priceId === undefined && all.length === 1 && price !== null ? { ...line, priceId: price.id } : line);
     const currency = snapshot?.currency ?? price?.currency ?? couponContext?.session.currency ?? (await deps.products.findById(tenant.id, metadata.productId))?.currency ?? '';
-    const evidence = await verifyCheckoutPriceEvidence(tenant.id, lines, currency, deps.prices);
+    const evidence = await verifyCheckoutPriceEvidence(tenant.id, lines, currency, deps.prices, { acceptReplacedPrice: provider === 'stripe' });
     if (!evidence.ok) return evidence;
     const grossCents = lines.reduce((sum, line) => sum + line.grossCents, 0);
     if (grossCents > 0 && (couponContext === null || couponContext.session.finalCents !== 0 ||

@@ -773,6 +773,34 @@ const couponHarness = (
   return { ...h, coupon, redemptions };
 };
 
+const fullDiscountCheckout = (input: { legacySnapshot?: boolean; replacedPrice?: boolean; oneTime?: boolean } = {}) => {
+  const price: ProductPrice = { ...monthlyPrice(tenantA.id), active: input.replacedPrice !== true,
+    ...(input.oneTime === true ? { kind: 'one_time', interval: null } : {}) };
+  const h = couponHarness({
+    price,
+    coupon: { value: 100, appliesTo: price.kind === 'recurring' ? 'recurring' : 'one_time', recurringDuration: 'first_invoice' },
+    session: { originalCents: 2900, discountCents: 2900, finalCents: 0 },
+  });
+  const line: OrderLine = {
+    productId: 'product-1', name: 'Membership', productType: 'membership',
+    grossCents: 2900, netCents: 2900, vatRate: 'exempt', vatCents: 0, vatExemptionBasis: null, issuedCount: null,
+    ...(input.legacySnapshot === true ? {} : { priceId: price.id }),
+  };
+  h.deps.checkoutSnapshots = {
+    create: async () => undefined,
+    attachProviderSession: async () => undefined, findByProviderSession: async () => null,
+    findById: async () => ({ id: 'snapshot-subscription', tenantId: tenantA.id, salesLinkId: null,
+      lines: [line], currency: 'PLN', createdAt: now, providerSessionId: 'cs-coupon' }),
+  };
+  const event = completedEvent({ objectId: 'cs-coupon', priceId: price.id,
+    ...(input.oneTime === true ? {} : { subscriptionId: 'sub-full-discount' }),
+    invoiceId: 'in-free-first', paymentStatus: 'no_payment_required', amountTotalCents: 0,
+    discountTotalCents: 2900, couponCheckoutSessionId: 'coupon-session-1' });
+  if (event.checkoutSession === null) throw new Error('Missing checkout session fixture');
+  event.checkoutSession.metadata.checkoutSnapshotId = 'snapshot-subscription';
+  return { ...h, event, line, price };
+};
+
 const consentHarness = async () => {
   const h = harness({ prices: [monthlyPrice(tenantA.id)] });
   h.deps.tenants.findSettings = async () => ({
@@ -1511,6 +1539,117 @@ describe('fulfillStripeWebhook', () => {
     expect(h.grants.size).toBe(0);
     expect(h.orders).toHaveLength(0);
     expect(h.redemptions).toHaveLength(0);
+  });
+
+  it.each([
+    { name: 'a legacy snapshot without a price ID', legacySnapshot: true },
+    { name: 'a price replaced while the provider session was open', replacedPrice: true },
+    { name: 'a legacy snapshot and a replaced price', legacySnapshot: true, replacedPrice: true },
+  ])('fulfills a fully discounted subscription with $name and its subsequent paid renewal', async (scenario) => {
+    const h = fullDiscountCheckout(scenario);
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: false }));
+    expect(h.orders).toHaveLength(1);
+    expect(h.orders).toMatchObject([{ amountCents: 0, discountCents: 2900, priceId: 'price-monthly', kind: 'recurring' }]);
+    expect(h.grants.size).toBe(1);
+    expect(Array.from(h.subscriptions.values())).toMatchObject([{ priceId: 'price-monthly', providerSubscriptionId: 'sub-full-discount', status: 'active' }]);
+    expect(h.redemptions).toHaveLength(1);
+    h.setNow('1998-08-14T10:01:00.000Z');
+    const event = invoiceEvent({ id: 'evt-paid-renewal', type: 'invoice.paid', invoiceId: 'in-paid-renewal',
+      subscriptionId: 'sub-full-discount', periodEnd: '1998-09-14T10:00:00.000Z' });
+    if (event.invoice === undefined || event.invoice === null) throw new Error('Missing invoice fixture');
+    event.invoice.amountCents = 2900;
+    event.invoice.currency = 'PLN';
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: false }));
+    expect(h.grants.size).toBe(1);
+    expect(h.redemptions).toHaveLength(1);
+    expect(h.orders).toHaveLength(2);
+    expect(h.orders[1]).toMatchObject({ amountCents: 2900, kind: 'recurring', status: 'paid' });
+    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-09-17T10:00:00.000Z');
+  });
+
+  it.each([
+    { name: 'a legacy snapshot', legacySnapshot: true },
+    { name: 'a replaced price', replacedPrice: true },
+    { name: 'a legacy snapshot and replaced price', legacySnapshot: true, replacedPrice: true },
+  ])('fulfills a fully discounted one-time purchase with $name without duplicate completion', async (scenario) => {
+    const h = fullDiscountCheckout({ ...scenario, oneTime: true });
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: false }));
+    expect(h.orders).toHaveLength(1);
+    expect(h.orders[0]).toMatchObject({ amountCents: 0, discountCents: 2900, kind: 'one_time' });
+    expect(h.grants.size).toBe(1);
+    expect(h.redemptions).toHaveLength(1);
+    expect(h.subscriptions.size).toBe(0);
+  });
+
+  it('refuses a partial-coupon payment below the captured discounted price', async () => {
+    const h = fullDiscountCheckout({ legacySnapshot: true, replacedPrice: true, oneTime: true });
+    h.coupon.value = 50;
+    if (h.deps.couponCheckoutSessions === undefined || h.event.checkoutSession === null) throw new Error('Missing coupon fixture');
+    const findSession = h.deps.couponCheckoutSessions.findById;
+    h.deps.couponCheckoutSessions.findById = async (...args) => {
+      const session = await findSession(...args);
+      return session === null ? null : { ...session, discountCents: 1450, finalCents: 1450 };
+    };
+    h.event.checkoutSession.paymentStatus = 'paid';
+    h.event.checkoutSession.amountTotalCents = 1449;
+    h.event.checkoutSession.discountTotalCents = 1450;
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Checkout total does not match its lines')));
+    expect(h.orders).toEqual([]);
+    expect(h.grants.size).toBe(0);
+    expect(h.redemptions).toEqual([]);
+  });
+
+  it('preserves a paid historical session at its captured lower positive amount', async () => {
+    const h = fullDiscountCheckout({ legacySnapshot: true, oneTime: true });
+    if (h.event.checkoutSession === null) throw new Error('Missing checkout session fixture');
+    h.line.grossCents = 1100;
+    h.line.netCents = 1100;
+    h.event.checkoutSession.paymentStatus = 'paid';
+    h.event.checkoutSession.amountTotalCents = 1100;
+    h.event.checkoutSession.discountTotalCents = 0;
+    h.event.checkoutSession.metadata.priceId = null;
+    h.event.checkoutSession.metadata.couponCheckoutSessionId = null;
+    expect(h.price.amountCents).toBe(2900);
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders).toHaveLength(1);
+    expect(h.orders[0]).toMatchObject({ amountCents: 1100, discountCents: 0, priceId: null, status: 'paid' });
+    expect(h.grants.size).toBe(1);
+    expect(h.redemptions).toEqual([]);
+  });
+
+  it.each(['lower captured amount', 'zero captured amount', 'missing discount', 'wrong currency', 'imported price', 'foreign tenant'] as const)(
+    'refuses a replaced subscription price with %s', async (reason) => {
+      const h = fullDiscountCheckout({ legacySnapshot: true, replacedPrice: true });
+      if (h.event.checkoutSession === null) throw new Error('Missing checkout session fixture');
+      if (reason === 'lower captured amount') {
+        h.line.grossCents = 1100;
+        h.event.checkoutSession.discountTotalCents = 1100;
+      }
+      if (reason === 'zero captured amount') {
+        h.line.grossCents = 0;
+        h.event.checkoutSession.discountTotalCents = 0;
+      }
+      if (reason === 'missing discount') h.event.checkoutSession.discountTotalCents = 0;
+      if (reason === 'wrong currency') h.price.currency = 'EUR';
+      if (reason === 'imported price') h.price.imported = true;
+      if (reason === 'foreign tenant') h.price.tenantId = 'tenant-other';
+      expect((await fulfillStripeWebhook(tenantA, h.event, h.deps)).ok).toBe(false);
+      expect(h.orders).toEqual([]);
+      expect(h.grants.size).toBe(0);
+      expect(h.subscriptions.size).toBe(0);
+      expect(h.redemptions).toEqual([]);
+    },
+  );
+
+  it('refuses a replaced subscription price for immediate simulated fulfillment', async () => {
+    const h = fullDiscountCheckout({ replacedPrice: true });
+    expect((await fulfillStripeWebhook(tenantA, h.event, h.deps, 'simulated')).ok).toBe(false);
+    expect(h.orders).toEqual([]);
+    expect(h.grants.size).toBe(0);
+    expect(h.subscriptions.size).toBe(0);
   });
 
   it('refuses a subscription checkout whose free first invoice used a coupon archived after its payment page opened', async () => {

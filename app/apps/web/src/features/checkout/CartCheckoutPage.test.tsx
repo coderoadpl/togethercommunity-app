@@ -1428,7 +1428,7 @@ describe('hosted cart checkout', () => {
     await userEvent.click(await screen.findByRole('button', { name: en.checkout.cartRemove({ title: 'E-book' }) }));
     expect(screen.getByRole('heading', { level: 1, name: en.checkout.cartEmptyTitle })).toBeInTheDocument();
     expect(screen.getByText(en.checkout.cartEmptyBody).closest('.MuiPaper-elevation1')).toBeNull();
-    expect(screen.getByRole('heading', { level: 1 }).parentElement).toHaveStyle({ alignItems: 'flex-start', textAlign: 'start' });
+    expect(screen.getByRole('heading', { level: 1, name: en.checkout.cartEmptyTitle }).parentElement).toHaveStyle({ alignItems: 'flex-start', textAlign: 'start' });
   });
 
   it('hides product VAT and asks to remove a product that is no longer available before paying', async () => {

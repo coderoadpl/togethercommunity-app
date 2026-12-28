@@ -34,7 +34,7 @@ beforeAll(async () => {
     { id: 'event-purged', tenantId: 'workspace', apiKeyId: 'purged-shop' },
     { id: 'event-foreign-key', tenantId: 'workspace', apiKeyId: 'other-shop' },
     { id: 'event-other', tenantId: 'other', apiKeyId: 'other-shop' },
-  ].map((event) => ({ ...event, kind: 'created' as const, actorUserId: 'owner', at: NOW })));
+  ].map((event, index) => ({ ...event, kind: 'created' as const, actorUserId: 'owner', at: new Date(Date.parse(NOW) + index * 1000).toISOString() })));
 });
 
 afterAll(async () => { await database.close(); });
@@ -53,9 +53,9 @@ it.each(['organization', undefined] as const)('lists only retained shop keys wit
 it('keeps the complete workspace history for a direct owner', async () => {
   const deps = { shopManagementKeyEvents: createShopManagementKeyEventRepository(database.db) };
   expect(await listShopManagementKeyEvents(owner('direct'), { limit: 10 }, deps)).toMatchObject({
-    ok: true, value: { events: [{ id: 'event-shop' }, { id: 'event-purged' }, { id: 'event-foreign-key' }, { id: 'event-app' }], nextCursor: null },
+    ok: true, value: { events: [{ id: 'event-foreign-key' }, { id: 'event-purged' }, { id: 'event-app' }, { id: 'event-shop' }], nextCursor: null },
   });
   expect(await listShopManagementKeyEvents(owner('direct'), { cursor: 'event-purged', limit: 1 }, deps)).toMatchObject({
-    ok: true, value: { events: [{ id: 'event-foreign-key' }], nextCursor: 'event-foreign-key' },
+    ok: true, value: { events: [{ id: 'event-app' }], nextCursor: 'event-app' },
   });
 });

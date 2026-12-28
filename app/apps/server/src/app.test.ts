@@ -1435,6 +1435,32 @@ const scopedApp = (
   });
 };
 
+describe('restricted coupon creation through HTTP', () => {
+  it.each(['local', 'foreign', 'missing'])('uses the workspace product reader for a %s id', async (selection) => {
+    const base = deps({ products: [
+      product({ id: 'local', tenantId: acme.id, title: 'Example product', published: false }),
+      product({ id: 'foreign', tenantId: globex.id, title: 'Other product', published: false }),
+    ] });
+    const create = vi.fn<NonNullable<AppDeps['coupons']>['create']>(async (_tenantId, coupon) => coupon);
+    const app = scopedApp('owner', { overrides: { products: base.products, coupons: {
+      create, findByCode: async () => null, findById: async () => null,
+      archive: async () => null, cacheStripeIds: async () => null,
+    } } });
+    const result = await app.request(API_PATHS.couponsCreate, {
+      method: 'POST', headers: { [TENANT_HEADER]: 'acme', 'content-type': 'application/json' },
+      body: JSON.stringify({ code: 'EXAMPLE', kind: 'percent', value: 10, scope: { kind: 'products', productIds: [selection] }, appliesTo: 'both' }),
+    });
+    expect(result.status).toBe(selection === 'local' ? 200 : 404);
+    if (selection === 'local') {
+      expect(await result.json()).toMatchObject({ ok: true, data: { coupon: { scope: { kind: 'products', productIds: ['local'] } } } });
+      expect(create).toHaveBeenCalledWith(acme.id, expect.objectContaining({ tenantId: acme.id }), expect.objectContaining({ type: 'created' }));
+    } else {
+      expect(await result.json()).toMatchObject({ ok: false, error: { code: 'not_found', message: 'Product not found' } });
+      expect(create).not.toHaveBeenCalled();
+    }
+  });
+});
+
 describe('checkout consent attachment through HTTP', () => {
   it.each(['local', 'foreign', 'missing'])('uses the workspace definition reader for a %s id', async (selection) => {
     const marketing = marketingDeps();

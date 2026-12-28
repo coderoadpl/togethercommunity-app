@@ -1,7 +1,8 @@
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { emailSendError, err, internal, ok, type EmailOutboxPayload, type EmailSendFailure, type TransactionalEmailTransport } from '#core/domain/index.js';
+import { AUTH_BEARING_EMAIL_KINDS, emailOutboxPayloadSchema, emailSendError, err, internal, ok, type EmailOutboxPayload, type EmailSendFailure, type TransactionalEmailTransport } from '#core/domain/index.js';
+import { emailDeadline } from '#core/server/usecases/email-outbox-policy.js';
 import type { EmailPort, TransactionalEmailSender } from '#core/server/ports.js';
 import { createLayeredTransactionalEmailSender } from '#core/server/usecases/layered-transactional-email.js';
 import { orderedEmailTransports } from '#core/server/testing/email-transport-fake.js';
@@ -16,6 +17,7 @@ import { createSchedulerRunRepository } from './scheduler-runs.js';
 import { emailEvents, emailOutbox, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
+const queries: string[] = [];
 const NOW = '2026-09-09T10:00:00.000Z';
 const payload: EmailOutboxPayload = { kind: 'm2m-transactional', subject: 'Receipt', text: 'Your order was accepted.' };
 const purchase = (language: 'en' | 'pl'): EmailOutboxPayload => ({ kind: 'welcome-sign-in', language, tenantName: 'Example',
@@ -26,7 +28,7 @@ const purchase = (language: 'en' | 'pl'): EmailOutboxPayload => ({ kind: 'welcom
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let sequence = 0;
 beforeAll(async () => {
-  database = await createTestDatabase('together_provider_retry_test', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
+  database = await createTestDatabase('together_provider_retry_test', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together', undefined, { logQuery: (query) => { queries.push(query); } });
   await database.db.insert(tenants).values([{ id: 'retry-a', slug: 'retry-a', name: 'Example A', createdAt: NOW }, { id: 'retry-b', slug: 'retry-b', name: 'Example B', createdAt: NOW }]);
 }, 60_000);
 afterAll(async () => { await database.close(); });
@@ -111,7 +113,79 @@ const enqueueTransportSiblings = async (run: Awaited<ReturnType<typeof harness>>
   return { ordinaryId, authIds };
 };
 
+describe('set-based provider route deferral', () => {
+  it('uses a constant number of statements for 10,000 rows without selecting payloads', async () => {
+    await database.db.execute(sql`insert into email_outbox (id, tenant_id, kind, "to", payload, next_attempt_at, created_at)
+      select 'bulk-' || n, 'retry-a', 'm2m-transactional', 'recipient@example.test', ${JSON.stringify(payload)}::jsonb, ${NOW}::timestamptz, ${NOW}::timestamptz
+      from generate_series(1, 10000) n`);
+    queries.length = 0;
+    await createEmailOutboxRepository(database.db).deferTenant('retry-a', { now: NOW, nextAttemptAt: '2026-09-09T11:00:00.000Z', attemptsCap: 5 });
+    const statements = [...queries];
+    expect(statements.length).toBeLessThanOrEqual(4);
+    expect(statements.filter((query) => query.startsWith('update'))).toHaveLength(1);
+    expect(statements.some((query) => /select[^;]*"payload"/i.test(query))).toBe(false);
+    const [count] = await database.db.select({ value: sql<number>`count(*)::integer` }).from(emailOutbox).where(eq(emailOutbox.nextAttemptAt, '2026-09-09T11:00:00.000Z'));
+    expect(count?.value).toBe(10000);
+  }, 60_000);
+
+  it.each(emailOutboxPayloadSchema.options.map((option) => option.shape.kind.value).filter((kind) => !AUTH_BEARING_EMAIL_KINDS.includes(kind)))(
+    'matches emailDeadline for deferrable kind %s', async (kind) => {
+      const fixture = kind === 'm2m-transactional' ? payload : emailOutboxPayloadSchema.parse({ kind,
+        language: 'en', tenantName: 'Example', lessonName: 'Lesson', authorDisplay: 'Author', snippet: 'Update', url: 'https://example.test/update',
+        spaceName: 'Space', senderDisplay: 'Sender', productTitle: 'Product', accessEndsAt: NOW, billingPortalUrl: null, offerUrl: 'https://example.test/offer',
+        shipment: { orderNumber: 'order-1', items: ['Product'], delivery: { method: 'Shipping', pickupPoint: null, address: null }, carrier: 'inpost', trackingNumber: '1234', trackingUrl: 'https://example.test/tracking' },
+        memberEmail: 'member@example.test', memberDisplay: 'Member', subject: 'Subject', body: 'Body', requestedAt: NOW, dueAt: NOW, panelUrl: 'https://example.test/panel',
+        status: 'warn', hardBounceRate: null, complaintRate: null, windowStart: NOW, windowEnd: NOW, dashboardUrl: 'https://example.test/dashboard',
+        orderId: 'order-1', buyerEmail: 'buyer@example.test', amountCents: 100, currency: 'USD', productTitles: ['Product'], orderUrl: 'https://example.test/order', shopUrl: 'https://example.test/shop',
+        alert: 'retrying', error: 'Unavailable', available: 1, threshold: null, oversold: false, studioUrl: 'https://example.test/studio', wording: 'Updates', confirmationUrl: 'https://example.test/confirm',
+      });
+      const run = await harness('postgres', { payload: fixture });
+      await run.outbox.deferTenant('retry-a', { now: NOW, nextAttemptAt: '2026-09-11T10:00:00.000Z', attemptsCap: 5 });
+      expect(Date.parse((await run.state()).nextAttemptAt)).toBe(emailDeadline({ createdAt: NOW }, fixture, NOW));
+    },
+  );
+});
+
 describe.each(['memory', 'postgres'] as const)('service provider retry policy (%s)', (repository) => {
+  it.each(['markSent', 'markFailed'] as const)('counts the send when %s settlement fails or throws', async (method) => {
+    for (const mode of ['returned', 'thrown'] as const) {
+      const run = await harness(repository, { failures: method === 'markFailed' ? [rate] : [] });
+      const finalize = vi.spyOn(run.deps.runs, 'finalize');
+      const settle = vi.spyOn(run.outbox, method);
+      if (mode === 'thrown') settle.mockRejectedValue(new Error('Settlement unavailable'));
+      else settle.mockResolvedValue(err(internal('Settlement unavailable')));
+      if (mode === 'thrown') await expect(run.dispatch()).rejects.toThrow('Settlement unavailable');
+      else expect(await run.dispatch()).toMatchObject({ ok: false });
+      expect(run.send).toHaveBeenCalledTimes(1);
+      expect(finalize.mock.calls[0]?.[1]).toMatchObject({ idle: false, totals: { sendsAttempted: 1, failed: 0 }, tenants: [{ batchSize: 1, failed: 0 }] });
+    }
+  });
+
+  it('logs a safe diagnostic before a thrown infrastructure error reaches its caller', async () => {
+    const run = await harness(repository);
+    run.send.mockRejectedValue(new Error('Connection terminated unexpectedly\nparams: recipient@example.test token=private'));
+    await expect(run.dispatch()).rejects.toThrow('Connection terminated unexpectedly');
+    expect(run.logger.error).toHaveBeenCalledWith(expect.stringContaining('Connection terminated unexpectedly'));
+    expect(JSON.stringify(run.logger.error.mock.calls)).not.toContain('recipient@example.test');
+    expect(JSON.stringify(run.logger.error.mock.calls)).not.toContain('token=private');
+  });
+
+  it('defers invalid ordinary payloads by stored kind and terminates them on their next claim', async () => {
+    const run = await harness(repository);
+    if (repository === 'memory') {
+      const row = run.memory.items.find((item) => item.id === run.id);
+      if (row === undefined) throw new Error('Missing fixture');
+      row.payload = { kind: 'm2m-transactional' };
+    } else await database.db.update(emailOutbox).set({ payload: { kind: 'm2m-transactional' } }).where(eq(emailOutbox.id, run.id));
+    const later = new Date(Date.parse(NOW) + 60_000).toISOString();
+    await run.outbox.deferTenant('retry-a', { now: NOW, nextAttemptAt: later, attemptsCap: 5 });
+    expect((await run.state()).nextAttemptAt).toBe(later);
+    run.setNow(Date.parse(later));
+    expect(await run.dispatch()).toMatchObject({ ok: true, value: { failedCount: 1 } });
+    expect(await run.state()).toMatchObject({ status: 'failed', attempts: 1 });
+    expect(run.send).not.toHaveBeenCalled();
+  });
+
   it.each(['returned', 'thrown'] as const)('keeps a %s infrastructure failure out of personal scheduler telemetry', async (mode) => {
     const run = await harness(repository);
     const finalize = vi.spyOn(run.deps.runs, 'finalize');
@@ -166,11 +240,11 @@ describe.each(['memory', 'postgres'] as const)('service provider retry policy (%
       await run.outbox.markSent({ id: run.id, sentAt: later, sesMessageId: 'newer-accepted', transport: 'tenant-ses', runId: 'newer', claimedAttempts: 1, cleanThroughAttempt: null });
       return err({ ...emailSendError(internal('Daily refusal arrived late'), { kind: 'retry_later', reason: 'daily_quota', scope: 'account' }), details: { transport: 'tenant-ses' } });
     });
-    expect(await run.dispatch()).toEqual(ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 }));
+    expect(await run.dispatch()).toEqual(ok({ attemptsMade: 1, sentCount: 0, failedCount: 0 }));
     expect(await run.state()).toMatchObject({ status: 'sent', attempts: 1 });
     expect(await run.stateOf(sibling)).toMatchObject({ status: 'queued', attempts: 0, nextAttemptAt: NOW });
     expect(run.logger.error).not.toHaveBeenCalled();
-    expect(finalize.mock.calls[0]?.[1]).toMatchObject({ totals: { sendsAttempted: 0, failed: 0 }, tenants: [] });
+    expect(finalize.mock.calls[0]?.[1]).toMatchObject({ totals: { sendsAttempted: 1, failed: 0 }, tenants: [{ batchSize: 1, failed: 0 }] });
     expect((await run.events.listByRef('retry-a', 'transactional', run.id)).some((event) => event.type === 'failed')).toBe(false);
   });
 

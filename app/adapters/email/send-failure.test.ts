@@ -7,6 +7,11 @@ import { resendSendFailure, sesSendFailure, smtpSendFailure } from './send-failu
 const message = { to: 'recipient@example.test', subject: 'Receipt', html: '<p>Paid</p>', text: 'Paid' };
 
 describe('typed transactional provider failures', () => {
+  it('keeps SES RequestExpired clock skew repairable at account scope', () => {
+    expect(sesSendFailure({ name: 'RequestExpired', $fault: 'client', $metadata: { httpStatusCode: 400 } }))
+      .toEqual({ kind: 'blocked', scope: 'account' });
+  });
+
   it('scopes a real nodemailer STARTTLS 454 refusal to the account', () => {
     expect(smtpSendFailure({ responseCode: 454, command: 'STARTTLS', response: '454 TLS temporarily unavailable' }))
       .toEqual({ kind: 'retry_later', reason: 'rate', scope: 'account' });

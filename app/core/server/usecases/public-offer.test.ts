@@ -792,4 +792,77 @@ describe('a product sold only through sales links', () => {
     const result = await getPublicOffer(tenant, offerDeps([hidden]), hidden.id, 'sales_link');
     expect(result).toMatchObject({ ok: true, value: { products: [{ id: hidden.id, marketingConsents: [{ definitionId: 'definition-news', label: 'News from the workshop' }] }] } });
   });
+
+  it('deduplicates checkout consent and hosted document lookups across products', async () => {
+    let definitionReads = 0;
+    let versionReads = 0;
+    let documentReads = 0;
+    const hostedDefinitions: ConsentDefinitionRepository = {
+      ...consentDefinitions,
+      findById: async (_tenantId, id) => {
+        definitionReads += 1;
+        return {
+          id, tenantId: tenant.id, key: id, kind: 'optional_marketing', channel: 'email', doubleOptIn: false,
+          documentRef: { mode: 'hosted', documentId: 'doc-1' }, status: 'active',
+          createdAt: '2026-07-01T00:00:00.000Z', updatedAt: '2026-07-01T00:00:00.000Z',
+        };
+      },
+      listVersions: async (_tenantId, definitionId) => {
+        versionReads += 1;
+        return [{
+          id: `v-${definitionId}`, tenantId: tenant.id, definitionId, version: 1, label: `Label ${definitionId}`,
+          documentVersionRef: { mode: 'hosted', documentVersionId: 'doc-v1' }, createdAt: '2026-07-01T00:00:00.000Z', createdBy: null,
+        }];
+      },
+    };
+    const products = ['p1', 'p2', 'p3', 'p4'].map((id) => ({
+      ...product(id, tenant.id, true),
+      checkoutConsentDefinitionIds: ['def-a', 'def-b'],
+    }));
+    const result = await getPublicOffer(tenant, {
+      ...offerDeps(products),
+      definitions: hostedDefinitions,
+      documents: {
+        findPublishedVersionById: async () => {
+          documentReads += 1;
+          return {
+            document: { id: 'doc-1', tenantId: tenant.id, slug: 'privacy', title: 'Privacy', status: 'published', createdAt: '2026-07-01T00:00:00.000Z', updatedAt: '2026-07-01T00:00:00.000Z' },
+            version: { id: 'doc-v1', tenantId: tenant.id, documentId: 'doc-1', version: 2, content: 'text', publishedAt: '2026-07-01T00:00:00.000Z', createdAt: '2026-07-01T00:00:00.000Z', createdBy: null },
+          };
+        },
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect(definitionReads).toBe(2);
+    expect(versionReads).toBe(2);
+    expect(documentReads).toBe(1);
+    if (result.ok) {
+      expect(result.value.products).toHaveLength(4);
+      for (const entry of result.value.products) {
+        expect(entry.marketingConsents).toEqual([
+          { definitionId: 'def-a', label: 'Label def-a', doubleOptIn: false, documentUrl: '/legal/privacy/v/2' },
+          { definitionId: 'def-b', label: 'Label def-b', doubleOptIn: false, documentUrl: '/legal/privacy/v/2' },
+        ]);
+      }
+    }
+  });
+
+  it('skips preview lesson and course queries when includePreviewLessons is false', async () => {
+    let previewReads = 0;
+    let courseReads = 0;
+    const result = await getPublicOffer(
+      tenant,
+      {
+        ...offerDeps([product('p1', tenant.id, true)]),
+        courses: { list: async () => { courseReads += 1; return []; } },
+        lessons: { listPreviews: async () => { previewReads += 1; return []; } },
+      },
+      undefined,
+      'standalone',
+      { includePreviewLessons: false },
+    );
+    expect(result.ok).toBe(true);
+    expect(previewReads).toBe(0);
+    expect(courseReads).toBe(0);
+  });
 });

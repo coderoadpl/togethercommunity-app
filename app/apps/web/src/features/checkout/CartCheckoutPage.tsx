@@ -15,7 +15,7 @@ import {
   SvgIcon,
   Typography,
 } from '@mui/material';
-import { useMutation, useQuery, type UseQueryResult } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import DOMPurify from 'dompurify';
 import { z } from 'zod';
@@ -73,6 +73,8 @@ type Translations = ReturnType<typeof useTranslations>;
 type OfferProduct = PublicOfferOutput['products'][number];
 type ProductOffer = { productId: string; offer: UseQueryResult<PublicOfferOutput> };
 const availableOfferData = (source: UseQueryResult<PublicOfferOutput>) => source.isError && source.error instanceof ApiError && source.error.appError.code === 'not_found' ? undefined : source.data;
+const newestOffer = (data: readonly PublicOfferOutput[]) => data.reduce<PublicOfferOutput | undefined>((latest, offer) =>
+  latest === undefined || offer.contentVersion > latest.contentVersion ? offer : latest, undefined);
 type CartItem =
   | { kind: 'missing'; productId: string }
   | { kind: 'unavailable'; productId: string; product: OfferProduct }
@@ -275,7 +277,9 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const t = useTranslations();
   const { language } = useLanguage();
   useSuppressGlobalChrome();
+  const queryClient = useQueryClient();
   const catalogue = useQuery(actions.publicOffer);
+  const [latestOffer, setLatestOffer] = useState<PublicOfferOutput>();
   const [lines, setLines] = useState(initialLines);
   const sourceRefreshCount = useRef(0);
   const [sourceRefreshPending, setSourceRefreshPending] = useState(false);
@@ -308,6 +312,34 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
 
   const sourceForProduct = (productId: string) => offers.find((entry) => entry.productId === productId)?.offer ?? catalogue;
   const cartSources = lines.map(({ productId }) => sourceForProduct(productId));
+  const offerSources = [...offers.map(({ offer }) => offer), catalogue];
+  const observedOffer = newestOffer([
+    ...[...cartSources, ...offerSources].flatMap((source) => source.isSuccess ? [source.data] : []),
+    ...(latestOffer === undefined ? [] : [latestOffer]),
+  ]);
+  useLayoutEffect(() => {
+    if (observedOffer !== undefined && observedOffer !== latestOffer) setLatestOffer(observedOffer);
+  }, [latestOffer, observedOffer]);
+  const offersAligned = cartSources.every((source) => source.data?.contentVersion === observedOffer?.contentVersion);
+  const offerSnapshot = JSON.stringify({
+    version: observedOffer?.contentVersion,
+    tenant: observedOffer?.tenant,
+    sources: cartSources.map((source) => source.data),
+  });
+  const offersStillCurrent = () => {
+    if (sourceRefreshCount.current > 0) return false;
+    const sourceState = (productId?: string) => queryClient.getQueryState<PublicOfferOutput>(
+      productId === undefined ? actions.publicOffer.queryKey : actions.checkoutOffer(productId).queryKey,
+    );
+    const allStates = [...offers.map(({ productId }) => sourceState(productId)), sourceState()];
+    const currentStates = lines.map(({ productId }) => sourceState(offers.some((entry) => entry.productId === productId) ? productId : undefined));
+    const currentOffer = newestOffer([
+      ...[...currentStates, ...allStates].flatMap((state) => state?.status === 'success' && state.data !== undefined ? [state.data] : []),
+      ...(latestOffer === undefined ? [] : [latestOffer]),
+    ]);
+    return currentStates.every((state) => state?.status === 'success' && state.fetchStatus === 'idle' && state.data?.contentVersion === currentOffer?.contentVersion) &&
+      offerSnapshot === JSON.stringify({ version: currentOffer?.contentVersion, tenant: currentOffer?.tenant, sources: currentStates.map((state) => state?.data) });
+  };
   const catalogueData = availableOfferData(catalogue);
   const productsById = new Map(offers.flatMap(({ productId, offer }) => {
     const product = availableOfferData(offer)?.products.find((candidate) => candidate.id === productId);
@@ -352,7 +384,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const shipping = delivery.status === 'ready' ? { shipping: delivery.shipping } : {};
   const marketingConsents = [...new Map(readyItems.flatMap((item) => item.product.marketingConsents)
     .map((definition) => [definition.definitionId, definition] as const)).values()];
-  const tenant = cartSources.map(availableOfferData).find((data) => data !== undefined)?.tenant;
+  const tenant = observedOffer?.tenant;
   const legal = tenant?.legal ?? null;
   const consentRequired = legal !== null && (legal.termsUrl !== null || legal.privacyUrl !== null);
   const consent = consentRequired ? { termsAccepted } : {};
@@ -419,7 +451,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     ...(appliedCoupon === undefined ? {} : { couponCode }),
   });
   const startCheckout = () => {
-    if (inlineSessionRequestKey.current !== null || sourceRefreshCount.current > 0) return;
+    if (inlineSessionRequestKey.current !== null || !offersStillCurrent()) return;
     const code = checkoutState.pickupPointCode;
     paymentRedirect.forget();
     inlineSessionRequestKey.current = checkoutRequestKey;
@@ -439,7 +471,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
       },
     });
   };
-  const checkoutRequestKey = JSON.stringify({ request: checkoutRequest(), currency, prices: readyItems.map(({ unitCents, product }) => [unitCents, product.prices]), payableCents, testEnabled, stripeConfigured, publishableKey, changingMode: testSession.isPending });
+  const checkoutRequestKey = JSON.stringify({ offerSnapshot, request: checkoutRequest(), currency, prices: readyItems.map(({ unitCents, product }) => [unitCents, product.prices]), payableCents, testEnabled, stripeConfigured, publishableKey, changingMode: testSession.isPending });
   const inlineSessionMatches = checkoutSession.data?.clientSecret !== undefined && inlineSessionRequestKey.current === checkoutRequestKey;
   const inlineClientSecret = inlineSessionMatches ? checkoutSession.data?.clientSecret : undefined;
   useLayoutEffect(() => {
@@ -452,7 +484,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     }
     setInlineError(null);
   }, [checkoutRequestKey, checkoutSession, inline]);
-  const checkoutReady = !sourceRefreshPending && paymentConfig.isSuccess && cartSources.every((source) => source.isSuccess && !source.isFetching) &&
+  const refreshingOffers = sourceRefreshPending || cartSources.some((source) => source.fetchStatus !== 'idle');
+  const checkoutReady = offersAligned && !refreshingOffers && paymentConfig.isSuccess && cartSources.every((source) => source.isSuccess) &&
     allReady && currency !== null && delivery.status !== 'incomplete' && !testSession.isPending &&
     !checkoutSession.isPending && !inline.confirming && !couponResolving && !(testEnabled && payableCents === 0) &&
     (payableCents === 0 || stripeConfigured);
@@ -461,17 +494,17 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     delivery,
     checkLocker,
     ready: checkoutReady,
-    requestKey: JSON.stringify({ payableCents, currency, testEnabled, stripeConfigured, request: checkoutRequest() }),
+    requestKey: JSON.stringify({ offerSnapshot, payableCents, currency, testEnabled, stripeConfigured, request: checkoutRequest() }),
     proceed: startCheckout,
   });
 
   const changeLines = (next: readonly CartLine[]) => {
     if (inline.confirming) return;
-    const addedSources = [...new Set(next.map(({ productId }) => sourceForProduct(productId)))].filter((source) => !cartSources.includes(source));
-    if (addedSources.length > 0) {
+    const nextSources = [...new Set(next.map(({ productId }) => sourceForProduct(productId)))];
+    if (nextSources.some((source) => !cartSources.includes(source))) {
       sourceRefreshCount.current += 1;
       setSourceRefreshPending(true);
-      void Promise.allSettled(addedSources.map((source) => source.refetch())).then(() => {
+      void Promise.allSettled(nextSources.map((source) => source.refetch())).then(() => {
         sourceRefreshCount.current -= 1;
         setSourceRefreshPending(sourceRefreshCount.current > 0);
       });
@@ -564,12 +597,12 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const payDisabled = !checkoutReady || lockerHold.holding;
   const hosted = stripeConfigured && payableCents > 0 && allReady && currency !== null;
   const price = currency === null ? '—' : formatPrice(payableCents, currency, language);
-  const payLabel = inlineSessionMatches ? inline.confirming ? t.checkout.payPending : t.checkout.payIdle({ price }) : inlineAvailable && checkoutSession.isPending ? t.checkout.inlineLoading : currency === null ? t.checkout.cartPay : payableCents === 0
+  const payLabel = refreshingOffers ? t.checkout.loading : inlineSessionMatches ? inline.confirming ? t.checkout.payPending : t.checkout.payIdle({ price }) : inlineAvailable && checkoutSession.isPending ? t.checkout.inlineLoading : currency === null ? t.checkout.cartPay : payableCents === 0
     ? pending ? t.checkout.freePending : t.checkout.freeIdle({ price })
     : pending ? t.checkout.payPending : hosted ? t.checkout.goToPayment({ price }) : t.checkout.payIdle({ price });
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (payDisabled || sourceRefreshCount.current > 0) return;
+    if (payDisabled || !offersStillCurrent()) return;
     if (inlineSessionMatches) {
       if (inlineConfirm.current === null) setInlineError(t.checkout.inlineLoading);
       else void inlineConfirm.current();
@@ -580,6 +613,11 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const summary = (
     <Stack useFlexGap spacing="1.125rem">
       <CheckoutTitle variant="h1">{t.checkout.cartTitle}</CheckoutTitle>
+      {offersAligned ? null : <Alert severity="warning" action={
+        <Button type="button" color="inherit" disabled={refreshingOffers} onClick={() => {
+          for (const source of new Set(cartSources)) void source.refetch();
+        }}>{t.common.retry}</Button>
+      }>{t.checkout.cartOfferChanged}</Alert>}
       {currencyOptions.length > 1 ? (
         <FormControl>
           <FormLabel id="cart-currency-choice">{t.checkout.currencyChoiceLabel}</FormLabel>

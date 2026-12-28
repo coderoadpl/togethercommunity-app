@@ -1799,9 +1799,34 @@ The checkout Pay button and the continuation after a parcel-locker lookup use
 one readiness predicate on each page. Readiness requires successful payment
 configuration and product data. Each present cart line uses its initial
 per-product offer query, or the catalogue query for a suggestion added later.
-Removed lines do not contribute to cart readiness, loading/error displays or
-retries. The page's other visible-form loading, price, delivery and payment
-conditions still apply. A failed refresh with cached data is not ready. The held
+Adding a line whose source is absent from the current cart refetches every
+distinct source of the next cart. Pay waits for those requests to settle, and
+also waits during a background refresh of any present source. An offer refresh
+is shown as loading, not as a payment redirect. Present sources must all have
+the highest successful `contentVersion` observed by this mounted cart, including
+its catalogue and removed-line queries. The page retains that revision and its
+tenant/legal data even if the source is removed or later returns an older
+revision. Unequal or older present revisions disable Pay and offer Retry for
+all distinct present sources. Removed-line failures do not themselves block the
+cart or enter Retry; a higher successful revision they disclosed still sets
+the minimum revision for payment. Product, price, currency, shipping and
+marketing-consent eligibility come only from present lines.
+
+The cart compares the current query-cache states and the represented offer
+snapshot immediately before a submit or held continuation starts a session.
+Both continuation keys include that offer snapshot, so a revision or legal-data
+change invalidates a hold even when prices and submitted fields are unchanged.
+Matching content revisions are a browser consistency check, not a transactional
+server snapshot or a quote locked until payment. A change not yet observed by
+the browser can still happen after its last read; the server prepares checkout
+from its own current data. The API client has no application-level request
+timeout. A non-settling activation refresh can therefore keep Pay and cart
+editing disabled until the request settles, is aborted by the browser or the
+page is reloaded; failure/Retry is available only after rejection. A bounded
+request deadline and explicit cancellation/recovery are not implemented.
+
+The page's other visible-form loading, price, delivery and payment conditions
+still apply. A failed refresh with cached data is not ready. The held
 continuation is invalidated in a layout effect when the page's committed request
 key or selected pickup-point code changes, readiness becomes false, or the
 component unmounts, before passive effects run. The single

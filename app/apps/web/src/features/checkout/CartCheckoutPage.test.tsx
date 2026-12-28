@@ -1,11 +1,13 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { QueryClient } from '@tanstack/react-query';
 import { createBrowserHistory, createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useParams } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
 import { z } from 'zod';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CART_CURRENCY_MISMATCH_MESSAGE, checkoutCartInputSchema, checkoutSessionInputSchema, HOSTED_CART_PATH } from '#core/domain/index.js';
+import type { PublicOfferOutput } from '#core/contract/index.js';
 import { storefrontCart } from '#core/domain/storefront-cart.js';
 import { storefrontCheckoutAddress } from '#core/domain/storefront-product.js';
 
@@ -175,6 +177,8 @@ const line = (productId: string) => within(screen.getByTestId(`cart-line-${produ
 const summaryAmount = (row: 'products' | 'discount' | 'delivery' | 'vat' | 'total') => within(screen.getByTestId(`cart-summary-${row}`)).getByRole('definition');
 const summaryRows = () => within(screen.getByTestId('cart-summary')).getAllByRole('term').map((term) => `${term.textContent ?? ''} ${term.nextElementSibling?.textContent ?? ''}`);
 
+const offerQueryKey = (ref: string) => ref === '' ? actions.publicOffer.queryKey : actions.checkoutOffer(ref).queryKey;
+
 const returningSourceCases = [
   { name: 'initial offer', original: [ebook, organizer], removed: organizer, remaining: ebook, activeRef: ebook, returningRef: organizer },
   { name: 'catalogue', original: [ebook], removed: organizer, remaining: ebook, activeRef: ebook, returningRef: '' },
@@ -184,8 +188,8 @@ const returningSourceCases = [
 const openReturningSourceCart = async (scenario: typeof returningSourceCases[number]) => {
   const bodies: unknown[] = [];
   const reads: string[] = [];
-  const state: { version: number; failedRef: string | null; heldRef: string | null; barrier: Promise<void> } = {
-    version: 1, failedRef: null, heldRef: null, barrier: Promise.resolve(),
+  const state: { version: number; versionsByRef: Record<string, number>; failedRef: string | null; heldRef: string | null; barrier: Promise<void> } = {
+    version: 1, versionsByRef: {}, failedRef: null, heldRef: null, barrier: Promise.resolve(),
   };
   serve({ onSession: (body) => bodies.push(body) });
   server.use(http.get('/api/public/offer', async ({ request }) => {
@@ -193,12 +197,13 @@ const openReturningSourceCart = async (scenario: typeof returningSourceCases[num
     reads.push(ref);
     if (ref === state.heldRef) await state.barrier;
     if (ref === state.failedRef) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Offer refresh refused' } }, { status: 500 });
-    const increase = (state.version - 1) * 100;
+    const version = state.versionsByRef[ref] ?? state.version;
+    const increase = (version - 1) * 100;
     return HttpResponse.json({ ok: true, data: {
       tenant: { slug: 'acme', name: 'Acme School', legal: {
-        termsUrl: `https://shop.example.test/terms-v${state.version}`, privacyUrl: `https://shop.example.test/privacy-v${state.version}`,
-      }, socialLinks: [{ label: 'Seller', url: `https://shop.example.test/seller-v${state.version}` }] },
-      contentVersion: state.version,
+        termsUrl: `https://shop.example.test/terms-v${version}`, privacyUrl: `https://shop.example.test/privacy-v${version}`,
+      }, socialLinks: [{ label: 'Seller', url: `https://shop.example.test/seller-v${version}` }] },
+      contentVersion: version,
       products: [products[ebook], products[organizer]].filter((product) => ref === '' || product.id === ref).map((product) => ({
         ...product, vatRate: 23, priceCents: product.priceCents + increase,
         prices: product.prices.map((price) => ({ ...price, amountCents: price.amountCents + increase })),
@@ -213,9 +218,9 @@ const openReturningSourceCart = async (scenario: typeof returningSourceCases[num
     await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled());
   }
   await userEvent.click(line(scenario.removed).getByRole('button', { name: en.checkout.cartRemove({ title: products[scenario.removed].title }) }));
-  const queryKey = scenario.activeRef === '' ? actions.publicOffer.queryKey : actions.checkoutOffer(scenario.activeRef).queryKey;
+  const queryKey = offerQueryKey(scenario.activeRef);
   return {
-    state, reads, bodies,
+    state, reads, bodies, queryClient,
     refreshRemaining: () => queryClient.refetchQueries({ queryKey, exact: true }),
     add: () => screen.getByRole('button', { name: en.checkout.addItemFor({ title: products[scenario.removed].title }) }),
     holdReturning: () => {
@@ -1532,6 +1537,128 @@ describe('hosted cart checkout', () => {
   });
 
   describe.each(returningSourceCases)('reactivating $name', (scenario) => {
+    describe('offer revision coherence', () => {
+      it.each([1, 2])('aligns the whole cart with a fresh client after revision %s', async (previousVersion) => {
+        const fixture = await openReturningSourceCart(scenario);
+        if (previousVersion === 2) {
+          fixture.state.failedRef = scenario.activeRef;
+          await act(async () => { await fixture.refreshRemaining(); });
+          const retry = await screen.findByRole('button', { name: en.common.retry });
+          fixture.state.failedRef = null;
+          fixture.state.version = 2;
+          await userEvent.click(retry);
+          await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled());
+        }
+        fixture.state.version = previousVersion + 1;
+        await userEvent.click(fixture.add());
+        await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled());
+        const freshClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        try {
+          const fresh = await Promise.all([ebook, organizer].map((id) => freshClient.fetchQuery(actions.checkoutOffer(id))));
+          expect(fresh.map((offer) => offer.contentVersion)).toEqual([previousVersion + 1, previousVersion + 1]);
+          const freshProducts = fresh.flatMap((offer) => offer.products);
+          expect(freshProducts).toHaveLength(2);
+          expect(summaryAmount('products')).toHaveTextContent(exact(pln(freshProducts.reduce((total, product) => total + product.priceCents, 0))));
+          expect(screen.getByRole('link', { name: en.consent.terms })).toHaveAttribute('href', fresh[0]?.tenant.legal.termsUrl);
+          expect(screen.getByRole('link', { name: en.consent.privacy })).toHaveAttribute('href', fresh[0]?.tenant.legal.privacyUrl);
+        } finally {
+          freshClient.clear();
+        }
+        await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+        await waitFor(() => expect(fixture.bodies).toHaveLength(1));
+        expect(fixture.bodies[0]).toMatchObject({ termsAccepted: true, lines: [
+          { productId: scenario.remaining, quantity: 1 }, { productId: scenario.removed, quantity: 1 },
+        ] });
+      });
+
+      it('requires Retry when successful sources return unequal revisions', async () => {
+        const fixture = await openReturningSourceCart(scenario);
+        fixture.state.version = 2;
+        fixture.state.versionsByRef[scenario.activeRef] = 1;
+        await userEvent.click(fixture.add());
+        await waitFor(() => {
+          for (const ref of [scenario.activeRef, scenario.returningRef]) {
+            expect(fixture.queryClient.getQueryState(offerQueryKey(ref))).toMatchObject({ status: 'success', fetchStatus: 'idle' });
+          }
+        });
+        expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+        const retry = screen.getByRole('button', { name: en.common.retry });
+        expect(screen.getByRole('link', { name: en.consent.terms })).toHaveAttribute('href', 'https://shop.example.test/terms-v2');
+        const form = screen.getByLabelText(en.checkout.emailLabel).closest('form');
+        if (form === null) throw new Error('Checkout form is missing');
+        fireEvent.submit(form);
+        expect(fixture.bodies).toEqual([]);
+        fixture.state.versionsByRef = {};
+        fixture.state.version = 3;
+        await userEvent.click(retry);
+        await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled());
+        expect(summaryAmount('products')).toHaveTextContent(exact(pln(4400)));
+        expect(screen.getByRole('link', { name: en.consent.terms })).toHaveAttribute('href', 'https://shop.example.test/terms-v3');
+        await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+        await waitFor(() => expect(fixture.bodies).toHaveLength(1));
+      });
+
+      it('retains the newest known revision after its line is removed and an older answer arrives', async () => {
+        const fixture = await openReturningSourceCart(scenario);
+        await userEvent.click(fixture.add());
+        await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled());
+        fixture.state.version = 2;
+        await act(async () => { await fixture.refreshRemaining(); });
+        await userEvent.click(line(scenario.remaining).getByRole('button', { name: en.checkout.cartRemove({ title: products[scenario.remaining].title }) }));
+        expect(screen.getByRole('link', { name: en.consent.terms })).toHaveAttribute('href', 'https://shop.example.test/terms-v2');
+        expect(screen.getByRole('link', { name: 'Seller' })).toHaveAttribute('href', 'https://shop.example.test/seller-v2');
+        expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+        fixture.state.versionsByRef[scenario.activeRef] = 1;
+        await act(async () => { await fixture.refreshRemaining(); });
+        expect(screen.getByRole('link', { name: en.consent.terms })).toHaveAttribute('href', 'https://shop.example.test/terms-v2');
+        expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+        fixture.reads.length = 0;
+        await userEvent.click(screen.getByRole('button', { name: en.common.retry }));
+        await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled());
+        expect(fixture.reads).toEqual([scenario.returningRef]);
+        expect(screen.getByRole('link', { name: en.consent.terms })).toHaveAttribute('href', 'https://shop.example.test/terms-v2');
+        await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+        await waitFor(() => expect(fixture.bodies).toHaveLength(1));
+        expect(fixture.bodies[0]).toMatchObject({ lines: [{ productId: scenario.removed, quantity: 1 }] });
+      });
+
+      it.each(['one source', 'all sources'] as const)('checks live revisions before React commits %s', async (changed) => {
+        const fixture = await openReturningSourceCart(scenario);
+        await userEvent.click(fixture.add());
+        await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled());
+        const form = screen.getByLabelText(en.checkout.emailLabel).closest('form');
+        if (form === null) throw new Error('Checkout form is missing');
+        act(() => {
+          const refs = changed === 'one source' ? [scenario.activeRef] : [scenario.activeRef, scenario.returningRef];
+          for (const ref of refs) {
+            fixture.queryClient.setQueryData<PublicOfferOutput>(offerQueryKey(ref), (data) => data === undefined ? undefined : {
+              ...data, contentVersion: 2, tenant: { ...data.tenant, legal: { termsUrl: 'https://shop.example.test/terms-v2', privacyUrl: null } },
+            });
+          }
+          fireEvent.submit(form);
+        });
+        expect(fixture.queryClient.getMutationCache().getAll()).toHaveLength(0);
+        expect(fixture.bodies).toEqual([]);
+        await waitFor(() => expect(screen.getByRole('link', { name: en.consent.terms })).toHaveAttribute('href', 'https://shop.example.test/terms-v2'));
+        if (changed === 'one source') expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+        else expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled();
+      });
+
+      it('labels offer refresh without claiming a payment redirect', async () => {
+        const fixture = await openReturningSourceCart(scenario);
+        const release = fixture.holdReturning();
+        try {
+          fireEvent.click(fixture.add());
+          expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(en.checkout.loading);
+          expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+          expect(fixture.bodies).toEqual([]);
+        } finally {
+          release();
+        }
+        await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled());
+      });
+    });
+
     it.each(['Retry', 'refresh'] as const)('refreshes an absent source after another source changes through %s', async (refresh) => {
       const fixture = await openReturningSourceCart(scenario);
       if (refresh === 'Retry') {
@@ -1565,7 +1692,7 @@ describe('hosted cart checkout', () => {
       try {
         fireEvent.click(fixture.add());
         expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
-        await waitFor(() => expect(fixture.reads).toEqual([scenario.returningRef]));
+        await waitFor(() => expect([...fixture.reads].sort()).toEqual([scenario.activeRef, scenario.returningRef].sort()));
         expect(fixture.bodies).toEqual([]);
       } finally {
         release();
@@ -1595,13 +1722,13 @@ describe('hosted cart checkout', () => {
           fireEvent.submit(form);
         });
         expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
-        await waitFor(() => expect(fixture.reads).toEqual([scenario.returningRef]));
+        await waitFor(() => expect([...fixture.reads].sort()).toEqual([scenario.activeRef, scenario.returningRef].sort()));
         expect(fixture.bodies).toEqual([]);
       } finally {
         release();
       }
       await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled());
-      expect(fixture.reads).toEqual([scenario.returningRef]);
+      expect([...fixture.reads].sort()).toEqual([scenario.activeRef, scenario.returningRef].sort());
       expect(screen.getByRole('link', { name: en.consent.terms })).toHaveAttribute('href', 'https://shop.example.test/terms-v1');
       await userEvent.click(screen.getByTestId('checkout-pay-cta'));
       await waitFor(() => expect(fixture.bodies).toHaveLength(1));
@@ -2119,6 +2246,43 @@ describe('hosted cart checkout', () => {
       await waitFor(() => expect(bodies).toHaveLength(1));
       expect(bodies[0]).toMatchObject({ lines: [{ productId: poster, quantity: 1 }, { productId: organizer, quantity: 1 }] });
       await waitFor(() => expect(recoveredPay).toBeEnabled());
+    });
+
+    it('requires a new Pay press after an offer revision changes without changing prices', async () => {
+      const bodies: unknown[] = [];
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      serve({ onSession: (body) => bodies.push(body) });
+      server.use(http.get('/api/public/parcel-lockers/:code', async () => {
+        await gate;
+        return HttpResponse.json({ ok: true, data: { status: 'found', code: 'WAW01M', name: null, address: 'Version fence checkpoint', usable: true, reason: null } });
+      }));
+      const { queryClient } = renderCart(`${HOSTED_CART_PATH}?lines=${poster}.1`);
+      await userEvent.type(await screen.findByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+      await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+      await userEvent.click(screen.getByRole('radio', { name: lockerOption }));
+      await userEvent.type(screen.getByLabelText(en.shipping.lockerPhoneLabel), '500000000');
+      await userEvent.type(screen.getByLabelText(en.shipping.lockerCodeLabel), 'waw01m');
+      const pay = screen.getByTestId('checkout-pay-cta');
+      await userEvent.click(pay);
+      await waitFor(() => expect(pay).toHaveTextContent(en.checkout.payPending));
+      try {
+        await act(async () => {
+          for (const key of [actions.publicOffer.queryKey, actions.checkoutOffer(poster).queryKey]) {
+            queryClient.setQueryData<PublicOfferOutput>(key, (data) => data === undefined ? undefined : {
+              ...data, contentVersion: 2, tenant: { ...data.tenant, legal: { termsUrl: 'https://shop.example.test/terms-v2', privacyUrl: null } },
+            });
+          }
+        });
+        await waitFor(() => expect(screen.getByRole('link', { name: en.consent.terms })).toHaveAttribute('href', 'https://shop.example.test/terms-v2'));
+      } finally {
+        release();
+      }
+      await waitFor(() => expect(screen.getByTestId('checkout-pickup-point-check')).toHaveTextContent('Version fence checkpoint'));
+      await waitFor(() => expect(pay).toBeEnabled());
+      expect(bodies).toEqual([]);
+      await userEvent.click(pay);
+      await waitFor(() => expect(bodies).toHaveLength(1));
     });
 
     it('does not start the cart payment when the price changes while the submit-time check runs', async () => {

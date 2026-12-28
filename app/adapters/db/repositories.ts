@@ -1114,7 +1114,7 @@ export const createAvatarSourceReader = (db: Db): AvatarSourceReader => ({
 export const createAccountAvatarRepository = (db: Db): AccountAvatarRepository => ({
   findState: async (tenantId, userId) => {
     const rows = await db
-      .select({ image: members.avatarUrl, cleared: members.avatarCleared })
+      .select({ image: members.avatarUrl, cleared: members.avatarCleared, bannedAt: members.bannedAt })
       .from(members)
       .where(and(
         eq(members.tenantId, tenantId),
@@ -1123,7 +1123,7 @@ export const createAccountAvatarRepository = (db: Db): AccountAvatarRepository =
       ))
       .limit(1);
     const row = rows[0];
-    return row === undefined ? null : { image: row.image, canImport: row.image === null && !row.cleared };
+    return row === undefined ? null : { image: row.image, canImport: row.image === null && !row.cleared, bannedAt: row.bannedAt };
   },
   setAvatar: async (tenantId, userId, image) => {
     await db
@@ -1144,6 +1144,7 @@ export const createAccountAvatarRepository = (db: Db): AccountAvatarRepository =
         eq(members.userId, userId),
         isNull(members.avatarUrl),
         eq(members.avatarCleared, false),
+        isNull(members.bannedAt),
         isNull(members.deletedAt),
       ))
       .returning({ id: members.id });

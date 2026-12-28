@@ -35,7 +35,9 @@ tenant bucket:
 
 Suspended members cannot start or complete an avatar upload: both operations
 return `banned` before resolving or accessing storage, as other profile edits do.
-They can still remove their existing avatar.
+They can still remove their existing avatar. Google sign-in skips importing a
+picture for a suspended workspace membership without rejecting the sign-in;
+the conditional avatar write also refuses a membership suspended during import.
 
 The public asset route asks the storage for `attachment` on every SVG through
 the signed `response-content-disposition`. Since a provider that ignores

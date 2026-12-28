@@ -977,7 +977,7 @@ const deps = (input: {
     },
     accountAvatarTenants: { listTenantIdsForUser: async () => [] },
     accountAvatars: {
-      findState: async () => ({ image: null, canImport: true }),
+      findState: async () => ({ image: null, canImport: true, bannedAt: null }),
       setAvatar: async () => undefined,
       setAvatarIfMissing: async () => true,
       removeAvatar: async () => undefined,

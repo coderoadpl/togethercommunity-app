@@ -278,7 +278,7 @@ export interface AvatarSourceReader {
 }
 
 export interface AccountAvatarRepository {
-  findState(tenantId: string, userId: string): Promise<{ image: string | null; canImport: boolean } | null>;
+  findState(tenantId: string, userId: string): Promise<{ image: string | null; canImport: boolean; bannedAt: string | null } | null>;
   setAvatar(tenantId: string, userId: string, image: string): Promise<void>;
   setAvatarIfMissing(tenantId: string, userId: string, image: string): Promise<boolean>;
   removeAvatar(tenantId: string, userId: string): Promise<void>;

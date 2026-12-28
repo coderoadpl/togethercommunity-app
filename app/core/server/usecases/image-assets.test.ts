@@ -143,7 +143,7 @@ describe('image assets', () => {
     const avatarDeps = {
       ...deps,
       avatars: {
-        findState: async () => ({ image: previous, canImport: false }),
+        findState: async () => ({ image: previous, canImport: false, bannedAt: null }),
         setAvatar: async (_tenantId: string, _userId: string, image: string) => {
           stored.push(image);
         },
@@ -186,7 +186,7 @@ describe('image assets', () => {
     const result = await removeAvatar(memberCtx, {
       ...deps,
       avatars: {
-        findState: async () => ({ image: previous, canImport: false }),
+        findState: async () => ({ image: previous, canImport: false, bannedAt: null }),
         setAvatar: async (_tenantId, _userId, image) => {
           stored.push(image);
         },
@@ -204,6 +204,23 @@ describe('image assets', () => {
     ]);
   });
 
+  it('skips Google avatar import for a suspended member without rejecting sign-in', async () => {
+    const { deps } = testDeps();
+    const resolve = vi.spyOn(deps.secretResolver, 'resolve');
+    const avatarDeps = {
+      ...deps,
+      avatars: {
+        findState: async () => ({ image: null, canImport: true, bannedAt: NOW }),
+        setAvatar: vi.fn(async () => undefined), setAvatarIfMissing: vi.fn(async () => true), removeAvatar: vi.fn(async () => undefined),
+      },
+      avatarImages: { processStored: vi.fn(async () => ok(undefined)), importRemote: vi.fn(async () => ok(undefined)) },
+    };
+    await expect(importGoogleAvatar({ tenantId: TENANT_ID, userId: 'user-1', sourceUrl: 'https://example.test/avatar' }, avatarDeps)).resolves.toBeUndefined();
+    expect(resolve).not.toHaveBeenCalled();
+    expect(avatarDeps.avatarImages.importRemote).not.toHaveBeenCalled();
+    expect(avatarDeps.avatars.setAvatarIfMissing).not.toHaveBeenCalled();
+  });
+
   it('imports a Google picture through the processor only while the avatar is missing', async () => {
     const { deps } = testDeps();
     const imported: string[] = [];
@@ -212,7 +229,7 @@ describe('image assets', () => {
     const avatarDeps = {
       ...deps,
       avatars: {
-        findState: async () => ({ image: null, canImport }),
+        findState: async () => ({ image: null, canImport, bannedAt: null }),
         setAvatar: async () => undefined,
         setAvatarIfMissing: async (_tenantId: string, _userId: string, image: string) => {
           stored.push(image);
@@ -250,7 +267,7 @@ describe('image assets', () => {
     }, {
       ...deps,
       avatars: {
-        findState: async () => ({ image: null, canImport: true }),
+        findState: async () => ({ image: null, canImport: true, bannedAt: null }),
         setAvatar: async () => undefined,
         setAvatarIfMissing: async () => false,
         removeAvatar: async () => undefined,
@@ -657,7 +674,7 @@ describe('avatar cleanup observability', () => {
       deps: {
         ...fixture.deps,
         avatars: {
-          findState: async () => ({ image: '/api/public/assets/avatar/00000000-0000-4000-8000-000000000002.webp', canImport: true }),
+          findState: async () => ({ image: '/api/public/assets/avatar/00000000-0000-4000-8000-000000000002.webp', canImport: true, bannedAt: null }),
           setAvatar: vi.fn(async () => undefined),
           setAvatarIfMissing: async () => false,
           removeAvatar: async () => undefined,

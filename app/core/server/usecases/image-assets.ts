@@ -465,7 +465,7 @@ export const importGoogleAvatar = async (
   deps: Pick<AvatarImageAssetDeps, 'avatars' | 'avatarImages' | 'ids' | 'secretResolver' | 'storage' | 'logger'>,
 ): Promise<void> => {
   const state = await deps.avatars.findState(input.tenantId, input.userId);
-  if (state === null || !state.canImport) return;
+  if (state === null || state.bannedAt !== null || !state.canImport) return;
   const configuration = await resolveStorageConfiguration(input.tenantId, deps.secretResolver);
   if (!configuration.ok) return;
   const file = `${deps.ids.nextId()}.webp`;

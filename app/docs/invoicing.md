@@ -8,10 +8,21 @@ Together can also submit FA(3) invoices directly to KSeF 2.0. Direct KSeF uses T
 
 Checkout and order ledgers retain the selected currency. iFirma rejects an order
 whose ledger currency is not PLN in `adapters/invoicing/ifirma.ts`. The KSeF
-path issues a non-PLN invoice only when the workspace has enabled cross-border
-VAT: the invoice keeps the order currency and states VAT in PLN at the NBP rate
-described in [Cross-border VAT rules](cross-border-vat.md). With cross-border VAT
-off, the KSeF path rejects a non-PLN order as before.
+path issues a non-PLN invoice when cross-border handling applies: the invoice
+keeps the order currency and states VAT in PLN at the NBP rate described in
+[Cross-border VAT rules](cross-border-vat.md). With handling off, the KSeF path
+rejects a new non-PLN order unless a stored decision or a continuing choice
+keeps it on the decision path. The deemed-choice exception is limited to
+potentially qualifying consumer sales to another member state or an unknown
+place; it does not enable foreign-currency invoices for domestic, non-EU or
+Polish-NIP or VIES-confirmed business orders while handling is off. An unverified
+EU VAT id does not by itself establish that exception; uncertain evidence goes
+through the decision path. Those confirmed exclusions keep the previous
+behavior. A potentially binding OSS election reservation holds new qualifying
+invoices until it resolves. Requesting an existing non-failed invoice returns
+it without taking a new VAT decision; an automatic retry also leaves that
+invoice and its decision unchanged. Preview still gates the decision even when
+an invoice exists.
 
 ## Connect iFirma
 
@@ -110,6 +121,8 @@ pnpm --silent run cli --tenant acme orders consumer-sales-summary --from 2026-09
 In **Sales**, open the paid order and select **Complete invoice data** if the business buyer's billing details are incomplete. An owner or admin with `invoice:write` can save a complete name and Polish address through `POST /api/orders/:orderId/billing-details`. The order must already have a NIP, and that NIP cannot change. Use a postal code in `NN-NNN` format. Saving is allowed before any invoice record exists, while the sole record is a held KSeF invoice with no number or frozen XML, or when the sole record is a failed iFirma invoice with `billing_details_incomplete`, no provider invoice ID, and no invoice number.
 
 Only Together's billing check before contacting iFirma records `billing_details_incomplete`. A failed invoice with `validation` remains ineligible, since iFirma itself can return that error. If billing is still incomplete and the only invoice record is an older iFirma `validation` failure without a provider invoice ID or invoice number, select **Issue invoice** to recheck billing without contacting iFirma while the workspace still uses iFirma; if Together can determine the order's current VAT treatment, it must match the treatment saved on the last invoice request. A VAT conflict leaves the record ineligible for correction; after a switch to KSeF, the retry returns the failed iFirma record unchanged if KSeF submission is available.
+
+An unfinished cross-border VAT reservation (pending with no cause and a zero threshold amount) does not by itself refuse an otherwise eligible correction. The order lock serializes the correction with completion of the VAT decision, and a lookup based on the earlier billing must retry. A final VAT decision or a pending outcome with a known cause still refuses correction.
 
 The correction is stored separately without changing what the buyer supplied at payment. Use **Correct invoice data** to replace a saved correction while it is still eligible. Saving does not issue the invoice; the normal issue or send action uses the corrected data. Each save, including replacements, records the actor, time, order, changed fields and redacted before/after field state in the invoice audit trail. The audit event does not copy names, addresses or the NIP. The correction and audit event commit together, and frozen XML is never regenerated.
 

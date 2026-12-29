@@ -12,11 +12,19 @@ Cross-border handling is off by default (**Settings → Sales and invoicing →
 Cross-border VAT**). The switch does not change checkout: the hosted payment
 page records whatever billing and shipping country the buyer gives (only the
 platform's own billing form is limited to Polish addresses). While the switch
-is off, no VAT decision is taken and invoices follow the domestic path exactly
-as before. An order that already has a stored decision keeps it after the
+is off and there is no stored decision or continuing choice, no VAT decision is
+taken and invoices follow the domestic path exactly as before. An order that already has a stored decision keeps it after the
 switch is turned off. While a destination choice binds (see
 [Binding period](#oss-threshold)), an order it covers still goes through the
-decision path whatever the switch says, also when it has no stored decision.
+decision path whatever the switch says, also when it has no stored decision. A
+covered sale under a Union OSS registration also keeps the decision path active
+for potentially qualifying consumer sales to another member state or an unknown
+place, dated from 2027, even after handling is disabled. Without a recorded
+registration those sales reach manual handling rather than silently using the
+domestic invoice path. Domestic, non-EU, Polish-NIP and VIES-confirmed business orders keep the
+existing disabled-handling path; an unverified EU VAT id alone does not establish
+a business buyer. This exception does not enable cross-border handling for the
+whole workspace.
 
 While the switch is on, a decision is taken for a paid order that is not
 plainly domestic: its currency is not PLN, its billing or shipping country is
@@ -277,8 +285,13 @@ not in the table because sales to Polish buyers are domestic.
   destination taxation was chosen: a final (`decided` or `manual`) decision
   or a `pending` sale that counts. Within two years of that date the setting cannot
   withdraw the choice, switch cross-border handling off or be removed; each
-  such change is refused with `conflict`. Before any such sale the choice can
-  be withdrawn. Two years after 29 February is 1 March. While the choice
+  such change is refused with `conflict`. A manual sale whose positive qualifying
+  value cannot be established also starts this binding: an unsupported currency
+  or an unknown place is not evidence of a zero qualifying value. No PLN amount
+  is invented. A zero allocated amount on a download beside paid virtual
+  education does not start a binding or make that order covered by registration;
+  its unsupported currency still requires manual handling. Before any such sale
+  the choice can be withdrawn. Two years after 29 February is 1 March. While the choice
   binds, a live order whose tax point falls before the end of the period goes
   through the decision path even if the switch is off and the order has no
   stored decision. A registration without the switch does not start this
@@ -301,18 +314,9 @@ not in the table because sales to Polish buyers are domestic.
     exclude it. It is covered unless its likely place of supply is known to be
     Poland or outside the EU or it holds only virtual education. When no
     billing, delivery or card country is known, it is covered if at least one
-    line is not virtual education. It adds nothing to the counter.
-  - A row stored by the release before this rule has no PLN amount for any sale
-    in such a currency, also for one outside the threshold. Such a row is not
-    covered when it names a buyer country and neither that country nor a stored
-    delivery country is a member state other than Poland. The row does not
-    prove the rest: it stores no card country, so a sale without a buyer country
-    stays covered, and so does a sale of virtual education only to a buyer in
-    another member state. After the registration is removed, such a row alone
-    can send later EU consumer sales to manual handling
-    (`oss_registration_ended`). Staff then check the older sale with the
-    accountant and invoice the held sales outside Together; the stored row
-    is not changed.
+    non-virtual-education line has a positive allocated amount. A zero-priced
+    download beside paid virtual education does not make the order covered.
+    A sale with no known qualifying PLN amount adds nothing to the counter.
   - There is no end date. The seller or their accountant decides how each such
     sale is taxed; no sale returns to Polish VAT by itself, however much time
     passes.
@@ -331,8 +335,21 @@ not in the table because sales to Polish buyers are domestic.
     virtual education), the reason stays `oss_registration_missing`. Domestic,
     non-EU and business sales, and a workspace with no such covered sale, are
     not affected.
-  - The rule works only while cross-border handling is on and does not lock the
-    setting.
+  - With handling disabled, the deemed-choice override is limited to sales dated
+    from 2027 in the same payment mode, without a recorded Polish NIP,
+    and with a positive electronic-service or goods line whose relevant country
+    is another member state or is unknown. Services use the billing country;
+    goods use the delivery country. Unknown places reach manual handling with
+    a visible reason. An EU VAT id excludes a new order only after a same-day
+    VIES confirmation tied to its buyer and country; a bare id is not proof.
+    Country mismatches, invalid ids and inconclusive confirmations enter the
+    decision path rather than silently using Polish VAT. With registration
+    removed, uncertain consumers reach manual handling. Domestic, non-EU,
+    Polish-NIP, confirmed-business and virtual-education-only sales keep their
+    disabled-handling behavior. No VIES consultation is added when there is
+    neither covered history nor a potentially binding reservation. The override does not lock
+    the setting. A workspace with neither keeps its existing behavior across
+    1 January 2027.
 
   How long the choice binds and what ends it **needs accountant confirmation**.
 - **Place of dispatch.** Together stores no country of dispatch and assumes that
@@ -393,12 +410,20 @@ not in the table because sales to Polish buyers are domestic.
   consumers in other member states (Directive art. 59c(1)(b) and (c); VAT Act
   art. 28k ust. 2 pkt 3 and art. 22a ust. 1 pkt 3), so its missing PLN amount
   cannot change whether a later sale crosses it. A pending sale is retried by the automatic invoice job
-  and on every request for its invoice, and resolves as soon as its own rate is
+  and on a request that needs a new invoice, and resolves as soon as its own rate is
   published and, if it counts, no earlier counting sale is pending. A pending sale with no automatic
   invoice job (an order paid without a recorded Stripe payment) is retried only
   when staff request, send or re-issue its invoice; until then, if it counts, it
   holds the later counting sales of its year and of the next year. The counter
   shows how many counting sales are pending and how many orders are manual.
+  A request for an existing non-failed invoice returns it without retrying its
+  decision; the automatic invoice job also leaves that invoice and decision alone.
+  An unfinished election-only reservation under OSS dated from 2027, whose
+  stored countries do not rule out a threshold sale, also holds potentially
+  qualifying invoices while it resolves, even with handling off. This hold is
+  workspace- and payment-mode-scoped and is not limited to two tax years, since
+  the unresolved registration may bind beyond the numerical threshold window.
+  It is not treated as a completed covered sale or added to the PLN total.
 - **Election stored by the first reservation.** A decision attempt for an order
   without a stored row reads the cross-border setting and the VAT exemption
   state of the workspace together, in one read, and then stores them in a
@@ -411,12 +436,20 @@ not in the table because sales to Polish buyers are domestic.
   read a changed setting; the changed setting then applies to both. The
   opposite order is possible too: an attempt can store the setting it read just
   before a change. The row carries no pending cause (`pendingReason` is `null`) and a threshold amount
-  of 0 until its attempt finishes: it adds nothing to the totals of its year or
-  of the next, is not shown among the pending sales of the counter, holds no
-  other sale, and neither counts as covered by the registration nor starts the
-  binding period. An attempt that breaks off leaves this row; the next attempt
-  continues from it under the same election. If another sale was decided in
-  between, the later-sale checks above apply when this one resolves. The 2027 registration rule also uses the stored
+  of 0 until its attempt finishes. Reserving this election reads no threshold
+  aggregates; only storing the outcome needs them. Until then, it adds nothing to the totals of its year or
+  of the next and is not shown among the counting pending sales of the counter.
+  It neither counts as covered by the registration nor starts the binding period.
+  Active handling retains the later-sale reconciliation check; with handling
+  disabled, a potentially binding OSS reservation instead holds qualifying
+  invoices as described above. An attempt that breaks off leaves this row; the next attempt
+  continues from it under the same election. An auditable billing correction is
+  still allowed while this is only an unfinished reservation (pending cause is
+  absent and the threshold amount is zero), subject to the existing order and
+  invoice eligibility checks. The correction takes the order lock; a lookup
+  resumed with the old billing is refused as `order_changed` and must retry.
+  A pending outcome with a known cause still refuses corrections. If another
+  sale was decided in between, the later-sale checks above apply when this one resolves. The 2027 registration rule also uses the stored
   registration and the sale's own tax point date, not the day of the retry.
   Read again when it is resolved: the exchange rate, the VIES answer (with the
   requester NIP of the current KSeF configuration), the card country, the
@@ -435,7 +468,16 @@ not in the table because sales to Polish buyers are domestic.
   without the order being decided, and stores its row in the same transaction.
   An attempt for an order without a stored row uses two such short transactions, one to store
   the election and one to store the outcome. Exchange-rate, VIES and card-country
-  lookups happen between them, with no transaction or lock open.
+  decision lookups happen between them, with no transaction or lock open.
+  Before freezing a new KSeF XML, issuing also holds the same workspace/mode
+  lock across final database-only checks of the stored decision, current settings,
+  destination-choice coverage and OSS exposure, followed by the frozen-invoice write.
+  VIES is consulted before the invoice order lock and the workspace/mode lock
+  are acquired; it is never called while either lock is held. If a decision
+  became necessary, the attempt refuses with `vat_decision_changed` and must
+  retry. The disabled-handling VIES
+  checks use the NIP of the same KSeF configuration as the decision; they do not
+  establish business status with a different requester.
   A stored `decided` or `manual` row is never replaced; a `pending` row is
   replaced once it resolves. Of two overlapping decisions, the second to take
   the lock sees the row of the first: an unregistered sale sees the covered one
@@ -502,9 +544,13 @@ election was stored, or when iFirma refuses a cross-border order (see
 
 The sale counts toward the threshold under the counting rule in
 [OSS threshold](#oss-threshold), so an order with an unknown billing country
-and a card from another member state counts. Staff cannot add the missing
-billing country through Together once a decision is stored: changing the
-billing details of an order with a stored decision is refused.
+and a card from another member state counts. A sale with no billing, card or
+delivery country and a positive non-virtual-education line keeps its qualifying
+amount unknown (`null`), including in a supported currency. It is manual, adds
+no invented amount to the counter and remains potentially covered by a recorded
+choice. Staff cannot add the missing billing country once a final decision or
+a pending outcome with a known cause is stored. An unfinished election-only
+reservation does not itself block an otherwise eligible audited correction.
 
 ## Exchange rate
 
@@ -574,23 +620,31 @@ foreign-currency lines (`P_14_2W`, `P_14_3W`), a Greek business (`KodUE` = `EL`,
   sends only the field being edited, and the server merges a partial
   `crossBorderVat` with the stored one before it checks the result, so an edit
   from an outdated page does not undo a registration recorded elsewhere. A
-  workspace without the setting keeps the domestic path and its invoices are
-  unchanged.
+  workspace that has never enabled handling and has no stored decision,
+  covered registration history or potentially binding reservation keeps the
+  domestic path and unchanged invoices. Removing the setting does not remove
+  that history: its continuing decision path can still require manual handling.
 - **When the decision is taken.** Only for a paid order, and stored once
   (a `pending` row, the one that records the election included, is replaced
   when it resolves). It is not taken at checkout,
   so a manual-handling order is found after the buyer paid.
   - A Stripe payment recorded by the webhook (a completed checkout session or a
     paid subscription invoice of an order that was not cancelled) queues the
-    automatic invoice job, which takes the decision whether or not automatic
-    issuing is on. A failed attempt (including a pending decision) appends a
+    automatic invoice job. Unless a non-failed invoice already exists, the job
+    takes the decision whether or not automatic issuing is on. An existing
+    non-failed invoice makes the job finish without a new decision or event.
+    Organization suspension does not bypass this ledger step: the decision is
+    recorded first, then issuing is skipped. With automatic issuing off, the
+    decision remains recorded without a skip event. A failed attempt (including a pending decision) appends a
     `failed` invoice event; an exchange-rate, changed-order or changed-decision
     failure is retried with backoff. With automatic issuing on, a `manual`
     decision appends a `skipped` invoice event (`cross_border_manual_handling`);
     with it off, the stored decision is the only record.
-  - Requesting, sending or re-issuing an invoice by hand takes the decision
-    first when no final one is stored, and every one of these routes uses the
-    stored decision and refuses a `manual` or `pending` one with a `failed`
+  - A manual request that finds an existing non-failed invoice returns it
+    without taking or gating a VAT decision and without appending an event.
+    Requests that need a new invoice, sending and re-issuing take the decision
+    first when no final one is stored. These decision-taking paths use the
+    stored decision and refuse a `manual` or `pending` one with a `failed`
     invoice event. With iFirma, a manual request for a cross-border order is
     refused before any decision is taken, so it stores nothing and is no way
     to retry a decision; such an order is issued only through Direct KSeF. The
@@ -603,9 +657,10 @@ foreign-currency lines (`P_14_2W`, `P_14_3W`), a Greek business (`KodUE` = `EL`,
   - The KSeF preview computes a decision in memory and stores nothing. It does
     so for every order that issuing takes a decision for, a domestic PLN order
     without a billing country or with a contradicting VAT number included, and
-    refuses a `manual` or `pending` result with the error issuing would return,
-    before it checks the invoice settings, credentials or existing invoices,
-    in the same order as issuing.
+    refuses a `manual` or `pending` result before checking the invoice settings,
+    credentials or existing invoices. It does not have the manual request's
+    existing-invoice shortcut: a request can return an existing invoice while
+    preview refuses that order's manual decision.
   - Staff see the decision status, reasons and pending cause on the order page,
     also after the switch is turned off.
     Under the business-only automatic scope, a reverse-charge order whose VAT
@@ -718,62 +773,34 @@ Check each point with the accountant before turning the switch on:
 
 ## Deploying the 2027 registration rule
 
-The release that adds the registration rule and the release before it must not
-decide sales with a tax point date of 2027-01-01 or later side by side. The
-previous release reads a reserved row (an election stored before the lookups)
-as an ordinary pending decision, and can resolve it for good under the rules
-before 2027: a sale to an EU consumer stored with `ossRegistered: true` then
-gets Polish VAT below the threshold. It decides an order without a row the same
-way. Such a decision is final, and the new release does not rewrite it.
+No released version has contained this feature. No workspace may enable it
+before the release containing these follow-ups. Its stored-row meanings are
+not compatible with the earlier implementation; there is no automatic
+translation of rows produced by that implementation.
 
-- **Deployment.** Stop every server of the previous release, the ones that run
-  the automatic invoice job included, before a sale with a 2027 tax point date
-  is decided. A rolling deployment that keeps both releases running is not safe
-  for these sales.
-- **Rollback.** A rollback is not safe for these sales either. Until the new
-  release runs again, suspend issuing for them or keep cross-border handling
-  switched off. Neither is complete by itself:
-  - Turning automatic issuing off does not stop decisions: the automatic invoice
-    job still takes them while handling is on, and so does a manual request.
-  - With handling off, a new order follows the domestic path, so an invoice
-    issued for it carries Polish VAT. Keep automatic issuing off too, and do not
-    request, send or re-issue invoices for EU consumer sales by hand.
-  - An order that already has a stored row, a reserved one included, and an
-    order covered by a binding destination choice still go through the decision
-    path with handling off. The previous release can therefore finish a
-    reserved row when its invoice job is retried. While the choice binds,
-    handling cannot be switched off at all. In these cases only stopping the
-    invoice job and manual requests prevents a decision.
-  - The previous release cannot read a decision with the reason
-    `oss_registration_ended`.
-- **Finding the decisions.** After the new release runs again, an operator lists
-  the final decisions that gave an EU consumer Polish VAT below the threshold
-  from 2027:
+Before that release starts any process that can take VAT decisions, run this
+check after the schema has made the table available:
 
-  ```sql
-  select tenant_id, mode, order_id, decided_at,
-         decision->>'taxPointDate' as tax_point_date,
-         decision->'settings'->>'ossRegistered' as oss_registered
-  from order_vat_decisions
-  where status = 'decided'
-    and decision->>'taxPointDate' >= '2027-01-01'
-    and decision @> '{"lines": [{"treatment": {"kind": "domestic", "procedure": "WSTO_EE"}}]}'
-  order by tenant_id, mode, tax_point_date, order_id;
-  ```
+```sql
+SELECT count(*) FROM order_vat_decisions;
+```
 
-  A row with `oss_registered` `true` was decided under the rules before 2027:
-  the new release never stores one. A row with `false` is normal in a workspace
-  that never recorded the registration; where the registration was removed, check
-  the rows decided while the previous release ran, because that release does not
-  hold sales after a registration ends. For one order,
-  `orders vat-decision <orderId> --json` shows the tax point date, the stored
-  setting and the decision rows (E1, E3 or B4). The order page shows the rows
-  and the tax year, but not the date or the setting. Orders invoiced on the
-  domestic path while handling was off have no row. Staff find them among the
-  orders paid in that period and among the invoices issued in it: an order paid
-  earlier can have been invoiced only then.
-- **Correcting them.** Staff check each such sale with the accountant and
-  correct its invoice outside Together. The stored decision stays as it is.
+The result must be `0`. If it is not, stop the rollout and review the rows by
+hand with the accountant before proceeding. Do not reinterpret, rewrite or
+delete them automatically. Stop every earlier decision-taking server and worker
+before starting the new ones; mixed operation is not supported.
+
+A rollback to a version without these follow-ups needs the same count check,
+with all decision-taking processes stopped. A nonzero result stops the rollback
+until the rows have been reviewed by hand. Turning cross-border handling or
+automatic invoicing off is not a substitute for this check: stored reservations
+and continuing choices can still enter the decision path.
+
+While handling is off, a potentially qualifying invoice waits if an unfinished
+OSS election reservation may bind it. It stores a pending outcome and freezes
+no invoice XML until the reservation resolves. A reservation is not proof of a
+completed covered sale. Repeated manual requests and automatic jobs preserve
+existing non-failed invoices without creating a conflicting VAT decision.
 
 ## Needs accountant confirmation
 
@@ -862,7 +889,8 @@ way. Such a decision is final, and the new release does not rewrite it.
     include qualifying sales in their external threshold calculation. From 2027,
     registration covers such a sale only if it counts or may count toward the
     threshold under the rules in [OSS threshold](#oss-threshold). Such a sale
-    does not start the binding period of the switch, which is a follow-up.
+    starts the explicit choice's binding when its positive qualifying amount is
+    unknown; it never invents a PLN value.
 29. A non-EU buyer (rows N1 and N2) is identified on the invoice by `BrakID` and
     the address country only; Together records no non-EU tax identification
     number, also for a business buyer.
@@ -884,7 +912,8 @@ way. Such a decision is final, and the new release does not rewrite it.
     - Which treatment applies to a sale made under a registration recorded by
       mistake and to the sales after it?
     - Should cross-border handling stay on while the choice may bind? With it
-      off, new orders follow the domestic path.
+      off, potentially qualifying consumer sales still enter the decision path
+      after a covered registration sale; other new orders keep the disabled path.
 32. The setting holds no start or end date of the registration. A sale paid
     in 2027 before the registration took effect but first decided after it was
     recorded follows the registration, and a sale stored before it was recorded
@@ -895,3 +924,9 @@ way. Such a decision is final, and the new release does not rewrite it.
     Together assumes this for every workspace that turns cross-border handling
     on; it neither records nor checks it. With such an establishment, Polish
     VAT below the threshold is not available from 2027.
+34. A positive PLN sale without any known country, for example a fast bank
+    payment without billing data, conservatively starts the two-year explicit
+    choice binding. Is that appropriate when its place of supply is unknown,
+    and what audited correction can release a mistaken binding? Together has
+    no such release operation. Consumer billing with no NIP cannot be completed
+    through the business-billing correction route.

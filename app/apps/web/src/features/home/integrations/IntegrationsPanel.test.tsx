@@ -65,6 +65,7 @@ const renderPanel = (
   const stripeConfigurations: string[] = [];
   const apiKeySubmissions: unknown[] = [];
   const settingsSubmissions: unknown[] = [];
+  let settingsSave = Promise.resolve();
   let apiKeys = [...initialApiKeys];
 
   server.use(
@@ -237,6 +238,7 @@ const renderPanel = (
         settings = { ...settings, billingPortalUrl: body.billingPortalUrl === null ? null : String(body.billingPortalUrl) };
         settingsSubmissions.push(body);
       }
+      await settingsSave;
       return HttpResponse.json({ ok: true, data: { settings } });
     }),
     http.post('/api/integrations/test', async ({ request }) => {
@@ -353,6 +355,7 @@ const renderPanel = (
     failSecretsRefresh: () => { secretsState = 'error'; },
     apiKeySubmissions,
     settingsSubmissions,
+    holdSettingsSave: (until: Promise<void>) => { settingsSave = until; },
   };
 };
 
@@ -1461,6 +1464,29 @@ describe('IntegrationsPanel', () => {
     expect(settingsSubmissions).toEqual([
       { billingPortalUrl: 'https://billing.stripe.com/p/login/test' },
     ]);
+  });
+
+  it('disables the billing portal URL and save button while its save is pending', async () => {
+    const { settingsSubmissions, holdSettingsSave } = renderPanel();
+    let release = () => {};
+    holdSettingsSave(new Promise<void>((resolve) => { release = resolve; }));
+    const field = await screen.findByTestId('billing-portal-url');
+    const save = screen.getByTestId('billing-portal-save');
+    const url = 'https://billing.example.test/pending';
+    await userEvent.type(field, url);
+    await userEvent.click(save);
+    await waitFor(() => expect(settingsSubmissions).toEqual([{ billingPortalUrl: url }]));
+    try {
+      expect(field).toBeDisabled();
+      expect(save).toBeDisabled();
+      await userEvent.type(field, '/discarded');
+      fireEvent.click(save);
+      expect(field).toHaveValue(url);
+      expect(settingsSubmissions).toHaveLength(1);
+    } finally { release(); }
+    expect(await screen.findByTestId('billing-portal-saved')).toBeInTheDocument();
+    await waitFor(() => expect(field).toBeEnabled());
+    expect(field).toHaveValue(url);
   });
 
   it('sends no billing portal URL without an edit', async () => {

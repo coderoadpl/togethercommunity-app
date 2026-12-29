@@ -1,6 +1,8 @@
 # Single-subscription staff cancellation: small form first
 
-Status: event-backed first-form implementation for [#890](https://github.com/coderoadpl/togethercommunity-app/issues/890), aligned to the reviewed design.
+Public source repository: <https://github.com/coderoadpl/togethercommunity-app>.
+Public tracking issue: <https://github.com/coderoadpl/togethercommunity-app/issues/890>.
+Status: event-backed first-form implementation aligned to the reviewed design.
 Studio, the session API and CLI implement cancellation and linked observation.
 No migration, dispatcher, background recovery or automatic retry is added.
 Removing a member remains a different operation that erases personal data.

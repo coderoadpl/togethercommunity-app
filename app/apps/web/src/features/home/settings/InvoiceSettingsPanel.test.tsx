@@ -846,7 +846,7 @@ describe('invoice settings after a save', () => {
 
     const lockChanges: MutationRecord[] = [];
     const lockObserver = new MutationObserver((records) => { lockChanges.push(...records); });
-    lockObserver.observe(screen.getByTestId('cross-border-vat-settings'), { subtree: true, childList: true, attributes: true, attributeOldValue: true, attributeFilter: ['disabled', 'aria-disabled'] });
+    lockObserver.observe(document.body, { subtree: true, childList: true, attributes: true, attributeOldValue: true, attributeFilter: ['disabled', 'aria-disabled'] });
     backend.beforeRead = readAfterSave.opened;
     commit.open();
     await waitFor(() => expect(backend.reads).toBe(3));

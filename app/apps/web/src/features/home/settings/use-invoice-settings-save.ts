@@ -33,7 +33,7 @@ export const useInvoiceSettingsSave = () => {
         queryClient.setQueryData<InvoiceSettingsData>(actions.tenantSettings.queryKey, (cached) =>
           cached === undefined ? undefined : { ...cached, invoiceSettingsRefreshPending: true });
       }
-      // Invalidation replaces a running read with cached data; cancellation would release another panel's wait on old data.
+      // Invalidation cancels and restarts a running read; separate cancellation with cached data would release another panel's wait on old data.
       await Promise.all([
         queryClient.cancelQueries({ ...actions.tenantSettingsInvalidates(), predicate: hasNoData }),
         ...(invoiceSettingsChanged ? [queryClient.cancelQueries(actions.ossThresholdCounter)] : []),

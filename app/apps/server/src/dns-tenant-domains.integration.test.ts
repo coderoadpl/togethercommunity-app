@@ -1,3 +1,4 @@
+import { withDirectConnectionCounter } from '#adapters/db/direct-connection-test-helpers.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
@@ -87,6 +88,20 @@ afterAll(async () => {
 });
 
 describe('DNS domain lifecycle at the server boundary', () => {
+  it('offers renewal through GET routing with six expired reservations', async () => {
+    await database.db.insert(tenants).values({ id: 'capacity', slug: 'capacity', name: 'Capacity workspace', createdAt: fixedTime });
+    const bearer = await createSession('capacity', '192.0.2.3');
+    for (let index = 0; index < 6; index += 1) {
+      await deps.tenantDomains.insert('capacity', tenantDomainFixture({ id: `capacity-${String(index)}`, tenantId: 'capacity',
+        domain: `capacity-${String(index)}.example.net`, createdAt: '2026-08-01T00:00:00.000Z' }));
+    }
+    const response = await app.request(`http://capacity.localhost:48730${API_PATHS.tenantRouting}`, {
+      headers: { host: 'capacity.localhost:48730', authorization: `Bearer ${bearer}` },
+    });
+    expect((await getRouting(response)).canAddCustomDomain).toBe(true);
+    await database.db.execute("delete from tenants where id = 'capacity'");
+  });
+
   it('keeps the public signer independent of tenant, session and scheduler state', async () => {
     expect(deps.domainRoutingCheckSecret).toBe(routingKey);
     expect(deps.domainCheckSecret).toBe(cronKey);
@@ -255,4 +270,45 @@ describe('DNS domain lifecycle at the server boundary', () => {
     }
     expect(domains.findByDomain).toHaveBeenCalledTimes(124);
   });
+
+  it('completes three different domain additions through two host-operation slots', async () => withDirectConnectionCounter(async (connections) => {
+    const names = ['first.parallel.example.net', 'second.parallel.example.net', 'third.parallel.example.net'];
+    const entered: string[] = [];
+    const firstTwoEntered = deferred();
+    const thirdRequested = deferred();
+    const release = deferred();
+    const requests: ReturnType<typeof ownerAction>[] = [];
+    const originalAdd = deps.domainProvisioner.add;
+    const originalLock = deps.tenantDomains.withHostLock;
+    let locks = 0;
+    deps.domainProvisioner.add = async (name) => {
+      entered.push(name);
+      if (entered.length === 2) firstTwoEntered.resolve();
+      await release.promise;
+      return ok({ verified: false, ownershipToken: `synthetic-token-${name}`, verification: [], records: [] });
+    };
+    deps.tenantDomains.withHostLock = async (name, operation, commit) => {
+      if (++locks === 3) thirdRequested.resolve();
+      return originalLock(name, operation, commit);
+    };
+    try {
+      for (const name of names.slice(0, 2)) requests.push(ownerAction(API_PATHS.tenantDomainAdd, name));
+      await Promise.race([firstTwoEntered.promise, Promise.all(requests).then(() => { throw new Error('Host operations did not reach their barrier'); })]);
+      requests.push(ownerAction(API_PATHS.tenantDomainAdd, names[2]));
+      await thirdRequested.promise;
+      expect(connections()).toBe(2);
+      expect(entered).toHaveLength(2);
+      expect(entered).not.toContain(names[2]);
+      release.resolve();
+      for (const response of await Promise.all(requests)) expect(response.status).toBe(200);
+      expect(connections()).toBe(3);
+      expect(entered.toSorted()).toEqual(names.toSorted());
+      for (const name of names) expect(await deps.tenantDomains.findAnyByDomain(name)).toMatchObject({ tenantId: 'acme', verified: false });
+    } finally {
+      release.resolve();
+      await Promise.allSettled(requests);
+      deps.domainProvisioner.add = originalAdd;
+      deps.tenantDomains.withHostLock = originalLock;
+    }
+  }));
 });

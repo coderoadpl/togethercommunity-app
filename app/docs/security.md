@@ -448,6 +448,24 @@ In every process, the request origin check accepts the domain's origin on a
 request to another account host of the workspace as soon as the assignments in
 the process's surface cache make the domain an account host.
 
+## Unverified custom-domain reservations
+
+A new custom-domain attachment without proof is eligible for expiry 14 days
+after creation. A final ownership check in the selected provider mode can preserve
+it; an unavailable check defers cleanup. Ambiguous provider-verified flags from
+older releases are preserved conservatively, not treated as fresh proof for new
+attachments. A new attachment reclaims an expired name atomically under the old workspace and
+domain locks, with removal evidence in the old workspace; the scheduled check
+also removes at most 25 expired reservations per run. A domain with a successful
+ownership proof, including TXT ownership without working HTTP routing, never
+expires under this rule. Pending names remain excluded from host routing,
+sign-in origins, passkey relying parties, surface assignments and certificate
+admission. Re-adding a DNS name creates a new attachment and token. Neither a
+stale verification nor expiry can change a replacement attachment. The refusal
+for a name still held reveals neither its holder nor its deadline.
+See [Pending reservations expire](custom-domains.md#pending-reservations-expire)
+for the audit, cache and rolling-release behaviour.
+
 ## API host classes
 
 Every `/api/*` registration with a concrete method has a declared host class

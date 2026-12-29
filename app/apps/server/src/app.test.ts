@@ -5456,6 +5456,19 @@ describe('tenant domain check route', () => {
     expect(await response.json()).toEqual({ ok: true, data: summary });
   });
 
+  it.each(['GET', 'POST'])('uses the shared error response when a scheduled %s check rejects', async (method) => {
+    const failure = new Error('Synthetic domain database failure', { cause: new Error('Synthetic connection failure') });
+    const app = buildApp(deps({ checkTenantDomains: async () => { throw failure; } }));
+    const response = await app.request(API_PATHS.tenantDomainDispatch, {
+      method,
+      headers: method === 'GET'
+        ? { authorization: 'Bearer test-domain-check-secret' }
+        : { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-domain-check-secret' },
+    });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'internal', message: 'Internal error' } });
+  });
+
   it('accepts the cron GET only with the same secret as a bearer token', async () => {
     const checkTenantDomains = vi.fn(async () => ok(summary));
     const app = buildApp(deps({ checkTenantDomains }));

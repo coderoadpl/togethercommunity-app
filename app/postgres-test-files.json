@@ -176,6 +176,7 @@
   "adapters/db/telemetry-delivery.test.ts",
   "adapters/db/telemetry-outbox.test.ts",
   "adapters/db/tenant-composite-ids.integration.test.ts",
+  "adapters/db/tenant-domain-expiry.integration.test.ts",
   "adapters/db/tenant-domain-records-migration.test.ts",
   "adapters/db/tenant-scoped-conflicts-migration.test.ts",
   "adapters/db/tenant-scoped-conflicts.test.ts",

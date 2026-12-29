@@ -4959,7 +4959,9 @@ export const en: Messages = {
     removing: 'Removing…',
     removedRedirect: 'This domain was removed. Continue at:',
     lastChecked: ({ at }) => format('Last checked: {at}', { at }),
-    conflict: 'This domain cannot be connected.',
+    heldUntil: ({ at }) => format('Reserved until {at} unless ownership is verified. After that, add the domain again to start a new check.', { at }),
+    expired: ({ domain }) => format('The reservation for {domain} expired because ownership was not verified. Add it again below and publish the new verification record. It may now be held by another workspace.', { domain }),
+    conflict: 'This domain cannot be connected. An unverified reservation may become available later.',
     firstDomainWarning:
       'Once you move to a custom domain members sign in again and re-register their passkeys. Google sign-in is unavailable on custom domains.',
     docsLink: 'How custom domains work',

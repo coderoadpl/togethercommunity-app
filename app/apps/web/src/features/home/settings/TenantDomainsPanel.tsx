@@ -217,6 +217,11 @@ export const TenantDomainsPanel = ({ canEdit }: { canEdit: boolean }) => {
           </Alert>
         )}
         <TenantRedirectsSection />
+        {(routing.data.routing.expiredCustomDomains ?? []).map((domain) => (
+          <Alert key={domain} severity="info" data-testid={`tenant-domain-expired-${domain}`}>
+            {t.tenantDomains.expired({ domain })}
+          </Alert>
+        ))}
         {removedRedirectTo === null ? null : (
           <Alert severity="info" data-testid="tenant-domain-redirect">
             {t.tenantDomains.removedRedirect}
@@ -309,6 +314,11 @@ export const TenantDomainsPanel = ({ canEdit }: { canEdit: boolean }) => {
                   </QuietActionLink>
                 </Typography>
               ) : null}
+              {entry.heldUntil == null ? null : (
+                <Typography variant="caption" data-testid={`tenant-domain-held-until-${entry.domain}`}>
+                  {t.tenantDomains.heldUntil({ at: formatDateTime(entry.heldUntil, language) })}
+                </Typography>
+              )}
               <DomainRecords entry={entry} />
               {entry.lastCheckedAt === null ? null : (
                 <Typography variant="caption">

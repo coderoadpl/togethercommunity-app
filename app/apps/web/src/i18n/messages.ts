@@ -4264,6 +4264,8 @@ export interface Messages {
     removing: string;
     removedRedirect: string;
     lastChecked: (params: { at: string }) => string;
+    heldUntil: (params: { at: string }) => string;
+    expired: (params: { domain: string }) => string;
     conflict: string;
     firstDomainWarning: string;
     docsLink: string;

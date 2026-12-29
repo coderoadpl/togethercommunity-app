@@ -5456,6 +5456,19 @@ describe('tenant domain check route', () => {
     expect(await response.json()).toEqual({ ok: true, data: summary });
   });
 
+  it.each(['GET', 'POST'])('uses the shared error response when a scheduled %s check rejects', async (method) => {
+    const failure = new Error('Synthetic domain database failure', { cause: new Error('Synthetic connection failure') });
+    const app = buildApp(deps({ checkTenantDomains: async () => { throw failure; } }));
+    const response = await app.request(API_PATHS.tenantDomainDispatch, {
+      method,
+      headers: method === 'GET'
+        ? { authorization: 'Bearer test-domain-check-secret' }
+        : { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-domain-check-secret' },
+    });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'internal', message: 'Internal error' } });
+  });
+
   it('accepts the cron GET only with the same secret as a bearer token', async () => {
     const checkTenantDomains = vi.fn(async () => ok(summary));
     const app = buildApp(deps({ checkTenantDomains }));
@@ -19450,5 +19463,61 @@ describe('surface document guard', () => {
     expect(surfaceReads).toEqual({ domains: 1, assignments: 1 });
     expect(domainLookups).toHaveBeenCalledTimes(paths.length * hostKinds.length);
     expect(slugLookups).toHaveBeenCalledTimes(paths.length);
+  });
+});
+
+describe('public sales-link checkout consents', () => {
+  const at = '2026-07-01T00:00:00.000Z';
+  const bundleWithConsents = () => {
+    const h = simulatedBundleApp();
+    const [print, digital] = h.products;
+    if (print === undefined || digital === undefined) throw new Error('Missing bundle product');
+    print.checkoutConsentDefinitionIds = ['news', 'partners'];
+    digital.checkoutConsentDefinitionIds = ['partners', 'archived', 'foreign', 'updates'];
+    h.products.push({ ...product({ id: 'globex-item', tenantId: globex.id, title: 'Other workspace item', published: true }), checkoutConsentDefinitionIds: ['foreign'] });
+    const definitions = [
+      { tenantId: acme.id, id: 'news', status: 'active' as const },
+      { tenantId: acme.id, id: 'partners', status: 'active' as const },
+      { tenantId: acme.id, id: 'updates', status: 'active' as const },
+      { tenantId: acme.id, id: 'archived', status: 'archived' as const },
+      { tenantId: globex.id, id: 'foreign', status: 'active' as const },
+    ];
+    const reads: string[] = [];
+    const marketing = h.base.marketing ?? marketingDeps();
+    h.base.marketing = {
+      ...marketing,
+      definitions: {
+        ...marketing.definitions,
+        findById: async (tenantId, id) => {
+          reads.push(`${tenantId}:${id}`);
+          const found = definitions.find((entry) => entry.tenantId === tenantId && entry.id === id);
+          return found === undefined ? null : {
+            ...found, key: found.id, kind: 'optional_marketing', channel: 'email', doubleOptIn: found.id === 'updates',
+            documentRef: { mode: 'url', url: `https://acme.test/${found.id}` }, createdAt: at, updatedAt: at,
+          };
+        },
+        listVersions: async (tenantId, definitionId) => [{
+          id: `${definitionId}-v1`, tenantId, definitionId, version: 1, label: `Wording ${definitionId}`,
+          documentVersionRef: { mode: 'url', url: `https://acme.test/${definitionId}/v1` }, createdAt: at, createdBy: null,
+        }],
+      },
+    };
+    h.base.salesLinkManagement = { salesLinks: h.salesLinks, products: h.base.products, prices: h.base.prices, tenants: h.base.tenants, clock: h.base.clock, ids: h.base.ids };
+    return { h, reads };
+  };
+
+  it('returns the consents of every line once, in line order, from the link workspace only', async () => {
+    const { h, reads } = bundleWithConsents();
+    const response = await h.app.request('/api/public/sales-links/bundle', { headers: { host: 'acme.localhost' } });
+    const body = envelopeSchema(salesLinkContracts.getPublicSalesLink.output).parse(await response.json());
+    if (!body.ok) throw new Error(body.error.message);
+    expect(body.data.marketingConsents).toEqual([
+      { definitionId: 'news', label: 'Wording news', doubleOptIn: false, documentUrl: 'https://acme.test/news/v1' },
+      { definitionId: 'partners', label: 'Wording partners', doubleOptIn: false, documentUrl: 'https://acme.test/partners/v1' },
+      { definitionId: 'updates', label: 'Wording updates', doubleOptIn: true, documentUrl: 'https://acme.test/updates/v1' },
+    ]);
+    expect(body.data.lines.map((line) => line.productId)).toEqual(['print', 'digital']);
+    expect(reads.every((read) => read.startsWith(`${acme.id}:`))).toBe(true);
+    expect([...reads].sort()).toEqual(['archived', 'foreign', 'news', 'partners', 'updates'].map((id) => `${acme.id}:${id}`));
   });
 });

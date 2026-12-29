@@ -28,7 +28,7 @@ export const listStorefrontAddresses = async (
   deps: StorefrontCatalogueDeps,
 ): Promise<Result<string[], AppError>> => {
   const { courses, lessons, products, prices, tenants, stock } = deps;
-  const offer = await getPublicOffer(tenant, { courses, lessons, products, prices, tenants, stock });
+  const offer = await getPublicOffer(tenant, { courses, lessons, products, prices, tenants, stock }, undefined, 'standalone', { includePreviewLessons: false });
   if (!offer.ok) return offer;
   const paths = [storefront.cataloguePath, ...offer.value.products.map((product) => storefrontProductPath(product.slug))];
   return ok(paths.map((path) => `${storefront.origin}${path}`));

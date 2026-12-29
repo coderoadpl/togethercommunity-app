@@ -47,6 +47,29 @@ export const createDb = (
   }
 };
 
+const independentSessions = new WeakMap<pg.Pool, Set<Promise<void>>>();
+const MAX_INDEPENDENT_SESSIONS = 2;
+
+export const withIndependentConnection = async <T>(db: Db, operation: (connection: Db) => Promise<T>): Promise<T> => {
+  if (!('$client' in db) || !(db.$client instanceof pg.Pool)) return operation(db);
+  const active = independentSessions.get(db.$client) ?? new Set<Promise<void>>();
+  independentSessions.set(db.$client, active);
+  while (active.size >= MAX_INDEPENDENT_SESSIONS) await Promise.race(active);
+  const client = new pg.Client(db.$client.options);
+  let release = (): void => undefined;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  active.add(held);
+  client.on('error', (error) => {
+    console.error(`[database-session] ${serializeErrorChain(error)}`);
+  });
+  try {
+    await client.connect();
+    return await operation(drizzleNodePg(client, { schema }));
+  } finally {
+    try { await client.end(); } finally { active.delete(held); release(); }
+  }
+};
+
 export const closeDb = async (db: Db): Promise<void> => {
   if ('$client' in db && db.$client instanceof pg.Pool && !db.$client.ended) await db.$client.end();
 };

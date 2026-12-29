@@ -5012,7 +5012,9 @@ export const pl: Messages = {
     removing: 'Usuwam…',
     removedRedirect: 'Ta domena została usunięta. Wróć na adres platformy:',
     lastChecked: ({ at }) => format('Ostatnie sprawdzenie: {at}', { at }),
-    conflict: 'Tej domeny nie można podłączyć.',
+    heldUntil: ({ at }) => format('Rezerwacja do {at}, chyba że potwierdzisz własność. Po tym terminie dodaj domenę ponownie, aby rozpocząć nowe sprawdzenie.', { at }),
+    expired: ({ domain }) => format('Rezerwacja domeny {domain} wygasła, ponieważ własność nie została potwierdzona. Dodaj ją ponownie poniżej i opublikuj nowy rekord weryfikacyjny. Domena może już być zarezerwowana przez inną platformę.', { domain }),
+    conflict: 'Tej domeny nie można podłączyć. Niepotwierdzona rezerwacja może zostać później zwolniona.',
     firstDomainWarning:
       'Po przełączeniu na własną domenę uczestnicy zalogują się ponownie, a klucze dostępu trzeba dodać na nowo. Logowanie przez Google nie działa na własnych domenach.',
     docsLink: 'Jak działają własne domeny',

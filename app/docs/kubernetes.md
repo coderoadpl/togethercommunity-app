@@ -525,7 +525,8 @@ that authority's certificate into the pods and the migration Job and add
 ### Connection budget
 
 Each server process opens at most `DATABASE_POOL_MAX` pooled connections
-(10 when unset) plus one direct `LISTEN` connection for the realtime bus. When
+(10 when unset) plus one direct `LISTEN` connection for the realtime bus,
+plus up to 2 host-operation connections outside the application pool. When
 `INTERNAL_PORT` is set, the certificate-admission check on the internal
 listener uses its own pool of at most 5 connections in addition; without the
 internal listener that pool does not exist and the admission term below is 0.
@@ -538,18 +539,18 @@ one rolling update the pods holding connections are therefore at most
 `replicas + maxSurge` running pods plus up to `replicas` terminating ones. Size
 the database's connection limit to at least
 
-`(2 × replicas + maxSurge) × (DATABASE_POOL_MAX + 1 + admission pool) + 1 + reserve`
+`(2 × replicas + maxSurge) × (DATABASE_POOL_MAX + 1 + 2 + admission pool) + 1 + reserve`
 
 where the admission pool is 5 with the internal listener and 0 without it, the
 `1` is the migration Job and the reserve covers administrative sessions. With
 2 replicas, `maxSurge: 1` and the internal listener enabled, the default pool
-needs 5 × 16 + 1 = 81 connections and the shipped `DATABASE_POOL_MAX=5` needs
-5 × 11 + 1 = 56, each plus the reserve; without the internal listener the
-default pool needs 5 × 11 + 1 = 56.
+needs 5 × 18 + 1 = 91 connections and the shipped `DATABASE_POOL_MAX=5` needs
+5 × 13 + 1 = 66, each plus the reserve; without the internal listener the
+default pool needs 5 × 13 + 1 = 66.
 
 A `Recreate` Deployment removes its old pods before it starts new ones, so its
 peak is `replicas` pods. One replica with `DATABASE_POOL_MAX=5` and the internal
-listener enabled therefore needs 1 × 11 + 1 = 12 connections plus the reserve.
+listener enabled therefore needs 1 × 13 + 1 = 14 connections plus the reserve.
 
 ## Client address
 

@@ -2405,6 +2405,7 @@ export interface OrderRepository {
   completeTestCheckout(tenantId: string, order: Order): Promise<Order | null>;
   create(tenantId: string, order: Order): Promise<void>;
   list(tenantId: string, query: OrderListQuery): Promise<{ orders: OrderListItem[]; total: number; sources?: string[] }>;
+  listAll?(tenantId: string, query: Omit<OrderListQuery, 'page' | 'pageSize'>): Promise<OrderListItem[]>;
   listForMember?(tenantId: string, memberId: string): Promise<Array<Order & Pick<OrderListItem, 'billingCorrection'>>>;
   listBillingForMember?(
     tenantId: string,
@@ -2794,11 +2795,15 @@ interface DnsPendingDomain {
 }
 
 export interface TenantDomainRepository {
+  withHostLock<T>(domain: string, operation: (repository: TenantDomainRepository, events: TenantDomainEventRepository) => Promise<T>, commit?: (result: T) => boolean): Promise<T>;
   findByDomain(domain: string): Promise<TenantDomain | null>;
   findAnyByDomain(domain: string): Promise<TenantDomain | null>;
   listVerifiedDomains(): Promise<TenantDomain[]>;
   listByTenant(tenantId: string): Promise<TenantDomain[]>;
-  insert(tenantId: string, domain: TenantDomain): Promise<TenantDomain | null>;
+  insert(tenantId: string, domain: TenantDomain, expiry?: { at: string; eventId: string }): Promise<TenantDomain | null>;
+  expirePending(tenantId: string, id: string, change: { at: string; eventId: string }): Promise<boolean>;
+  listExpiredPending(at: string, limit: number): Promise<TenantDomain[]>;
+  listExpiredDomains(tenantId: string, limit: number): Promise<string[]>;
   patch(
     tenantId: string,
     id: string,
@@ -2840,7 +2845,7 @@ export interface TenantDomainRepository {
     change?: { id: string; actorUserId: string | null; at: string },
   ): Promise<boolean>;
   /** One row per tenant per pass keeps a tenant with three pending domains from starving the rest. */
-  listOldestPendingPerTenant(limit: number, providers?: TenantDomainProvider[]): Promise<TenantDomain[]>;
+  listOldestPendingPerTenant(limit: number, providers?: TenantDomainProvider[], at?: string): Promise<TenantDomain[]>;
 }
 
 export interface TenantDomainEventInput {
@@ -2883,8 +2888,8 @@ export interface DomainProvisioner {
   readonly provider: TenantDomainProvider;
   add(
     domain: string,
-    options?: DomainProvisionerCall & { gitBranch?: string },
-  ): Promise<Result<{ verification: DnsRecord[]; records: DomainDnsRecord[]; verified: boolean; ownershipToken?: string }, AppError>>;
+    options?: DomainProvisionerCall & { gitBranch?: string; reuseExpiredAttachment?: boolean },
+  ): Promise<Result<{ verification: DnsRecord[]; records: DomainDnsRecord[]; verified: boolean; ownershipToken?: string; attachmentCreated?: boolean }, AppError>>;
   status(
     domain: string,
     options?: DomainProvisionerCall,
@@ -2897,9 +2902,19 @@ export interface DomainProvisioner {
   readonly reaches?: (domain: string, options?: Pick<DomainProvisionerCall, 'signal'>) => Promise<Result<boolean, AppError>>;
 }
 
+export interface OnboardingWorkspaceSignals {
+  hasCourse: boolean;
+  hasLesson: boolean;
+  hasPublishedProduct: boolean;
+  hasProductWithActivePrice: boolean;
+  hasMember: boolean;
+  dismissedAt: string | null;
+}
+
 /** The only persisted onboarding state; every checklist step is recomputed on read. */
 export interface OnboardingStateRepository {
   findDismissedAt(tenantId: string): Promise<string | null>;
+  findSignals?(tenantId: string): Promise<OnboardingWorkspaceSignals>;
   dismiss(tenantId: string, dismissedAt: string): Promise<void>;
 }
 

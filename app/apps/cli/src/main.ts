@@ -1650,10 +1650,12 @@ domain
       routing.tenantHost,
       ...routing.customDomains.flatMap((entry) => [
         `${entry.domain}\t${entry.status}`,
+        ...(entry.heldUntil == null ? [] : [`Held until: ${entry.heldUntil}`]),
         ...entry.records.map((record) =>
           `${record.type}\t${record.name}\t${record.value}\t${record.status}`,
         ),
       ]),
+      ...(routing.expiredCustomDomains ?? []).map((name) => `Expired: ${name} — ownership was not verified; add it again for a new check.`),
     ].join('\n'));
   }));
 

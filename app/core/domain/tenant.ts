@@ -507,7 +507,9 @@ export const tenantRoutingSchema = z.object({
     lastCheckedAt: z.string().datetime().nullable(),
     lastError: z.string().nullable(),
     storageCorsStatus: storageCorsStatusSchema,
+    heldUntil: z.string().datetime().nullable().optional(),
   })),
+  expiredCustomDomains: z.array(z.string()).optional(),
   /** Value a creator points the custom domain at with a CNAME record. */
   customDomainTarget: z.string(),
   apexDomainsSupported: z.boolean(),

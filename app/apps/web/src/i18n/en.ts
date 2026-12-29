@@ -3874,6 +3874,7 @@ export const en: Messages = {
     commerceLoading: 'Loading purchases and subscriptions…',
     purchasesEmpty: 'No purchases yet.',
     subscriptionsHeading: 'Subscriptions',
+    activeSubscriptionsHeading: 'Active subscriptions',
     subscriptionsEmpty: 'No subscriptions.',
     subscriptionProvider: 'Provider',
     subscriptionPeriodEnd: 'Current period ends',

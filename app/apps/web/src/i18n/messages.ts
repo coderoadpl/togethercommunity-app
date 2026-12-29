@@ -3320,6 +3320,7 @@ export interface Messages {
     commerceLoading: string;
     purchasesEmpty: string;
     subscriptionsHeading: string;
+    activeSubscriptionsHeading: string;
     subscriptionsEmpty: string;
     subscriptionProvider: string;
     subscriptionPeriodEnd: string;

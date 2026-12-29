@@ -3929,6 +3929,7 @@ export const pl: Messages = {
     commerceLoading: 'Ładowanie zakupów i subskrypcji…',
     purchasesEmpty: 'Brak zakupów.',
     subscriptionsHeading: 'Subskrypcje',
+    activeSubscriptionsHeading: 'Aktywne subskrypcje',
     subscriptionsEmpty: 'Brak subskrypcji.',
     subscriptionProvider: 'Dostawca płatności',
     subscriptionPeriodEnd: 'Koniec bieżącego okresu',

@@ -130,7 +130,7 @@ const emailSends: EmailSendProjection[] = [
   },
 ];
 
-const setup = (sends = emailSends, modes: ('live' | 'test')[] = ['live']): { banBodies: unknown[]; grantBodies: unknown[]; revoked: string[] } => {
+const setup = (sends = emailSends, modes: ('live' | 'test')[] = ['live'], subscriptionStatuses: Partial<Record<'live' | 'test', 'active' | 'past_due' | 'canceled'>> = {}): { banBodies: unknown[]; grantBodies: unknown[]; revoked: string[] } => {
   const banBodies: unknown[] = [];
   const grantBodies: unknown[] = [];
   const revoked: string[] = [];
@@ -178,7 +178,7 @@ const setup = (sends = emailSends, modes: ('live' | 'test')[] = ['live']): { ban
           createdAt: '1998-07-08T10:00:00.000Z',
           updatedAt: '1998-07-08T10:00:00.000Z',
           productTitle: 'Full Course',
-        }].flatMap((item) => modes.map((mode, index) => ({ ...item, id: index === 0 ? item.id : `${item.id}-${mode}`, mode }))),
+        }].flatMap((item) => modes.map((mode, index) => ({ ...item, id: index === 0 ? item.id : `${item.id}-${mode}`, mode, status: subscriptionStatuses[mode] ?? item.status }))),
       },
     })),
     http.get('/api/members/:memberId/timeline', () => HttpResponse.json({
@@ -264,7 +264,41 @@ const renderMemberDetail = (value: MemberWithProductIds = member, search = '') =
   return { router, ...renderWithProviders(<RouterProvider router={router} />) };
 };
 
+const expectSubscriptionHeadings = async (label: string) => {
+  expect(await screen.findByRole('table', { name: label, exact: true })).toBeInTheDocument();
+  const rail = screen.getByRole('complementary');
+  expect(within(rail).getByRole('heading', { name: label, exact: true })).toBeInTheDocument();
+  const tableHeadings = screen.getAllByRole('heading', { name: label, exact: true }).filter((heading) => !rail.contains(heading));
+  expect(tableHeadings).toHaveLength(1);
+};
+
 describe('MemberDetail', () => {
+  it.each(['active', 'canceled', 'past_due'] as const)('uses the correct table heading, accessible name and rail heading with a second %s subscription', async (status) => {
+    setup(emailSends, ['live', 'test'], { test: status });
+    renderMemberDetail();
+    await expectSubscriptionHeadings(status === 'active' ? 'Active subscriptions' : 'Subscriptions');
+    expect(screen.getAllByTestId('member-subscription-row')).toHaveLength(2);
+    expect(screen.getAllByTestId('member-subscription-row')[1]).toHaveTextContent(en.members.subscriptionStatuses[status]);
+    expect(await screen.findAllByText(/Product access shared with other purchases/u)).toHaveLength(2);
+  });
+
+  it.each(['canceled', 'past_due'] as const)('derives all three subscription headings only from payment-mode-visible rows (%s)', async (status) => {
+    setup(emailSends, ['live', 'test'], { test: status });
+    const user = userEvent.setup(); renderMemberDetail();
+    await expectSubscriptionHeadings('Subscriptions');
+    await user.click(screen.getByLabelText(en.sales.mode));
+    await user.click(await screen.findByRole('option', { name: en.integrations.stripeLiveMode }));
+    await expectSubscriptionHeadings('Active subscriptions');
+    expect(screen.getAllByTestId('member-subscription-row')).toHaveLength(1);
+    expect(screen.getByTestId('member-subscription-row')).toHaveTextContent(en.members.subscriptionStatuses.active);
+    await user.click(screen.getByLabelText(en.sales.mode));
+    await user.click(await screen.findByRole('option', { name: en.integrations.stripeTestMode }));
+    await expectSubscriptionHeadings('Subscriptions');
+    expect(screen.getAllByTestId('member-subscription-row')).toHaveLength(1);
+    expect(screen.getByTestId('member-subscription-row')).toHaveTextContent(en.members.subscriptionStatuses[status]);
+    expect(await screen.findByText(/Product access shared with other purchases/u)).toBeInTheDocument();
+  });
+
   it('opens the grant drawer from the grant URL flag and keeps the other search parameters and the hash', async () => {
     setup();
     const { router } = renderMemberDetail(member, '?grant=1&source=palette#grant-access');

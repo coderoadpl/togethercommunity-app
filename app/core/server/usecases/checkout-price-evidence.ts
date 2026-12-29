@@ -6,7 +6,7 @@ export const verifyCheckoutPriceEvidence = async (
   lines: readonly Pick<OrderLine, 'productId' | 'priceId' | 'grossCents' | 'quantity'>[],
   currency: string,
   prices: Pick<ProductPriceRepository, 'findById' | 'listActiveByProducts'>,
-  options: { acceptReplacedPrice: boolean } = { acceptReplacedPrice: false },
+  options: { acceptReplacedPrice: boolean; capturedAt?: string } = { acceptReplacedPrice: false },
 ): Promise<Result<null, AppError>> => {
   if (lines.length === 0) return err(validation('Checkout requires configured price evidence'));
   for (const line of lines) {
@@ -15,7 +15,8 @@ export const verifyCheckoutPriceEvidence = async (
     ) : null;
     const price = line.priceId === undefined ? resolution?.kind === 'selected' ? resolution.price : null : await prices.findById(tenantId, line.priceId);
     if (price === null || price.tenantId !== tenantId || price.productId !== line.productId || (!price.active && !options.acceptReplacedPrice) || price.imported === true ||
-      price.currency !== currency || price.amountCents * orderLineQuantity(line) !== line.grossCents) {
+      price.currency !== currency || price.amountCents * orderLineQuantity(line) !== line.grossCents ||
+      (options.capturedAt !== undefined && !(Date.parse(price.createdAt) <= Date.parse(options.capturedAt)))) {
       return err(validation('Checkout does not match its configured prices'));
     }
   }

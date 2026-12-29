@@ -1643,22 +1643,62 @@ describe('fulfillStripeWebhook', () => {
     expect(h.redemptions).toEqual([]);
   });
 
-  it('preserves a paid historical session at its captured lower positive amount', async () => {
-    const h = fullDiscountCheckout({ legacySnapshot: true, oneTime: true });
+  it.each(['legacy snapshot', 'price ID', 'quantity', 'partial coupon', 'replaced price'] as const)(
+    'refuses a positive snapshot amount that was never configured: %s', async (scenario) => {
+      const h = fullDiscountCheckout({ legacySnapshot: scenario === 'legacy snapshot', oneTime: true, replacedPrice: scenario === 'replaced price' });
+      if (h.event.checkoutSession === null) throw new Error('Missing checkout session fixture');
+      h.line.grossCents = scenario === 'quantity' ? 3300 : 1100;
+      h.line.netCents = h.line.grossCents;
+      if (scenario === 'quantity') h.line.quantity = 3;
+      h.event.checkoutSession.paymentStatus = 'paid';
+      h.event.checkoutSession.amountTotalCents = h.line.grossCents;
+      h.event.checkoutSession.discountTotalCents = 0;
+      h.event.checkoutSession.metadata.couponCheckoutSessionId = null;
+      if (scenario === 'legacy snapshot') h.event.checkoutSession.metadata.priceId = null;
+      if (scenario === 'partial coupon') {
+        h.coupon.value = 50;
+        if (h.deps.couponCheckoutSessions === undefined) throw new Error('Missing coupon fixture');
+        const find = h.deps.couponCheckoutSessions.findById;
+        h.deps.couponCheckoutSessions.findById = async (...args) => {
+          const captured = await find(...args);
+          return captured === null ? null : { ...captured, originalCents: 1100, discountCents: 550, finalCents: 550 };
+        };
+        h.event.checkoutSession.metadata.couponCheckoutSessionId = 'coupon-session-1';
+        h.event.checkoutSession.amountTotalCents = 550;
+        h.event.checkoutSession.discountTotalCents = 550;
+      }
+      expect(h.price.amountCents).toBe(2900);
+      expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Checkout does not match its configured prices')));
+      expect(h.orders).toEqual([]);
+      expect(h.grants.size).toBe(0);
+      expect(h.redemptions).toEqual([]);
+    },
+  );
+
+  it('honors a paid quote proven by its recorded configured price after that price is replaced', async () => {
+    const h = fullDiscountCheckout({ oneTime: true, replacedPrice: true });
     if (h.event.checkoutSession === null) throw new Error('Missing checkout session fixture');
-    h.line.grossCents = 1100;
-    h.line.netCents = 1100;
     h.event.checkoutSession.paymentStatus = 'paid';
-    h.event.checkoutSession.amountTotalCents = 1100;
+    h.event.checkoutSession.amountTotalCents = 2900;
     h.event.checkoutSession.discountTotalCents = 0;
-    h.event.checkoutSession.metadata.priceId = null;
     h.event.checkoutSession.metadata.couponCheckoutSessionId = null;
-    expect(h.price.amountCents).toBe(2900);
+    h.deps.prices.listActiveByProducts = async () => [{ ...h.price, id: 'price-new', active: true, amountCents: 4900 }];
     expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
-    expect(h.orders).toHaveLength(1);
-    expect(h.orders[0]).toMatchObject({ amountCents: 1100, discountCents: 0, priceId: null, status: 'paid' });
+    expect(h.orders).toMatchObject([{ amountCents: 2900, priceId: h.price.id, status: 'paid' }]);
     expect(h.grants.size).toBe(1);
-    expect(h.redemptions).toEqual([]);
+  });
+
+  it('refuses a snapshot price row created only after the quote was captured', async () => {
+    const h = fullDiscountCheckout({ oneTime: true });
+    if (h.event.checkoutSession === null) throw new Error('Missing checkout session fixture');
+    h.price.createdAt = '1998-07-15T10:00:00.000Z';
+    h.event.checkoutSession.paymentStatus = 'paid';
+    h.event.checkoutSession.amountTotalCents = 2900;
+    h.event.checkoutSession.discountTotalCents = 0;
+    h.event.checkoutSession.metadata.couponCheckoutSessionId = null;
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Checkout does not match its configured prices')));
+    expect(h.orders).toEqual([]);
+    expect(h.grants.size).toBe(0);
   });
 
   it.each(['lower captured amount', 'zero captured amount', 'missing discount', 'wrong currency', 'imported price', 'foreign tenant'] as const)(
@@ -4235,6 +4275,16 @@ it('renews and cancels an adopted subscription without Together checkout metadat
   expect(h.errors).toEqual([]);
 });
 
+const configureSnapshotPrices = (deps: Pick<StripeWebhookDeps, 'prices'>, items: readonly { productId: string; amountCents: number }[], currency = 'PLN') => {
+  const configured: ProductPrice[] = items.map((item) => ({
+    id: `price-${item.productId}`, tenantId: tenantA.id, productId: item.productId,
+    kind: 'one_time', interval: null, amountCents: item.amountCents, currency, active: true, createdAt: now,
+  }));
+  const find = deps.prices.findById;
+  deps.prices.listActiveByProducts = async (tenantId, ids) => configured.filter((price) => price.tenantId === tenantId && ids.includes(price.productId));
+  deps.prices.findById = async (tenantId, id) => configured.find((price) => price.tenantId === tenantId && price.id === id) ?? find(tenantId, id);
+};
+
 const bundlePayment = (currency = 'PLN') => {
   const h = harness();
   const lines: OrderLine[] = [
@@ -4242,6 +4292,7 @@ const bundlePayment = (currency = 'PLN') => {
     { productId: 'product-2', name: 'Course item', productType: 'course', grossCents: 5400, netCents: 5000, vatRate: 8, vatCents: 400, vatExemptionBasis: null, issuedCount: null },
     { productId: 'product-3', name: 'Printed item', productType: 'physical', grossCents: 2100, netCents: 2000, vatRate: 5, vatCents: 100, vatExemptionBasis: null, issuedCount: 0 },
   ];
+  configureSnapshotPrices(h.deps, lines.map((line) => ({ productId: line.productId, amountCents: line.grossCents })), currency);
   h.deps.products.findById = async (tenantId, id) => {
     const line = lines.find((item) => item.productId === id);
     return line === undefined || line.productType === 'shipping' ? null : product(tenantId, { id, type: line.productType, title: 'Edited after checkout', priceCents: 1 });
@@ -4261,6 +4312,18 @@ const bundlePayment = (currency = 'PLN') => {
   }
   return { ...h, event, lines };
 };
+
+it('refuses a positive cart line below its configured price even when the paid snapshot total matches', async () => {
+  const h = bundlePayment();
+  const line = h.lines[1];
+  if (line === undefined || h.event.checkoutSession === null) throw new Error('Missing cart fixture');
+  line.grossCents = 1100;
+  line.netCents = 1100;
+  h.event.checkoutSession.amountTotalCents = 8100;
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Checkout does not match its configured prices')));
+  expect(h.orders).toEqual([]);
+  expect(h.grants.size).toBe(0);
+});
 
 it('fulfills and refunds a EUR snapshot while keeping EUR amounts in the confirmation', async () => {
   const h = bundlePayment('EUR');
@@ -4330,6 +4393,7 @@ it.each([
     { productId: 'product-1', name: 'Poster', productType: 'physical', quantity: 2, grossCents: 9800, netCents: 9074, vatRate: 8, vatCents: 726, vatExemptionBasis: null, issuedCount: 0 },
     { productId: 'product-2', name: 'Course item', productType: 'course', quantity: 1, grossCents: 5400, netCents: 5000, vatRate: 8, vatCents: 400, vatExemptionBasis: null, issuedCount: null },
   ];
+  configureSnapshotPrices(h.deps, [{ productId: 'product-1', amountCents: 4900 }, { productId: 'product-2', amountCents: 5400 }]);
   h.deps.products.findById = async (tenantId, id) => {
     const line = lines.find((item) => item.productId === id);
     return line === undefined || line.productType === 'shipping' ? null : product(tenantId, { id, type: line.productType, title: line.name, priceCents: 1 });
@@ -4407,6 +4471,7 @@ it('fulfils a sales-link payment for products sold only through sales links', as
 it('carries a line quantity above one into the purchase confirmation only for that line', async () => {
   const h = bundlePayment();
   h.lines[2] = { productId: 'product-3', name: 'Printed item', productType: 'physical', quantity: 2, grossCents: 2100, netCents: 2000, vatRate: 5, vatCents: 100, vatExemptionBasis: null, issuedCount: 0 };
+  configureSnapshotPrices(h.deps, [{ productId: 'product-1', amountCents: 4900 }, { productId: 'product-2', amountCents: 5400 }, { productId: 'product-3', amountCents: 1050 }]);
   expect((await fulfillStripeWebhook(tenantA, h.event, h.deps)).ok).toBe(true);
   const payload = h.enrollmentEmails[0]?.payload;
   if (payload?.kind !== 'welcome-sign-in' || payload.purchase === undefined) throw new Error('Expected a purchase confirmation');
@@ -4429,6 +4494,7 @@ it('queues the paid per-unit line amounts without discounting an ineligible prod
     { productId: 'product-2', name: 'Other item', productType: 'course', grossCents: 3500, netCents: 2846, vatCents: 654, vatRate: 23, vatExemptionBasis: null, issuedCount: null },
   );
   if (h.event.checkoutSession === null) throw new Error('Missing checkout fixture');
+  configureSnapshotPrices(h.deps, [{ productId: 'product-1', amountCents: 2500 }, { productId: 'product-2', amountCents: 3500 }]);
   h.event.checkoutSession.amountTotalCents = 8000;
   h.event.checkoutSession.discountTotalCents = 3000;
   expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
@@ -4442,11 +4508,34 @@ it('queues the paid per-unit line amounts without discounting an ineligible prod
   expect(payload.purchase.totalCents).toBe(8000);
 });
 
+it('honors configured cart prices when a coupon zeroes only one paid product line', async () => {
+  const bundle = bundlePayment();
+  const lines = bundle.lines.slice(0, 2);
+  const h = couponHarness({
+    coupon: { kind: 'amount', value: 4900, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'products', productIds: ['product-1'], mode: 'per_unit' } },
+    session: { originalCents: 10300, discountCents: 4900, finalCents: 5400 },
+  });
+  h.deps.products = bundle.deps.products;
+  h.deps.prices = bundle.deps.prices;
+  h.deps.checkoutSnapshots = {
+    create: async () => undefined, attachProviderSession: async () => undefined, findByProviderSession: async () => null,
+    findById: async () => ({ id: 'snapshot-1', tenantId: tenantA.id, salesLinkId: null, lines, currency: 'PLN', createdAt: now }),
+  };
+  const event = completedEvent({ objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 5400, discountTotalCents: 4900 });
+  if (event.checkoutSession === null) throw new Error('Missing checkout session');
+  event.checkoutSession.metadata.checkoutSnapshotId = 'snapshot-1';
+  expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+  expect(h.orders).toMatchObject([{ amountCents: 5400, discountCents: 4900 }]);
+  expect(h.grants.size).toBe(2);
+  expect(h.redemptions).toHaveLength(1);
+});
+
 it('queues allocated amounts for a coupon-discounted two-line order', async () => {
   const bundle = bundlePayment();
   const lines = bundle.lines.slice(0, 2);
   const h = couponHarness({ session: { originalCents: 10300, discountCents: 5151, finalCents: 5149 } });
   h.deps.products = bundle.deps.products;
+  h.deps.prices = bundle.deps.prices;
   h.deps.checkoutSnapshots = {
     findByProviderSession: async () => null,
     create: async () => undefined,
@@ -4776,6 +4865,7 @@ it('fulfills the page-terms fallback of a workspace checkout from the terms acce
 
 const stripeTermsTestPayment = async (salesLink = true) => {
   const h = await stripeTermsPayment();
+  configureSnapshotPrices(h.deps, [{ productId: 'product-1', amountCents: 4900 }]);
   h.event.mode = 'test';
   h.event.livemode = false;
   if (h.event.checkoutSession === null) throw new Error('Missing session');
@@ -4924,14 +5014,15 @@ it('copies snapshot attribution to the paid order before metadata fallback', asy
   expect(h.orders[0]?.attribution).toEqual(attribution);
 });
 
-it('uses metadata attribution when a historical checkout has no snapshot', async () => {
+it('keeps the explicit snapshotless paid historical path at the provider amount with metadata attribution', async () => {
   const h = harness();
-  const event = completedEvent();
+  const event = completedEvent({ amountTotalCents: 1100 });
   if (event.checkoutSession === null) throw new Error('Missing checkout fixture');
   const attribution = { utmSource: 'meta', fbclid: 'X', capturedAt: now };
   event.checkoutSession.metadata.attribution = attribution;
   expect((await fulfillStripeWebhook(tenantA, event, h.deps)).ok).toBe(true);
-  expect(h.orders[0]?.attribution).toEqual(attribution);
+  expect(h.orders[0]).toMatchObject({ amountCents: 1100, attribution });
+  expect(h.grants.size).toBe(1);
 });
 
 it.each(['stripe', 'simulated'] as const)('binds an unbound checkout snapshot to the %s session for member erasure', async (provider) => {
@@ -5209,6 +5300,7 @@ describe('shipped checkout fulfilment', () => {
     const bundle = shippedPayment((lines) => lines.slice(0, 2), shipping);
     const h = couponHarness({ session: { originalCents: 10300, discountCents: 5151, finalCents: 5149 } });
     h.deps.products = bundle.deps.products;
+    h.deps.prices = bundle.deps.prices;
     if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
     h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
     const event = completedEvent({ objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 6648, discountTotalCents: 5151 });
@@ -5243,6 +5335,7 @@ describe('shipped checkout fulfilment', () => {
   it('commits the quantity of a snapshot line late when the snapshot held no stock', async () => {
     const h = shippedPayment();
     h.snapshot.lines = h.lines.map((line) => line.productId === 'product-3' ? { ...line, quantity: 3 } : line);
+    configureSnapshotPrices(h.deps, [{ productId: 'product-1', amountCents: 4900 }, { productId: 'product-2', amountCents: 5400 }, { productId: 'product-3', amountCents: 700 }]);
     const stock = createStockRepositoryFake();
     stock.track(tenantA.id, 'product-3', 5);
     h.deps.stock = stock.repository;
@@ -5311,6 +5404,7 @@ describe('shipped checkout fulfilment', () => {
     const bundle = shippedPayment((lines) => lines.slice(0, 2));
     const h = couponHarness({ session: { originalCents: 10300, discountCents: 5151, finalCents: 5149 } });
     h.deps.products = bundle.deps.products;
+    h.deps.prices = bundle.deps.prices;
     if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
     h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
     const event = completedEvent({ objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 6648, discountTotalCents: 5151 });
@@ -5328,10 +5422,34 @@ describe('shipped checkout fulfilment', () => {
     expect(amounts.reduce((sum, amount) => sum + amount, 0)).toBe(6648);
   });
 
+  it('refuses a shipping-only payment when its positive product gross was never a configured price', async () => {
+    const bundle = shippedPayment((lines) => lines.slice(0, 1));
+    const line = bundle.snapshot.lines[0];
+    if (line === undefined) throw new Error('Missing product line');
+    line.grossCents = 1100;
+    line.netCents = 1100;
+    const h = couponHarness({ coupon: { value: 100 }, session: { originalCents: 1100, discountCents: 1100, finalCents: 0 } });
+    h.deps.products = bundle.deps.products;
+    h.deps.prices = bundle.deps.prices;
+    if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
+    h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
+    const event = completedEvent({ objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 1499, discountTotalCents: 1100 });
+    if (event.checkoutSession === null) throw new Error('Missing checkout session');
+    event.checkoutSession.metadata.checkoutSnapshotId = 'snapshot-1';
+    event.checkoutSession.metadata.salesLinkId = 'link-1';
+    event.checkoutSession.shippingCostCents = 1499;
+    event.checkoutSession.shipping = collectedShipping;
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(err(validation('Checkout does not match its configured prices')));
+    expect(h.orders).toEqual([]);
+    expect(h.grants.size).toBe(0);
+    expect(h.redemptions).toEqual([]);
+  });
+
   it('records a fully discounted shipped product at the shipping fee and claims the coupon redemption', async () => {
     const bundle = shippedPayment((lines) => lines.slice(0, 2));
     const h = couponHarness({ coupon: { kind: 'percent', value: 100, maxRedemptions: 1 }, session: { originalCents: 10300, discountCents: 10300, finalCents: 0 } });
     h.deps.products = bundle.deps.products;
+    h.deps.prices = bundle.deps.prices;
     if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
     h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
     const event = completedEvent({ objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 1499, discountTotalCents: 10300 });
@@ -5350,6 +5468,7 @@ describe('shipped checkout fulfilment', () => {
     const bundle = shippedPayment((lines) => lines.slice(0, 2));
     const h = couponHarness({ claim: false, session: { originalCents: 10300, discountCents: 10300, finalCents: 0 } });
     h.deps.products = bundle.deps.products;
+    h.deps.prices = bundle.deps.prices;
     if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
     h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
     const event = completedEvent({ id: 'evt_over_redeemed', objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 1499, discountTotalCents: 10300 });
@@ -5386,6 +5505,7 @@ describe('shipped checkout fulfilment', () => {
     const objectId = 'cs_bad\n\u001b';
     const h = couponHarness({ claim: false, session: { providerSessionId: objectId, originalCents: 10300, discountCents: 10300, finalCents: 0 } });
     h.deps.products = bundle.deps.products;
+    h.deps.prices = bundle.deps.prices;
     if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
     h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
     const event = completedEvent({ objectId, couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 1499, discountTotalCents: 10300 });
@@ -5406,6 +5526,7 @@ describe('shipped checkout fulfilment', () => {
     const bundle = shippedPayment((lines) => lines.slice(0, 2));
     const h = couponHarness({ claim: false, session: { originalCents: 10300, discountCents: 10300, finalCents: 0 } });
     h.deps.products = bundle.deps.products;
+    h.deps.prices = bundle.deps.prices;
     if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
     h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
     const event = completedEvent({ id: 'evt_over_redeemed_old_api', objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 1499, discountTotalCents: 10300 });
@@ -5487,6 +5608,7 @@ describe('an old-API sales-link delivery that arrives after its stock hold', () 
   });
   const pendingDelivery = async (hold: 'expired' | 'active') => {
     const h = harness();
+    configureSnapshotPrices(h.deps, [{ productId: 'product-course', amountCents: 4900 }, { productId: 'product-book', amountCents: 3900 }]);
     h.deps.products.findById = async (tenantId, id) => {
       const line = lines.find((item) => item.productId === id);
       return line === undefined || line.productType === 'shipping' ? null : product(tenantId, { id, type: line.productType, title: line.name });

@@ -76,7 +76,7 @@ export function postgresEnvironment(raw: string, expectedRole: string, kind: Sou
 
 export function validateRecipient(recipient: string): string {
   if (!/^age1[0-9a-z]+$/u.test(recipient) || /AGE-SECRET-KEY-/iu.test(recipient)) {
-    throw new BackupFailure('BACKUP_AGE_RECIPIENT must be an age public recipient');
+    throw new BackupFailure('BACKUP_AGE_RECIPIENT must be an age public recipient', { cause: 'age-recipient', tool: 'age' });
   }
   return recipient;
 }

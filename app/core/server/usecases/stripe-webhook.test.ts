@@ -5144,7 +5144,7 @@ describe('shipped checkout fulfilment', () => {
     }];
     expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
     expect(h.orders).toMatchObject([{ amountCents: 1499 }]);
-    expect(h.orders[0]?.lines[0]).toMatchObject({ productId: 'product-1', grossCents: 0 });
+    expect(h.orders[0]?.lines?.[0]).toMatchObject({ productId: 'product-1', grossCents: 0 });
     expect(h.grants.size).toBe(1);
   });
 

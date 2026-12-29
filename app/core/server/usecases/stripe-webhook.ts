@@ -641,7 +641,7 @@ const applyCheckoutCompleted = async (
     grossCents: couponContext?.session.originalCents ?? event.checkoutSession.discountTotalCents ?? 0,
   }] : productLines(snapshot.lines).map((line, _index, all) =>
     line.priceId === undefined && all.length === 1 && price !== null ? { ...line, priceId: price.id } : line);
-  if (paymentFree || lines.some((line) => line.grossCents === 0)) {
+  if (paymentFree || (snapshot !== null && lines.some((line) => line.grossCents === 0))) {
     if (paymentFree && amountCents !== 0) return err(validation('A payment-free checkout must have a zero total'));
     const currency = snapshot?.currency ?? price?.currency ?? couponContext?.session.currency ?? (await deps.products.findById(tenant.id, metadata.productId))?.currency ?? '';
     const evidence = await verifyCheckoutPriceEvidence(tenant.id, lines, currency, deps.prices, { acceptReplacedPrice: provider === 'stripe' });

@@ -49,7 +49,7 @@ import {
   countryForVatPrefix,
 } from '#core/domain/cross-border-vat.js';
 
-import { OSS_REGISTRATION_IMPLIES_CHOICE_FROM } from '#core/domain/cross-border-settings.js';
+import { OSS_REGISTRATION_IMPLIES_CHOICE_FROM, type CrossBorderVatSettings } from '#core/domain/cross-border-settings.js';
 
 import type { Ctx } from '../context.js';
 import {
@@ -453,6 +453,7 @@ interface CrossBorderContextResult {
   context: CrossBorderContext | null;
   bypassedConfirmedBusiness: boolean;
   recheckExposure: boolean;
+  destinationChoiceSettings: CrossBorderVatSettings | null;
   viesLookup: ViesLookup | null;
 }
 
@@ -476,10 +477,10 @@ const readVatDecisionContext = async (
   crossBorder: InvoiceCrossBorderDeps | null,
   requesterNip: string | null,
 ): Promise<CrossBorderContextResult> => {
-  if (crossBorder === null) return { context: null, bypassedConfirmedBusiness: false, recheckExposure: false, viesLookup: null };
+  if (crossBorder === null) return { context: null, bypassedConfirmedBusiness: false, recheckExposure: false, destinationChoiceSettings: null, viesLookup: null };
   const stored = await crossBorder.decisions.findByOrder(tenantId, order.id);
   if (stored === null && !needsVatDecision(order)) {
-    return { context: null, bypassedConfirmedBusiness: false, recheckExposure: false, viesLookup: null };
+    return { context: null, bypassedConfirmedBusiness: false, recheckExposure: false, destinationChoiceSettings: null, viesLookup: null };
   }
   const workspace = await crossBorder.settings.findSettings(tenantId);
   const settings = crossBorderSettingsOf(workspace);
@@ -493,31 +494,32 @@ const readVatDecisionContext = async (
     deps: crossBorder,
   };
   if (settings.enabled || stored !== null) {
-    return { context, bypassedConfirmedBusiness: false, recheckExposure: false, viesLookup: null };
+    return { context, bypassedConfirmedBusiness: false, recheckExposure: false, destinationChoiceSettings: null, viesLookup: null };
   }
   if (settings.destinationTaxationChosen && destinationChoiceCovers(order, settings, await crossBorder.decisions.firstDestinationChoiceSaleDate(tenantId))) {
-    return { context, bypassedConfirmedBusiness: false, recheckExposure: false, viesLookup: null };
+    return { context, bypassedConfirmedBusiness: false, recheckExposure: false, destinationChoiceSettings: null, viesLookup: null };
   }
+  const destinationChoiceSettings = settings.destinationTaxationChosen ? settings : null;
   const taxPointDate = warsawCalendarDate(order.paidAt ?? order.createdAt);
   if (taxPointDate < OSS_REGISTRATION_IMPLIES_CHOICE_FROM || !potentialThresholdConsumerSale(order, settings)) {
-    return { context: null, bypassedConfirmedBusiness: false, recheckExposure: false, viesLookup: null };
+    return { context: null, bypassedConfirmedBusiness: false, recheckExposure: false, destinationChoiceSettings, viesLookup: null };
   }
   if (!await crossBorder.decisions.hasOssRegistrationExposure(tenantId, order.mode ?? 'live')) {
-    return { context: null, bypassedConfirmedBusiness: false, recheckExposure: true, viesLookup: null };
+    return { context: null, bypassedConfirmedBusiness: false, recheckExposure: true, destinationChoiceSettings, viesLookup: null };
   }
   const billing = effectiveInvoiceBilling(order);
   const billingCountry = billing?.country.trim().toUpperCase() ?? null;
   const euVatId = order.billingCorrection == null ? order.billing?.euVatId : undefined;
   if (billing === null || euVatId === undefined || billingCountry === null || countryForVatPrefix(euVatId.slice(0, 2)) !== billingCountry) {
-    return { context, bypassedConfirmedBusiness: false, recheckExposure: false, viesLookup: null };
+    return { context, bypassedConfirmedBusiness: false, recheckExposure: false, destinationChoiceSettings: null, viesLookup: null };
   }
   const companyName = billing.companyName.trim() || null;
   const viesLookup = { billingCountry, euVatId, companyName };
   const consultation = await crossBorder.vies.checkVatNumber({ prefix: euVatId.slice(0, 2), number: euVatId.slice(2), requesterNip });
   if (viesConfirmsBusinessBuyer(consultation, companyName)) {
-    return { context: null, bypassedConfirmedBusiness: true, recheckExposure: false, viesLookup };
+    return { context: null, bypassedConfirmedBusiness: true, recheckExposure: false, destinationChoiceSettings: null, viesLookup };
   }
-  return { context, bypassedConfirmedBusiness: false, recheckExposure: false, viesLookup };
+  return { context, bypassedConfirmedBusiness: false, recheckExposure: false, destinationChoiceSettings: null, viesLookup };
 };
 
 const vatDecisionChanged = (message: string) => appError('conflict', message, { reason: 'vat_decision_changed' });
@@ -701,10 +703,15 @@ const issueKsef = async (
     }),
   });
   const freeze = async () => {
-    if (crossBorderOrder === null && deps.crossBorder !== null && crossBorderResult.recheckExposure
-      && !crossBorderResult.bypassedConfirmedBusiness
-      && await deps.crossBorder.decisions.hasOssRegistrationExposure(tenantId, order.mode ?? 'live')) {
-      return err(vatDecisionChanged('A cross-border VAT decision became necessary during invoice creation; retry.'));
+    if (crossBorderOrder === null && deps.crossBorder !== null && !crossBorderResult.bypassedConfirmedBusiness) {
+      if (crossBorderResult.destinationChoiceSettings !== null
+        && destinationChoiceCovers(order, crossBorderResult.destinationChoiceSettings, await deps.crossBorder.decisions.firstDestinationChoiceSaleDate(tenantId))) {
+        return err(vatDecisionChanged('A cross-border VAT decision became necessary during invoice creation; retry.'));
+      }
+      if (crossBorderResult.recheckExposure
+        && await deps.crossBorder.decisions.hasOssRegistrationExposure(tenantId, order.mode ?? 'live')) {
+        return err(vatDecisionChanged('A cross-border VAT decision became necessary during invoice creation; retry.'));
+      }
     }
     return createFrozenKsef(
       tenantId,

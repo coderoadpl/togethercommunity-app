@@ -693,6 +693,61 @@ describe('organization invoicing over the database', () => {
     }
   });
 
+  it('refuses an invoice when a destination choice commits after the preflight read', async () => {
+    const tenantId = 'destination-choice-race';
+    const choiceSettings = { ...CROSS_BORDER_VAT_DISABLED, enabled: false, destinationTaxationChosen: true, ossRegistered: true, vatUeRegistered: true };
+    await db.insert(tenants).values({
+      id: tenantId, slug: tenantId, name: 'Destination Choice Workspace', createdAt: at, invoicingProvider: 'ksef', ksefSubmissionMode: 'automatic',
+      invoiceVatRatePercent: 23, invoiceSellerName: 'Example Seller', invoiceSellerAddress: 'Seller Street 1', crossBorderVat: choiceSettings,
+    });
+    for (const [key, value] of [['ksef.token', 'workspace-token'], ['ksef.contextNip', workspaceNip]] as const) {
+      await createTenantSecretRepository(db).upsert(tenantId, { id: `${tenantId}-${key}`, tenantId, key, ...crypto.encrypt(value), maskedPreview: '***', updatedAt: at });
+    }
+    await db.insert(members).values({ id: `${tenantId}-buyer`, tenantId, userId: `${tenantId}-buyer`, email: 'buyer@example.test', createdAt: at });
+    await db.insert(products).values({ id: `${tenantId}-product`, tenantId, type: 'digital_download', slug: 'download', title: 'Download', description: '', priceCents: 10_000, currency: 'PLN', createdAt: at });
+    const makeOrder = (suffix: string, paidAt: string) => orderSchema.parse({
+      id: `${tenantId}-${suffix}`, tenantId, memberId: `${tenantId}-buyer`, productId: `${tenantId}-product`, priceId: null,
+      kind: 'one_time', status: 'paid', amountCents: 10_000, currency: 'PLN', provider: 'simulated', providerObjectIds: { paymentIntent: suffix },
+      couponId: null, discountCents: 0, createdAt: paidAt, paidAt,
+      billing: { nip: null, companyName: '', address: 'Example Street 1', postalCode: '10115', city: 'Berlin', country: 'DE' },
+      lines: [{ productId: `${tenantId}-product`, name: 'Download', productType: 'digital_download', quantity: 1, grossCents: 10_000, netCents: 8130, vatCents: 1870, vatRate: 23, vatExemptionBasis: null, issuedCount: 0 }],
+    });
+    const choiceOrder = makeOrder('choice', '2026-12-20T10:00:00.000Z');
+    const targetOrder = makeOrder('target', '2026-12-21T10:00:00.000Z');
+    await db.insert(orders).values([choiceOrder, targetOrder]);
+    const dependencies = invoiceDeps();
+    const decisions = createOrderVatDecisionRepository(db);
+    dependencies.crossBorder = {
+      settings: createTenantRepository(db), decisions, exchangeRates: { midRateBefore: unexpectedTransport },
+      vies: { checkVatNumber: unexpectedTransport }, paymentCountry: { cardCountry: async () => 'DE' },
+    };
+    const baseLock = dependencies.invoices.withInvoiceOrderLock;
+    if (baseLock === undefined) throw new Error('Missing order lock');
+    let entered = () => {};
+    let release = () => {};
+    const orderLockEntered = new Promise<void>((resolve) => { entered = resolve; });
+    const releaseOrderLock = new Promise<void>((resolve) => { release = resolve; });
+    dependencies.invoices.withInvoiceOrderLock = (workspace, orderId, work) => baseLock(workspace, orderId, async (locked) => {
+      entered();
+      await releaseOrderLock;
+      return work(locked);
+    });
+    const running = requestInvoice(staffCtx(tenantId), targetOrder.id, dependencies);
+    await orderLockEntered;
+    await decisions.decide(tenantId, {
+      orderId: choiceOrder.id, mode: 'live', taxYear: 2026, taxPointDate: '2026-12-20', readThresholdTotals: false,
+    }, () => ok({
+      orderId: choiceOrder.id, mode: 'live', status: 'decided', decidedAt: at, taxYear: 2026, taxPointDate: '2026-12-20', buyerCountry: 'DE',
+      deliveryCountry: null, currency: 'PLN', exchangeRate: null, lines: [], thresholdNetPlnCents: 100, thresholdExceeded: false,
+      destinationTaxation: true, settings: choiceSettings, sellerVatExempt: false, pendingReason: null,
+      vies: { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, requestDate: null, checkedAt: null },
+      evidence: [], flags: [], manualReasons: [], legalBasis: [],
+    }));
+    release();
+    expect(await running).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'vat_decision_changed' } } });
+    expect(await dependencies.invoices.findCurrentByOrder(tenantId, targetOrder.id)).toBeNull();
+  });
+
   it('issues five domestic invoices concurrently with a pool of five connections', async () => {
     const tenantId = 'pool-five-domestic';
     const pool = new pg.Pool({ connectionString: database.url, max: 5, connectionTimeoutMillis: 1000 });
@@ -714,8 +769,14 @@ describe('organization invoicing over the database', () => {
     await db.insert(orders).values(orderIds.map((id) => ({
       id, tenantId, memberId: `${tenantId}-buyer`, productId: `${tenantId}-product`, kind: 'one_time' as const,
       status: 'paid' as const, amountCents: 7900, currency: 'PLN', provider: 'simulated' as const, createdAt: at,
+      billing: { nip: null, companyName: '', address: 'Example Street 1', postalCode: '10115', city: 'Berlin', country: 'DE' },
     })));
     const dependencies = invoiceDeps(target);
+    dependencies.crossBorder = {
+      settings: createTenantRepository(target), decisions: createOrderVatDecisionRepository(target),
+      exchangeRates: { midRateBefore: unexpectedTransport }, vies: { checkVatNumber: unexpectedTransport },
+      paymentCountry: { cardCountry: async () => 'DE' },
+    };
     const results = await Promise.all(orderIds.map((id) => requestInvoice(staffCtx(tenantId), id, dependencies)));
     expect(results).toHaveLength(5);
     expect(results.every((result) => result.ok && result.value.status === 'queued')).toBe(true);

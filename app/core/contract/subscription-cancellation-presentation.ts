@@ -24,13 +24,13 @@ export const cancellationPreviewLines = (preview: CancellationPreview, copy: Can
     ...(access === 'active' ? timing === 'now' ? [copy.activeNow, copy.nowQualification(date)] : timing === 'period_end' ? [copy.activePeriodEnd(date)] : [] : [copy[access]]),
     ...(['past_due', 'unpaid'].includes(preview.observed.providerStatus) ? [copy.pastDue] : []),
     ...(preview.observed.grant.startsAt === null ? [] : [`${copy.grantStart}: ${cancellationDate(preview.observed.grant.startsAt, language)}`]),
-    ...(preview.observed.grant.expiresAt === null ? [] : [`${copy.currentGrant}: ${cancellationDate(preview.observed.grant.expiresAt, language)}`]),
+    ...(preview.observed.grant.expiresAt === null ? [] : [`${copy.grantEnd}: ${cancellationDate(preview.observed.grant.expiresAt, language)}`]),
     ...(timing === 'now' || timing === 'period_end' ? [copy.collectionWarning] : []),
     ...(timing === 'period_end' ? [`${copy.providerEnd}: ${cancellationDate(preview.observed.providerPeriodEnd, language)}`, copy.collectionUntil(cancellationDate(preview.observed.providerPeriodEnd, language))] : []), copy.accessPending,
   ];
 };
 export const cancellationHistoryLines = (history: CancellationHistory, copy: CancellationCopy, language: 'en' | 'pl'): string[] => [
-  `${copy.currentGrant}: ${history.currentGrant.id ?? '—'} / ${copy.grantStates[history.currentGrant.state]} / ${history.currentGrant.expiresAt === null ? '—' : cancellationDate(history.currentGrant.expiresAt, language)}`,
+  `${copy.currentGrant}: ${history.currentGrant.id ?? '—'} / ${copy.grantStates[history.currentGrant.state]} / ${copy.grantEnd}: ${history.currentGrant.expiresAt === null ? '—' : cancellationDate(history.currentGrant.expiresAt, language)}`,
   ...(history.currentGrant.startsAt === null ? [] : [`${copy.grantStart}: ${cancellationDate(history.currentGrant.startsAt, language)}`]),
   ...(history.effectiveAttempt === null ? [] : [`${copy.historicalConfirmation}: ${timingLabel(history.effectiveAttempt.result?.confirmedTiming ?? history.effectiveAttempt.request.timing, copy)} / ${history.effectiveAttempt.id} / ${cancellationDate(history.effectiveAttempt.result?.observedAt ?? history.effectiveAttempt.requestedAt, language)}${history.effectiveAttempt.result?.observedCancellationAt == null ? '' : ` / ${cancellationDate(history.effectiveAttempt.result.observedCancellationAt, language)}`}`]),
 ];

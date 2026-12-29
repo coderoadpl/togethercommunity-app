@@ -1271,6 +1271,22 @@ export const memberGrantsQuery = (api: ApiClient, memberId: string) =>
     call: ({ signal }) => api.listMemberGrants(memberId, signal),
   });
 
+export const subscriptionCancellationHistoryQuery = (api: ApiClient, subscriptionId: string, before?: string) => defineQuery({
+  queryKey: ['subscription-cancellations', subscriptionId, before] as const,
+  call: ({ signal }) => api.subscriptionCancellations(subscriptionId, before, signal),
+});
+export const subscriptionCancelPreviewQuery = (api: ApiClient, subscriptionId: string, selection: Parameters<ApiClient['subscriptionCancelPreview']>[1]) => defineQuery({
+  queryKey: ['subscription-cancel-preview', subscriptionId, selection] as const,
+  staleTime: 0,
+  retry: false,
+  call: ({ signal }) => api.subscriptionCancelPreview(subscriptionId, selection, signal),
+});
+export const createSubscriptionCancellationMutation = (api: ApiClient) => defineMutation({
+  mutationKey: ['subscription-cancel-write'],
+  retry: false,
+  call: (input: { subscriptionId: string; decision: Parameters<ApiClient['createSubscriptionCancellation']>[1] }) => api.createSubscriptionCancellation(input.subscriptionId, input.decision),
+});
+
 export const memberCommerceQuery = (api: ApiClient, memberId: string) =>
   defineQuery({
     queryKey: membersScopes.commerce(memberId),

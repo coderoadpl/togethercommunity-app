@@ -346,6 +346,9 @@ An `issuer only` qualifier identifies the earlier provider boundary: these route
 | `GET /api/orders/:orderId/refund-preview` | authenticated | account | read | order refund preview |
 | `POST /api/orders/:orderId/refunds` | authenticated | account | mutating | order refund create |
 | `POST /api/orders/:orderId/packing-list` | authenticated | account | mutating | order ship anyway |
+| `GET /api/subscriptions/:subscriptionId/cancel-preview` | authenticated | account | read | subscription cancel preview |
+| `POST /api/subscriptions/:subscriptionId/cancellations` | authenticated | account | mutating | subscription cancellation create |
+| `GET /api/subscriptions/:subscriptionId/cancellations` | authenticated | account | read | subscription cancellations |
 | `GET /api/change-proposals` | authenticated | account | read | change proposals |
 | `GET /api/change-proposals/summary` | authenticated | account | read | change proposal summary |
 | `GET /api/change-proposals/:id` | authenticated | account | read | change proposal |

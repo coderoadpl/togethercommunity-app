@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { orderSchema } from '#core/domain/index.js';
+import { cancellationExampleAttempt } from '#core/domain/subscription-cancellation.fixture.js';
 import type { Invoice, Member, Post } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
@@ -182,6 +183,14 @@ const deps = (
 });
 
 describe('exportMyData', () => {
+  it('does not query or disclose staff cancellation audit payloads in member data exports', async () => {
+    const audit = cancellationExampleAttempt(); let queried = false;
+    const harness = { ...deps(), memberEvents: { listForMember: async () => { queried = true; return [audit.request, audit.result]; } } };
+    const result = await exportMyData(context('member'), harness);
+    expect(result.ok).toBe(true); expect(queried).toBe(false);
+    if (!result.ok) throw new Error('Missing export');
+    for (const field of ['requestKey', 'actorUserId', 'attemptReference', 'subscription-cancel-request', 'subscription-cancellation-requested', 'subscription-cancellation-result']) expect(result.value.content).not.toContain(field);
+  });
   it('exports current delivery details without the staff correction audit', async () => {
     const harness = deps();
     harness.orders.listForMember = async () => [orderSchema.parse({

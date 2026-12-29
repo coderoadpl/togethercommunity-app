@@ -265,10 +265,10 @@ const renderMemberDetail = (value: MemberWithProductIds = member, search = '') =
 };
 
 const expectSubscriptionHeadings = async (label: string) => {
-  expect(await screen.findByRole('table', { name: label, exact: true })).toBeInTheDocument();
+  expect(await screen.findByRole('table', { name: label })).toBeInTheDocument();
   const rail = screen.getByRole('complementary');
-  expect(within(rail).getByRole('heading', { name: label, exact: true })).toBeInTheDocument();
-  const tableHeadings = screen.getAllByRole('heading', { name: label, exact: true }).filter((heading) => !rail.contains(heading));
+  expect(within(rail).getByRole('heading', { name: label })).toBeInTheDocument();
+  const tableHeadings = screen.getAllByRole('heading', { name: label }).filter((heading) => !rail.contains(heading));
   expect(tableHeadings).toHaveLength(1);
 };
 

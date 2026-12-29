@@ -5107,6 +5107,7 @@ export const pl: Messages = {
     testModeCouponBlocked: 'Kupony i oferty bezpłatne działają tylko w trybie produkcyjnym. Wyłącz tryb testowy, aby z nich skorzystać.',
     testModeUnavailable: 'Ta społeczność nie ma jeszcze klucza testowego Stripe. Wyłącz tryb testowy, aby zapłacić, albo skonfiguruj go w Studio.',
     loading: 'Ładowanie płatności…',
+    cartOfferChanged: 'Oferta się zmieniła. Odśwież koszyk przed zapłatą.',
     checkoutEyebrow: 'Płatność',
     orderEyebrow: 'Zamówienie',
     eyebrow: ({ tenant }) => format('Płatność · {tenant}', { tenant }),

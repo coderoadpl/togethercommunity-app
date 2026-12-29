@@ -10,7 +10,8 @@ import { RegisterRoute } from '../routes/register.js';
 import { LoginRoute } from '../routes/login.js';
 import { ForgotPasswordRoute } from '../routes/forgot-password.js';
 import { ResetPasswordRoute } from '../routes/reset-password.js';
-import { CartCheckoutRoute, CheckoutRoute, SalesLinkOfferRoute } from '../routes/checkout.js';
+import { CheckoutRoute, SalesLinkOfferRoute } from '../routes/checkout.js';
+import { CartCheckoutPage } from '../features/checkout/CartCheckoutPage.js';
 import { HomeRoute } from '../routes/home.js';
 import { CommunityRoute, CourseRoute, CourseStructureRoute, LessonPlayerRoute, MemberAccountRoute, MemberShellRoute, MyCoursesRoute, MyProductsRoute, SearchRoute, SpaceFeedRoute, StartRoute } from '../routes/member.js';
 import { validateAccountSearch } from '../routes/member-search.js';
@@ -77,7 +78,7 @@ const PageStory = ({ parameters }: { parameters: z.infer<typeof pageParameters> 
       createRoute({ getParentRoute: () => root, path: '/login', component: LoginRoute }),
       createRoute({ getParentRoute: () => root, path: '/forgot-password', component: ForgotPasswordRoute }),
       createRoute({ getParentRoute: () => root, path: '/reset-password', component: ResetPasswordRoute }),
-      createRoute({ getParentRoute: () => root, path: '/checkout/cart/pay', component: CartCheckoutRoute }),
+      createRoute({ getParentRoute: () => root, path: '/checkout/cart/pay', component: CartCheckoutPage }),
       createRoute({ getParentRoute: () => root, path: '/checkout/$productRef', component: CheckoutRoute }),
       createRoute({ getParentRoute: () => root, path: '/offer/$slug', component: SalesLinkOfferRoute }),
     ]);

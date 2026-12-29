@@ -4350,6 +4350,7 @@ export interface Messages {
     testModeCouponBlocked: string;
     testModeUnavailable: string;
     loading: string;
+    cartOfferChanged: string;
     checkoutEyebrow: string;
     orderEyebrow: string;
     eyebrow: (params: { tenant: string }) => string;

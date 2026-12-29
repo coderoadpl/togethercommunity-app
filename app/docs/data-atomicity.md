@@ -442,27 +442,39 @@ transaction's level.
   taken for them; other changes ignore an edit of these two.
   `updateContent` needs a status that allows the edit, and `deleteDraft` a
   draft. No method of `CampaignRepository` stores a whole campaign record after
-  its creation. A staff change that loses such a race answers `conflict`, except
-  for the contact campaign schedule described below, and a tick that loses the
-  start sends nothing. A `transition` to `running` locks the workspace row first
-  and states `READ COMMITTED`. Every other `transition`, `updateContent` and
+  its creation. A staff change that loses such a race answers `conflict`, and a
+  tick that loses the start sends nothing. Resume is accepted only from `paused`,
+  never from `scheduled`, even when the scheduled send time is in the future.
+  A `transition` to `running` locks the workspace row first and states
+  `READ COMMITTED`. Every other `transition`, `updateContent` and
   `deleteDraft` are single statements at the session default: with
   `REPEATABLE READ` there, one that waited for another change of the campaign
   fails with a serialization error instead and writes nothing.
-  Scheduling a contact campaign locks the campaign row and reads the campaign
-  again in its own `REPEATABLE READ` transaction, then takes the recipient
-  snapshot and calls `transition`. An edit committed before the lock is
-  therefore scheduled with its new audience and consent definition, a
-  cancellation committed before it answers `validation`, and a deletion
-  `not_found`. A change still uncommitted when the schedule waits for the lock
-  gives a serialization error once it commits, answered with `conflict`. A
-  refused `transition` also answers `conflict` and rolls back the snapshot with
-  its recipient copies.
+  Contact scheduling shares the first use-case campaign read between audience
+  routing and draft validation. A state already invalid on that read answers
+  `validation`; a later return to draft does not make that request schedulable.
+  Scheduling then locks the campaign row and reads it again under that retained
+  lock in its own `REPEATABLE READ` transaction, takes the recipient snapshot
+  and calls `transition`. An edit committed before the lock is therefore
+  scheduled with its new audience and consent definition. A cancellation or
+  other invalid state committed before the locked read answers `conflict`, and
+  a deletion `not_found`. A change still uncommitted when the schedule waits
+  for the lock gives a serialization error once it commits, answered with
+  `conflict` without retrying. A refused `transition` also answers `conflict`
+  and rolls back the snapshot with its recipient copies.
   Known limits include edits to a scheduled campaign that does not use a
   contact audience. `updateContent` can store a new product filter or consent
   definition without taking a new snapshot: the tick reads recipients with the
   new values, but only up to the last member of the old snapshot, and a campaign
-  whose old snapshot was empty finishes without sending.
+  whose old snapshot was empty finishes without sending. Rewinding a cursor can
+  revisit recipients and distort counters. Broadcast send uniqueness is per
+  campaign and address, with an additional contact-ID constraint; both apply
+  only to `source = 'broadcast'`. Neither is per person or member ID. After a
+  legacy member's address changes and the new address receives consent, an
+  explicit cursor rewind can create another
+  send record, outbox entry and delivery for that member. Staff pause, resume
+  and cancellation do not copy cursor fields; intentional draft and scheduling
+  resets still clear their pre-run cursor fields.
   `CampaignRepository.acquireLease` leases only a running campaign on which no
   lease is in force. A campaign that is still paused or cancelled when that
   statement runs is not leased. A standalone lease acquisition that waited for
@@ -1806,6 +1818,82 @@ with the rest of the member's data. An attempt that takes the lock after the
 erasure committed records no member, grant or order for a row that the erasure
 closed, even when it was claimed earlier. A row stored after the erasure is a
 new purchase and is fulfilled normally.
+
+## Checkout continuations and repeated free requests
+
+The checkout Pay button and the continuation after a parcel-locker lookup use
+one readiness predicate on each page. Readiness requires successful payment
+configuration and product data. Each present cart line uses its initial
+per-product offer query, or the catalogue query for a suggestion added later.
+Adding a line whose source is absent from the current cart refetches every
+distinct source of the next cart. Pay waits for those requests to settle, and
+also waits during a background refresh of any present source. An offer refresh
+is shown as loading, not as a payment redirect. Present sources must all have
+the highest successful `contentVersion` observed by this mounted cart, including
+its catalogue and removed-line queries. The page retains that revision and its
+tenant/legal data even if the source is removed or later returns an older
+revision. Unequal or older present revisions disable Pay and offer Retry for
+all distinct present sources. Removed-line failures do not themselves block the
+cart or enter Retry; a higher successful revision they disclosed still sets
+the minimum revision for payment. Product, price, currency, shipping and
+marketing-consent eligibility come only from present lines.
+
+The cart compares the current query-cache states and the represented offer
+snapshot immediately before a submit or held continuation starts a session.
+Both continuation keys include that offer snapshot, so a revision or legal-data
+change invalidates a hold even when prices and submitted fields are unchanged.
+Matching content revisions are a browser consistency check, not a transactional
+server snapshot or a quote locked until payment. A change not yet observed by
+the browser can still happen after its last read; the server prepares checkout
+from its own current data. Once a cart session starts, the cart retains the
+submitted lines' stock and quantity caps while identifying that pending session
+or displaying its inline card form. A stock refresh caused by that checkout's
+own reservation therefore does not reduce its submitted quantity, show it as
+sold out or discard its provider response. Prices and the highest observed offer
+revision remain live. A buyer edit, a changed price or a changed revision still
+invalidates the session; a failed session or return from hosted payment releases
+the retained stock view.
+
+The API client has no global application-level request timeout. Cart activation
+refreshes and explicit Retry batches, including Retry in the revision warning,
+have a 10-second deadline. At that deadline the cart cancels the exact affected
+queries, leaves the form and shows the existing error/Retry view. Editing and
+Pay return only after a successful Retry; a late response from a cancelled
+batch cannot replace the retry's data.
+
+Automatic background refreshes, including focus refresh and a stock-refusal
+refresh, do not use that batch deadline. While one is pending, the cached cart
+remains visible and Pay is disabled with the loading label. If no session or
+locker/confirmation hold is pending, the other form controls and Remove remain
+available; a revision-warning Retry is disabled while fetching. A request that
+never settles produces no timeout error or active Retry by itself. Removing
+the affected source, where another cart line remains, or reloading the document
+can leave that state. Other API calls retain their existing cancellation and
+timeout behavior.
+
+The page's other visible-form loading, price, delivery and payment conditions
+still apply. A failed refresh with cached data is not ready. The held
+continuation is invalidated in a layout effect when the page's committed request
+key or selected pickup-point code changes, readiness becomes false, or the
+component unmounts, before passive effects run. The single
+checkout uses its full purchase key, including the resolved return URL; the cart
+key includes its submitted request and return URL. Request keys compare their
+represented values, including the single checkout's normalized buyer address,
+not every raw input spelling. `pagehide` also ends the hold when the component
+survives in the back-forward cache. A new press after return may start checkout;
+the old lookup alone cannot. These are browser continuation guards, not
+server-side request deduplication or cancellation of a session already started.
+
+Returning with browser Back releases the checkout submission guard, including
+a free order. Identical repeated free single-product and cart requests, even
+with the same `inlineAttemptId`, currently create distinct consent captures,
+checkout snapshots, free fulfilment event IDs and orders. Free fulfilment is
+idempotent for a stored event ID, not for the browser attempt. The paid attempt
+repository advances its generation on each claim and fences provider sessions;
+its provider-only fields do not persist a free request's original result.
+There is no durable binding from a browser attempt to its original free result.
+Giving only the event a deterministic ID would not make the earlier consent,
+coupon and stock-reservation preparation idempotent.
 
 ## Sales links and order lines
 

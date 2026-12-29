@@ -116,6 +116,9 @@ export const server = setupServer(
   ),
 );
 
+export const publicOffer = (data: unknown) =>
+  http.get('*/api/public/offer', () => HttpResponse.json({ ok: true, data }));
+
 export const anonymousMe = () =>
   http.get('*/api/me', () =>
     HttpResponse.json({ ok: false, error: { code: 'unauthorized', message: 'Sign in' } }, { status: 401 }));

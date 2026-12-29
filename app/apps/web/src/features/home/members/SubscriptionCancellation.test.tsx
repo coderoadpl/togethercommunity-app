@@ -128,4 +128,25 @@ describe('Studio single-subscription cancellation', () => {
     expect(screen.queryByText(/Provider state: Payment overdue/u)).not.toBeInTheDocument();
     expect(writes).toBe(1); expect(h.previews()).toBe(1);
   });
+  it.each([1, 5, 20])('loads one local history per subscription for %s distinct rows without provider previews or writes', async (count) => {
+    const histories: string[] = []; let previews = 0; let writes = 0;
+    server.use(
+      http.get('/api/subscriptions/:subscriptionId/cancellations', ({ params }) => {
+        histories.push(String(params['subscriptionId']));
+        return HttpResponse.json({ ok: true, data: cancellationExampleHistory([]) });
+      }),
+      http.get('/api/subscriptions/:subscriptionId/cancel-preview', () => { previews += 1; return HttpResponse.error(); }),
+      http.post('/api/subscriptions/:subscriptionId/cancellations', () => { writes += 1; return HttpResponse.error(); }),
+    );
+    const ids = Array.from({ length: count }, (_, index) => `subscription-example-${index}`);
+    renderWithProviders(
+      <PanelContextProvider value={{ tenant: { id: 'workspace-example', slug: 'acme', name: 'Acme', staffRole: 'owner', memberId: null }, email: 'owner@example.test', emailVerified: true }}>
+        {ids.map((subscriptionId) => <SubscriptionCancellation key={subscriptionId} subscriptionId={subscriptionId} />)}
+      </PanelContextProvider>,
+    );
+    await waitFor(() => expect(histories).toHaveLength(count));
+    expect(new Set(histories)).toEqual(new Set(ids));
+    expect(await screen.findAllByText(/Product access shared with other purchases/u)).toHaveLength(count);
+    expect(previews).toBe(0); expect(writes).toBe(0);
+  });
 });

@@ -250,6 +250,43 @@ describe('getCreatorOnboarding', () => {
     if (result.ok) return;
     expect(result.error.code).toBe('tenant_not_found');
   });
+
+  it('uses onboardingState.findSignals when provided without listing full tenant collections', async () => {
+    const fail = async (): Promise<never> => {
+      throw new Error('full collection scan should not be invoked when findSignals is present');
+    };
+    const deps: OnboardingDeps = {
+      ...harness({ secrets: [stripeSecret()] }).deps,
+      products: { listByTenant: fail },
+      prices: { listActiveByProducts: fail },
+      courses: { list: fail },
+      lessons: { list: fail },
+      members: { listWithProductIds: fail },
+      onboardingState: {
+        findDismissedAt: fail,
+        findSignals: async () => ({
+          hasCourse: true,
+          hasLesson: false,
+          hasPublishedProduct: true,
+          hasProductWithActivePrice: true,
+          hasMember: true,
+          dismissedAt: NOW,
+        }),
+        dismiss: async () => undefined,
+      },
+    };
+    const result = await getCreatorOnboarding(ctx(), deps);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.dismissed).toBe(true);
+    expect(doneById(result.value.steps)).toEqual({
+      course_with_lesson: false,
+      product_with_price: true,
+      published_product: true,
+      first_member: true,
+      payments_configured: true,
+    });
+  });
 });
 
 describe('dismissCreatorOnboarding', () => {

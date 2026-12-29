@@ -12,7 +12,7 @@ export const getStorefrontCart = async (
 ): Promise<Result<StorefrontCart, AppError>> => {
   if (input.lines.length === 0) return ok(storefrontCart({ ...input, products: [] }));
   const { courses, lessons, products, prices, tenants, stock } = deps;
-  const offer = await getPublicOffer(tenant, { courses, lessons, products, prices, tenants, stock }, input.lines.map((line) => line.productId));
+  const offer = await getPublicOffer(tenant, { courses, lessons, products, prices, tenants, stock }, input.lines.map((line) => line.productId), 'standalone', { includePreviewLessons: false });
   if (!offer.ok) return offer;
   const source = storefrontCartSourceSchema.safeParse(offer.value.products);
   return source.success

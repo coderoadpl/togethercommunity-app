@@ -238,6 +238,24 @@ const ordersToCsv = (orders: OrderListItem[], refundedCents: ReadonlyMap<string,
     }),
   ].join('\n');
 
+const EXPORT_PAGE_SIZE = 100;
+
+export const listEveryOrder = async (
+  tenantId: string,
+  filters: Omit<OrderListQuery, 'page' | 'pageSize'>,
+  repository: Pick<OrderRepository, 'list' | 'listAll'>,
+): Promise<OrderListItem[]> => {
+  if (repository.listAll !== undefined) return repository.listAll(tenantId, filters);
+  const first = await repository.list(tenantId, { ...filters, page: 1, pageSize: EXPORT_PAGE_SIZE });
+  const orders = [...first.orders];
+  const pageCount = Math.ceil(first.total / EXPORT_PAGE_SIZE);
+  for (let page = 2; page <= pageCount; page += 1) {
+    const next = await repository.list(tenantId, { ...filters, page, pageSize: EXPORT_PAGE_SIZE });
+    orders.push(...next.orders);
+  }
+  return orders;
+};
+
 export const exportOrders = async (
   ctx: Ctx,
   query: unknown,
@@ -249,25 +267,11 @@ export const exportOrders = async (
   const parsed = exportOrdersQuerySchema.safeParse(query);
   if (!parsed.success) return err(validation('Invalid orders export query', parsed.error.flatten()));
 
-  const pageSize = 100;
-  const first = await deps.orders.list(tenant.value, {
-    mode: 'live',
-    page: 1,
-    pageSize,
+  const exportFilters = {
+    mode: 'live' as const,
     ...orderListFilters(parsed.data),
-  });
-  const pageCount = Math.ceil(first.total / pageSize);
-  const remaining = await Promise.all(
-    Array.from({ length: Math.max(0, pageCount - 1) }, (_value, index) =>
-      deps.orders.list(tenant.value, {
-        mode: 'live',
-        page: index + 2,
-        pageSize,
-        ...orderListFilters(parsed.data),
-      }),
-    ),
-  );
-  const orders = [...first.orders, ...remaining.flatMap((page) => page.orders)];
+  };
+  const orders = await listEveryOrder(tenant.value, exportFilters, deps.orders);
   const refundedCents = deps.staffRefunds === undefined
     ? new Map<string, number>()
     : await deps.staffRefunds.refundedCentsByOrder(tenant.value, orders.map((order) => order.id));

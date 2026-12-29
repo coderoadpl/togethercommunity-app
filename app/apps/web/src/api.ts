@@ -1,4 +1,5 @@
 import type { Language } from '#core/domain/index.js';
+import { subscriptionCancellationHistoryQuery, subscriptionCancelPreviewQuery, createSubscriptionCancellationMutation } from '#core/client/index.js';
 import { addBuyerNoteMutation, buyerTimelineQuery, buyerTimelineRevisionFilter, initialBuyerTimelineQuery, type BuyerTimelineScope } from '#core/client/index.js';
 import { metaCapiActions } from '#core/client/index.js';
 import { consumerSalesSummaryQuery, consumerSalesExportQuery } from '#core/client/index.js';
@@ -574,6 +575,9 @@ export const bindActions = (
   removeMember: removeMemberMutation(apiClient),
   memberGrants: (memberId: string) => memberGrantsQuery(apiClient, memberId),
   memberCommerce: (memberId: string) => memberCommerceQuery(apiClient, memberId),
+  subscriptionCancellationHistory: (id: string, before?: string) => subscriptionCancellationHistoryQuery(apiClient, id, before),
+  subscriptionCancelPreview: (id: string, selection: Parameters<typeof subscriptionCancelPreviewQuery>[2]) => subscriptionCancelPreviewQuery(apiClient, id, selection),
+  createSubscriptionCancellation: () => createSubscriptionCancellationMutation(apiClient),
   memberTimeline: (memberId: string) => memberTimelineQuery(apiClient, memberId),
   memberLearningSummary: (memberId: string) => memberLearningSummaryQuery(apiClient, memberId),
   resetMemberProgress: resetMemberProgressMutation(apiClient),

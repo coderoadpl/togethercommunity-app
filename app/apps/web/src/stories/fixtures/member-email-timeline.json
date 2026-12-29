@@ -1289,6 +1289,20 @@
         ]
       }
     },
+    "subscriptionCancellations:[\"subscription-studio-active-club\"]": {
+      "ok": true,
+      "value": {
+        "attempts": [],
+        "currentGrant": {
+          "expiresAt": "2026-08-10T12:00:00.000Z",
+          "id": "grant-studio-active-club",
+          "startsAt": "2026-06-11T12:00:00.000Z",
+          "state": "active"
+        },
+        "effectiveAttempt": null,
+        "nextCursor": null
+      }
+    },
     "unreadNotificationCount:[]": {
       "ok": true,
       "value": {

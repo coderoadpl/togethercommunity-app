@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { subscriptionCancellationRequestSchema, subscriptionCancellationResultSchema } from './subscription-cancellation.js';
 
 type MemberEventRegistry = Record<string, z.ZodTypeAny>;
 
@@ -7,6 +8,8 @@ export const defineMemberEventRegistry = <const TRegistry extends MemberEventReg
 ): TRegistry => registry;
 
 export const memberEventRegistry = defineMemberEventRegistry({
+  'subscription-cancellation-requested': subscriptionCancellationRequestSchema,
+  'subscription-cancellation-result': subscriptionCancellationResultSchema,
   'sign-in': z.object({}).strict(),
   banned: z.object({
     reason: z.string().nullable(),
@@ -139,7 +142,7 @@ export const memberEventSchema = createMemberEventSchema(memberEventRegistry);
 export const memberTimelineEventSchema = createMemberEventSchema(memberTimelineEventRegistry);
 
 export type MemberTimelineEvent = z.output<typeof memberTimelineEventSchema>;
-export type MemberTimelineSourceEvent = Exclude<MemberEvent, { type: 'email-sent' }> | Extract<MemberTimelineEvent, { type: 'email-sent' }>;
+export type MemberTimelineSourceEvent = Exclude<MemberEvent, { type: 'email-sent' | 'subscription-cancellation-requested' | 'subscription-cancellation-result' }> | Extract<MemberTimelineEvent, { type: 'email-sent' }>;
 
 export const memberBanEventSchema = createMemberEventSchema({
   banned: memberEventRegistry.banned,

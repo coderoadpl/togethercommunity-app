@@ -1,4 +1,6 @@
 export * from './context.js';
+export * from './subscription-cancellation-ports.js';
+export * from './usecases/subscription-cancellation.js';
 export { buildCheckoutConsentCapture, resolveCheckoutInvoiceRequest } from './checkout-consent-capture.js';
 export * from './authorize.js';
 export * from './ports.js';

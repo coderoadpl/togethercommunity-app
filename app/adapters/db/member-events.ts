@@ -177,6 +177,7 @@ const memberTimeline = async (db: Db, tenantId: string, memberId: string): Promi
     const parsed = memberEventSchema.safeParse(row);
     if (!parsed.success) return [];
     const event = parsed.data;
+    if (event.type === 'subscription-cancellation-requested' || event.type === 'subscription-cancellation-result') return [];
     if (event.type !== 'email-sent') return [event];
     const send = event.payload.mailKind === 'transactional' ? transactional : marketing;
     if (send !== null && send.ownerRecordedAt !== null) {

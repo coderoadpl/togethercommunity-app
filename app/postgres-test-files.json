@@ -170,6 +170,7 @@
   "adapters/db/storage-references.test.ts",
   "adapters/db/stripe-webhook-adjustment.integration.test.ts",
   "adapters/db/subscription-adoption.test.ts",
+  "adapters/db/subscription-cancellations.integration.test.ts",
   "adapters/db/surface-assignment-migration.test.ts",
   "adapters/db/surveys.integration.test.ts",
   "adapters/db/telemetry-delivery.test.ts",

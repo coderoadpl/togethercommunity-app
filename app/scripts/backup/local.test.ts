@@ -6,7 +6,6 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
-import { z } from 'zod';
 
 import { BackupFailure, METADATA_LIMIT } from './contracts.js';
 import type { LocalEffects } from './contracts.js';
@@ -92,11 +91,7 @@ process.stdout.write(JSON.stringify([JSON.parse(psql), JSON.parse(age)]) + '\\n'
   const baseEnv = { HOME: work, TMPDIR: work, LANG: 'C.UTF-8', ...macOsRuntimeEnvironment };
   expect(stderr).toBe('');
   expect(stdout.trimEnd().split('\n')).toHaveLength(1);
-  const children = z.array(z.object({ env: z.record(z.string()), args: z.array(z.string()) }).strict()).parse(JSON.parse(stdout));
-  if (process.platform === 'darwin') {
-    for (const child of children) delete child.env['__CF_USER_TEXT_ENCODING'];
-  }
-  expect(children).toEqual([
+  expect(JSON.parse(stdout)).toEqual([
     { env: {
       ...baseEnv, LC_ALL: 'C', PGHOST: 'db.example.invalid', PGPORT: '5432', PGUSER: 'backup_reader', PGDATABASE: 'example', PGPASSWORD: 'fake-password',
       PGPASSFILE: '/dev/null', PGGSSENCMODE: 'disable', PGCONNECT_TIMEOUT: '15', PGSSLMODE: 'verify-full',

@@ -80,14 +80,30 @@ describe('lesson heading ids', () => {
   });
 
   it('normalizes 200,000-character inputs in linear time', () => {
-    const longHyphens = `a${'-'.repeat(199_998)}a`;
-    const longCombining = `a${'\u0301\u0327'.repeat(100_000)}b`;
+    const buildInputs = (length: number): [string, string] => [
+      `a${'-'.repeat(length - 2)}a`,
+      `a${'\u0301\u0327'.repeat(length / 2)}b`,
+    ];
+    const small = buildInputs(50_000);
+    const large = buildInputs(200_000);
 
-    const start = performance.now();
-    const result = headingIds([longHyphens, longCombining]);
-    const elapsedMs = performance.now() - start;
+    expect(headingIds(small)).toEqual(['a-a', 'ab']);
+    expect(headingIds(large)).toEqual(['a-a', 'ab']);
 
-    expect(result).toEqual(['a-a', 'ab']);
-    expect(elapsedMs).toBeLessThan(100);
+    const measureMs = (inputs: readonly string[]): number => {
+      const samples: number[] = [];
+      for (let sample = 0; sample < 3; sample += 1) {
+        const start = performance.now();
+        for (let iteration = 0; iteration < 5; iteration += 1) {
+          headingIds(inputs);
+        }
+        samples.push(performance.now() - start);
+      }
+      return Math.min(...samples);
+    };
+
+    const smallMs = measureMs(small);
+    const largeMs = measureMs(large);
+    expect(largeMs).toBeLessThan(Math.max(smallMs, 0.5) * 10);
   });
 });

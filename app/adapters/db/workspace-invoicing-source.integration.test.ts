@@ -755,19 +755,23 @@ describe('organization invoicing over the database', () => {
       evidence: [], flags: [], manualReasons: [], legalBasis: [],
     }));
     const dependencies = invoiceDeps();
+    let orderLockHeld = false;
     let lockHeld = false;
     const originalLock = dependencies.invoices.withInvoiceOrderLock;
     if (originalLock === undefined) throw new Error('Missing order lock');
     dependencies.invoices.withInvoiceOrderLock = (workspace, orderId, work) => originalLock(workspace, orderId, async (locked) => {
-      if (locked.crossBorder === undefined) throw new Error('Missing transaction-bound VAT repositories');
-      const bound = locked.crossBorder.decisions;
-      return work({ ...locked, crossBorder: { ...locked.crossBorder, decisions: {
-        ...bound,
-        withOssThresholdLock: async (scopedWorkspace, mode, callback) => bound.withOssThresholdLock(scopedWorkspace, mode, async () => {
-          lockHeld = true;
-          try { return await callback(); } finally { lockHeld = false; }
-        }),
-      } } });
+      orderLockHeld = true;
+      try {
+        if (locked.crossBorder === undefined) throw new Error('Missing transaction-bound VAT repositories');
+        const bound = locked.crossBorder.decisions;
+        return await work({ ...locked, crossBorder: { ...locked.crossBorder, decisions: {
+          ...bound,
+          withOssThresholdLock: async (scopedWorkspace, mode, callback) => bound.withOssThresholdLock(scopedWorkspace, mode, async () => {
+            lockHeld = true;
+            try { return await callback(); } finally { lockHeld = false; }
+          }),
+        } } });
+      } finally { orderLockHeld = false; }
     });
     let viesCalls = 0;
     let entered = () => {};
@@ -781,7 +785,7 @@ describe('organization invoicing over the database', () => {
       settings: createTenantRepository(db), decisions, exchangeRates: { midRateBefore: unexpectedTransport },
       vies: { checkVatNumber: async () => {
         viesCalls += 1;
-        if (lockHeld) throw new Error('VIES was called while the OSS lock was held');
+        if (orderLockHeld || lockHeld) throw new Error('VIES was called while an invoice lock was held');
         if (viesCalls === 2) { entered(); await releaseSecondVies; }
         return validConsultation;
       } },

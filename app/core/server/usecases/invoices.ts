@@ -443,10 +443,17 @@ const requesterNipFor = (tenantId: string, order: OrderListItem, effective: Effe
   return credentials.ok ? credentials.value.contextNip : null;
 };
 
+interface ViesLookup {
+  billingCountry: string;
+  euVatId: string;
+  companyName: string | null;
+}
+
 interface CrossBorderContextResult {
   context: CrossBorderContext | null;
   bypassedConfirmedBusiness: boolean;
   recheckExposure: boolean;
+  viesLookup: ViesLookup | null;
 }
 
 const readCrossBorderContext = async (
@@ -469,10 +476,10 @@ const readVatDecisionContext = async (
   crossBorder: InvoiceCrossBorderDeps | null,
   requesterNip: string | null,
 ): Promise<CrossBorderContextResult> => {
-  if (crossBorder === null) return { context: null, bypassedConfirmedBusiness: false, recheckExposure: false };
+  if (crossBorder === null) return { context: null, bypassedConfirmedBusiness: false, recheckExposure: false, viesLookup: null };
   const stored = await crossBorder.decisions.findByOrder(tenantId, order.id);
   if (stored === null && !needsVatDecision(order)) {
-    return { context: null, bypassedConfirmedBusiness: false, recheckExposure: false };
+    return { context: null, bypassedConfirmedBusiness: false, recheckExposure: false, viesLookup: null };
   }
   const workspace = await crossBorder.settings.findSettings(tenantId);
   const settings = crossBorderSettingsOf(workspace);
@@ -486,31 +493,39 @@ const readVatDecisionContext = async (
     deps: crossBorder,
   };
   if (settings.enabled || stored !== null) {
-    return { context, bypassedConfirmedBusiness: false, recheckExposure: false };
+    return { context, bypassedConfirmedBusiness: false, recheckExposure: false, viesLookup: null };
   }
   if (settings.destinationTaxationChosen && destinationChoiceCovers(order, settings, await crossBorder.decisions.firstDestinationChoiceSaleDate(tenantId))) {
-    return { context, bypassedConfirmedBusiness: false, recheckExposure: false };
+    return { context, bypassedConfirmedBusiness: false, recheckExposure: false, viesLookup: null };
   }
   const taxPointDate = warsawCalendarDate(order.paidAt ?? order.createdAt);
   if (taxPointDate < OSS_REGISTRATION_IMPLIES_CHOICE_FROM || !potentialThresholdConsumerSale(order, settings)) {
-    return { context: null, bypassedConfirmedBusiness: false, recheckExposure: false };
+    return { context: null, bypassedConfirmedBusiness: false, recheckExposure: false, viesLookup: null };
   }
   if (!await crossBorder.decisions.hasOssRegistrationExposure(tenantId, order.mode ?? 'live')) {
-    return { context: null, bypassedConfirmedBusiness: false, recheckExposure: true };
+    return { context: null, bypassedConfirmedBusiness: false, recheckExposure: true, viesLookup: null };
   }
   const billing = effectiveInvoiceBilling(order);
+  const billingCountry = billing?.country.trim().toUpperCase() ?? null;
   const euVatId = order.billingCorrection == null ? order.billing?.euVatId : undefined;
-  if (euVatId === undefined || countryForVatPrefix(euVatId.slice(0, 2)) !== billing?.country.toUpperCase()) {
-    return { context, bypassedConfirmedBusiness: false, recheckExposure: false };
+  if (billing === null || euVatId === undefined || billingCountry === null || countryForVatPrefix(euVatId.slice(0, 2)) !== billingCountry) {
+    return { context, bypassedConfirmedBusiness: false, recheckExposure: false, viesLookup: null };
   }
+  const companyName = billing.companyName.trim() || null;
+  const viesLookup = { billingCountry, euVatId, companyName };
   const consultation = await crossBorder.vies.checkVatNumber({ prefix: euVatId.slice(0, 2), number: euVatId.slice(2), requesterNip });
-  if (viesConfirmsBusinessBuyer(consultation, billing?.companyName.trim() || null)) {
-    return { context: null, bypassedConfirmedBusiness: true, recheckExposure: false };
+  if (viesConfirmsBusinessBuyer(consultation, companyName)) {
+    return { context: null, bypassedConfirmedBusiness: true, recheckExposure: false, viesLookup };
   }
-  return { context, bypassedConfirmedBusiness: false, recheckExposure: false };
+  return { context, bypassedConfirmedBusiness: false, recheckExposure: false, viesLookup };
 };
 
 const vatDecisionChanged = (message: string) => appError('conflict', message, { reason: 'vat_decision_changed' });
+
+const viesLookupMatchesBilling = (lookup: ViesLookup, billing: BillingData | null, euVatId: string | undefined): boolean =>
+  lookup.billingCountry === (billing?.country.trim().toUpperCase() ?? null)
+  && lookup.euVatId === (euVatId ?? null)
+  && lookup.companyName === (billing?.companyName.trim() || null);
 
 const crossBorderInvoice = (
   order: OrderListItem,
@@ -548,6 +563,8 @@ const issueKsef = async (
   billing: BillingData | null,
   deps: InvoiceDeps,
   configuration: KsefInvoiceConfiguration,
+  crossBorderResult: CrossBorderContextResult,
+  lockedEuVatId: string | undefined,
   actorId?: string,
 ): Promise<Result<Invoice, AppError>> => {
   if (deps.ksef === undefined || deps.invoices.createFrozenKsef === undefined) {
@@ -557,9 +574,12 @@ const issueKsef = async (
   const existing = await deps.invoices.findCurrentByOrder(tenantId, order.id);
   if (existing !== null && existing.provider !== 'ksef') return ok(existing);
   if (existing !== null && (existing.ksef?.state !== 'held' || actorId === undefined)) return ok(existing);
-  const requesterNip = configuration.credentials.ok ? configuration.credentials.value.contextNip : null;
-  const crossBorderResult = await readCrossBorderContext(tenantId, order, deps.crossBorder, requesterNip);
-  const crossBorderOrder = crossBorderResult.context;
+  const crossBorderOrder = crossBorderResult.context === null
+    ? null
+    : { ...crossBorderResult.context, deps: deps.crossBorder ?? crossBorderResult.context.deps };
+  if (crossBorderResult.viesLookup !== null && !viesLookupMatchesBilling(crossBorderResult.viesLookup, billing, lockedEuVatId)) {
+    return err(vatDecisionChanged('Billing details changed during invoice creation; retry.'));
+  }
   const checked = checkKsefInvoice(order, billing, configuration, crossBorderOrder !== null);
   if (!checked.ok) {
     if (checked.reason === 'incomplete_billing') {
@@ -792,6 +812,8 @@ const issue = async (
   const configuration = prepareKsefInvoice(tenantId, order, deps, effective);
   const decided = await decidedForIssue(tenantId, order, deps, effective);
   if (!decided.ok) return decided;
+  const requesterNip = requesterNipFor(tenantId, order, effective, deps.secretCrypto);
+  const crossBorderResult = await readCrossBorderContext(tenantId, order, deps.crossBorder, requesterNip);
   if (deps.invoices.withInvoiceOrderLock !== undefined && deps.ksef !== undefined) {
     const ksef = deps.ksef;
     return deps.invoices.withInvoiceOrderLock(tenantId, order.id, async (locked) => {
@@ -799,10 +821,12 @@ const issue = async (
       return issueKsef(tenantId, order, effectiveInvoiceBilling(locked.order), {
         ...deps, invoices: locked.invoices, ksef: { ...ksef, numbers: locked.numbers },
         crossBorder: deps.crossBorder === null || locked.crossBorder === undefined ? deps.crossBorder : { ...deps.crossBorder, ...locked.crossBorder },
-      }, configuration);
+      }, configuration, crossBorderResult,
+      locked.order.billingCorrection == null ? locked.order.billing?.euVatId : undefined);
     });
   }
-  return issueKsef(tenantId, order, effectiveInvoiceBilling(order), deps, configuration);
+  return issueKsef(tenantId, order, effectiveInvoiceBilling(order), deps, configuration, crossBorderResult,
+    order.billingCorrection == null ? order.billing?.euVatId : undefined);
 };
 
 export const downloadInvoice = async (
@@ -1098,6 +1122,8 @@ export const sendInvoice = async (
   const configuration = prepareKsefInvoice(tenant.value, order, deps, effective);
   const decided = await decidedForIssue(tenant.value, order, deps, effective);
   if (!decided.ok) return decided;
+  const requesterNip = requesterNipFor(tenant.value, order, effective, deps.secretCrypto);
+  const crossBorderResult = await readCrossBorderContext(tenant.value, order, deps.crossBorder, requesterNip);
   return deps.invoices.withInvoiceOrderLock(tenant.value, orderId, async (locked) => {
     if (locked.order === null) return err(notFound('Order was not found'));
     const invoice = await locked.invoices.findCurrentByOrder(tenant.value, orderId);
@@ -1106,7 +1132,8 @@ export const sendInvoice = async (
     return issueKsef(tenant.value, order, effectiveInvoiceBilling(locked.order), {
       ...deps, invoices: locked.invoices, ksef: { ...ksef, numbers: locked.numbers },
       crossBorder: deps.crossBorder === null || locked.crossBorder === undefined ? deps.crossBorder : { ...deps.crossBorder, ...locked.crossBorder },
-    }, configuration, ctx.identity.userId);
+    }, configuration, crossBorderResult,
+      locked.order.billingCorrection == null ? locked.order.billing?.euVatId : undefined, ctx.identity.userId);
   });
 };
 

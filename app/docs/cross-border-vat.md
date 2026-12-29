@@ -471,9 +471,10 @@ not in the table because sales to Polish buyers are domestic.
   decision lookups happen between them, with no transaction or lock open.
   Before freezing a new KSeF XML, issuing also holds the same workspace/mode
   lock across a final database-only exposure check and the frozen-invoice write.
-  VIES is consulted before that lock is acquired; it is never called while the
-  workspace/mode lock is held. If a decision became necessary, the attempt
-  refuses with `vat_decision_changed` and must retry. The disabled-handling VIES
+  VIES is consulted before the invoice order lock and the workspace/mode lock
+  are acquired; it is never called while either lock is held. If a decision
+  became necessary, the attempt refuses with `vat_decision_changed` and must
+  retry. The disabled-handling VIES
   checks use the NIP of the same KSeF configuration as the decision; they do not
   establish business status with a different requester.
   A stored `decided` or `manual` row is never replaced; a `pending` row is

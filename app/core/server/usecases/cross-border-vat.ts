@@ -26,11 +26,13 @@ import {
 import { registrationImpliesDestinationChoice } from '#core/domain/cross-border-settings.js';
 import {
   OSS_THRESHOLD_PLN_CENTS,
+  EU_STATES_OUTSIDE_POLAND,
   countryForVatPrefix,
   decideOrderVat,
   laterSaleDecidedFirst,
   listedLaterSales,
   orderCountsTowardThreshold,
+  orderMayCountAtUnknownPlace,
   ossThresholdExceeded,
   supplyKindOf,
   type ManualHandlingReason,
@@ -165,6 +167,19 @@ const decisionLines = (
     productVat: lineProductVat(line, workspaceVat),
     grossCents: amounts[index] ?? 0,
   }));
+};
+
+const thresholdDestinations: ReadonlySet<string> = new Set(EU_STATES_OUTSIDE_POLAND);
+
+export const potentialThresholdConsumerSale = (order: CrossBorderOrder, settings: CrossBorderVatSettings): boolean => {
+  if (effectiveInvoiceBilling(order)?.nip != null) return false;
+  const buyerCountry = orderBuyerCountry(order);
+  const deliveryCountry = orderDeliveryCountry(order);
+  return decisionLines(order, settings, null).some((line) => {
+    if (line.grossCents <= 0 || line.supplyKind === 'virtual_education') return false;
+    const place = line.supplyKind === 'goods' ? deliveryCountry : buyerCountry;
+    return place === null || thresholdDestinations.has(place);
+  });
 };
 
 const cardCountry = async (order: CrossBorderOrder, tenantId: string, reader: PaymentCountryReader | undefined): Promise<string | null> => {
@@ -338,8 +353,7 @@ const mayCountTowardThreshold = (facts: DecisionFacts): boolean =>
   orderCountsTowardThreshold({ buyerCountry: facts.buyerCountry, deliveryCountry: facts.deliveryCountry, cardCountry: facts.card, lines: facts.lines, business: false });
 
 const mayCountAtUnknownPlace = (facts: DecisionFacts): boolean =>
-  facts.buyerCountry === null && facts.deliveryCountry === null && facts.card === null
-  && facts.lines.some((line) => line.supplyKind !== 'virtual_education');
+  orderMayCountAtUnknownPlace({ ...facts, cardCountry: facts.card });
 
 const unsupportedCurrencyDecision = (input: DecideOrderVatInput, facts: DecisionFacts, totals: OssThresholdTotals, now: string): OrderVatDecision => {
   const mayCount = mayCountAtUnknownPlace(facts) || mayCountTowardThreshold(facts);
@@ -389,7 +403,7 @@ const computeDecision = (
     pendingReason: null,
     exchangeRate: facts.rate.ok ? facts.rate.value : null,
     lines: (result.lines ?? []).map((line, index) => ({ index, ...line })),
-    thresholdNetPlnCents: result.thresholdNetPlnCents,
+    thresholdNetPlnCents: mayCountAtUnknownPlace(facts) ? null : result.thresholdNetPlnCents,
     thresholdExceeded: result.thresholdExceeded,
     destinationTaxation: result.destinationTaxation,
     vies: facts.vies,
@@ -410,7 +424,7 @@ const notPaid = () => appError('conflict', 'A VAT decision is taken only for a p
 const withRecordedElection = (input: DecideOrderVatInput, stored: OrderVatDecision | null): DecideOrderVatInput =>
   stored === null ? input : { ...input, settings: stored.settings, sellerVatExempt: stored.sellerVatExempt };
 
-const sameElection = (a: Pick<OrderVatDecision, 'settings' | 'sellerVatExempt'>, b: Pick<DecideOrderVatInput, 'settings' | 'sellerVatExempt'>): boolean =>
+export const sameElection = (a: Pick<OrderVatDecision, 'settings' | 'sellerVatExempt'>, b: Pick<DecideOrderVatInput, 'settings' | 'sellerVatExempt'>): boolean =>
   a.sellerVatExempt === b.sellerVatExempt && crossBorderVatSettingsSchema.keyof().options.every((key) => a.settings[key] === b.settings[key]);
 
 const unchangedPending = (stored: OrderVatDecision | null, computed: Result<OrderVatDecision, AppError>): stored is OrderVatDecision =>
@@ -431,7 +445,7 @@ const reserveElection = async (input: DecideOrderVatInput, deps: CrossBorderVatD
   const { tenantId, order } = input;
   const facts = orderFactsOf(order);
   const { taxPointDate, taxYear, mode } = facts;
-  return deps.decisions.decide(tenantId, { orderId: order.id, taxPointDate, taxYear, mode }, (locked) =>
+  return deps.decisions.decide(tenantId, { orderId: order.id, taxPointDate, taxYear, mode, readThresholdTotals: false }, (locked) =>
     settledUnderLock(locked, order) ?? ok(locked.stored ?? pendingOutsideThreshold(input, facts, deps.clock.nowIso(), null)));
 };
 

@@ -12,7 +12,7 @@ import {
 } from '#core/domain/index.js';
 import type { OrderVatDecision, ViesConsultation } from '#core/domain/cross-border-vat.js';
 
-import type { InvoiceExchangeRatePort, LedgerPosition, OssThresholdTotals, ViesPort } from '../cross-border-ports.js';
+import { emptyOssThresholdTotals, type InvoiceExchangeRatePort, type LedgerPosition, type OssThresholdTotals, type ViesPort } from '../cross-border-ports.js';
 import { EMPTY_THRESHOLD_TOTALS, createOrderVatDecisionsFake } from '../testing/order-vat-decisions-fake.js';
 import {
   decideStoredOrderVat,
@@ -21,6 +21,7 @@ import {
   needsVatDecision,
   previewOrderVat,
   storedDecisionGate,
+  sameElection,
   type CrossBorderOrder,
 } from './cross-border-vat.js';
 
@@ -137,6 +138,32 @@ const harness = (options: {
     setRateOnlyFor: (taxPointDate: string) => { rateAvailable = (date) => date === taxPointDate; },
   };
 };
+
+describe('emptyOssThresholdTotals', () => {
+  it('does not share mutable later-sale identifiers between reservations', () => {
+    const first = emptyOssThresholdTotals();
+    const second = emptyOssThresholdTotals();
+    first.laterPolishVatOrderIds.push('reported-sale');
+    expect(second.laterPolishVatOrderIds).toEqual([]);
+    expect(emptyOssThresholdTotals().laterPolishVatOrderIds).toEqual([]);
+  });
+});
+
+describe('sameElection', () => {
+  const election = { settings: enabled, sellerVatExempt: false };
+  it('compares values rather than the order in which fields were stored', () => {
+    expect(sameElection(election, { sellerVatExempt: false, settings: { vatUeRegistered: true, courseSupplyClassification: 'electronic_service', ossRegistered: true, destinationTaxationChosen: false, enabled: true } })).toBe(true);
+  });
+  it.each([
+    { enabled: false }, { destinationTaxationChosen: true }, { ossRegistered: false },
+    { courseSupplyClassification: 'virtual_education' }, { vatUeRegistered: false },
+  ] as const)('rejects a changed election field %j', (patch) => {
+    expect(sameElection(election, { ...election, settings: { ...enabled, ...patch } })).toBe(false);
+  });
+  it('rejects a changed exemption state', () => {
+    expect(sameElection(election, { ...election, sellerVatExempt: true })).toBe(false);
+  });
+});
 
 describe('decideStoredOrderVat', () => {
   it('keeps Polish VAT below the threshold and records two matching pieces of location evidence', async () => {

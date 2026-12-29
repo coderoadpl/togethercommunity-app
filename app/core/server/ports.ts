@@ -1,3 +1,4 @@
+import type { OrderVatDecisionRepository } from './cross-border-ports.js';
 import type { CancellationProviderOutcome, CancellationTiming } from '../domain/subscription-cancellation.js';
 import type { SubscriptionCancellationProvider } from './subscription-cancellation-ports.js';
 import type { EmailSendError, EmailSendFailure } from '../domain/email-send-failure.js';
@@ -1863,6 +1864,7 @@ export interface LockedInvoiceOrder {
   order: Pick<OrderListItem, 'status' | 'billing' | 'billingCorrection'> | null;
   invoices: InvoiceRepository;
   numbers: KsefNumberRepository;
+  crossBorder?: { decisions: OrderVatDecisionRepository; settings: Pick<TenantRepository, 'findSettings'> };
   listInvoiceRecords(tenantId: string): Promise<Invoice[]>;
   writeBillingCorrection(tenantId: string, billing: BillingData): Promise<void>;
   lockInvoicingSource?(tenantId: string, expectedSource: InvoicingSource): Promise<'ok' | 'configuration_changed' | 'organization_suspended'>;

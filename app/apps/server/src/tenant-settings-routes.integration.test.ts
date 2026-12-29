@@ -115,6 +115,14 @@ describe('seller settings over HTTP', () => {
     expect(await readSettings()).toMatchObject({ ...newerSeller, invoiceSellerAddress: 'Example Street 2' });
   });
 
+  it('returns normalized VAT fields in the save response, matching a fresh read', async () => {
+    const response = await saveSettings({ invoiceVatMode: 'exempt', invoiceVatRatePercent: 23, invoiceExemptionBasisKind: 'other_statute', invoiceExemptionBasis: 'Example Act, section 1' });
+    expect(response.status).toBe(200);
+    const saved = z.object({ data: z.object({ settings: z.record(z.string(), z.unknown()) }) }).parse(await response.json()).data.settings;
+    expect(saved).toMatchObject({ invoiceVatMode: 'exempt', invoiceVatRatePercent: null, invoiceExemptionBasisKind: 'other_statute', invoiceExemptionBasis: 'Example Act, section 1' });
+    expect(await readSettings()).toMatchObject(saved);
+  });
+
   it('replaces every field when the complete set is sent', async () => {
     expect((await saveSettings(newerSeller)).status).toBe(200);
 

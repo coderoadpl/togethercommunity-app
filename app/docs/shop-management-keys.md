@@ -490,7 +490,11 @@ not say that the handler refused. Reads (`GET`) write no row; they are
 attributed in request telemetry only.
 
 A history row stores the key id as plain text and is never deleted with its
-key, so the history of a revoked or purged key stays readable. It goes away only
+key, so a direct workspace owner can still read the history of a revoked or
+purged key. An organization-derived owner can read only events whose key is
+still stored in this workspace's shop management key table, including revoked
+keys; application-key events and purged-key history are not included. The same
+filter applies to page cursors. The stored history goes away only
 with the workspace itself: a retention job for `shop_management_key_events` is a
 follow-up and does not exist yet. The rate limits bound its growth per key: a
 key makes at most 10,000 requests a day, so it adds at most 10,000 `request`

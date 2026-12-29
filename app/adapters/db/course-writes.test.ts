@@ -594,7 +594,7 @@ describe('lesson deletion and product edits decide on the row they lock', () => 
     const committedMeanwhile: AccessItem[] = [{ level: 'course', courseId: 'first-grant' }];
     const result = await whileRowLocked(
       { table: 'products', tenantId: ACME, id: 'replaced-product' },
-      () => updateProductAccessItems(staff(ACME), { id: 'replaced-product', accessItems: [{ level: 'course', courseId: 'second-grant' }] }, { ...deps(), lessons: createCourseLessonRepository(database.db) }),
+      () => updateProductAccessItems(staff(ACME), { id: 'replaced-product', accessItems: [{ level: 'course', courseId: 'second-grant' }] }, { ...deps(), lessons: createCourseLessonRepository(database.db), checkoutConsentDefinitions: { findById: async () => null } }),
       async (holder) => {
         await holder.query('UPDATE products SET access_items = $1::jsonb WHERE tenant_id = $2 AND id = $3', [JSON.stringify(committedMeanwhile), ACME, 'replaced-product']);
       },

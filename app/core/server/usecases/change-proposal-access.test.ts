@@ -278,7 +278,7 @@ describe('proposing what a product grants', () => {
     const direct = keyCtx('direct');
     expect(await h.submit({ id: 'product-guide', accessItems: ADVANCED }, direct)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
     const live = await h.transaction.run(TENANT, async ({ repositories }) =>
-      updateProductAccessItems(direct, { id: 'product-guide', accessItems: ADVANCED }, { ...repositories, ids: h.deps.ids, clock: h.deps.clock }));
+      updateProductAccessItems(direct, { id: 'product-guide', accessItems: ADVANCED }, { ...repositories, ids: h.deps.ids, clock: h.deps.clock, checkoutConsentDefinitions: { findById: async () => null } }));
     expect(live).toMatchObject({ ok: false, error: { code: 'forbidden' } });
     expect(accessOf(h, 'product-guide')).toEqual([{ level: 'course', courseId: 'course-intro' }]);
   });

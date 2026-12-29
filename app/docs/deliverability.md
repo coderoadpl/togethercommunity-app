@@ -407,7 +407,19 @@ Pending and explicitly throttled requests can be retried under a fenced lease. T
 ambiguous transport failure becomes `uncertain`; it is never automatically resent. Signed provider
 feedback, including the SES `Send` event, can reconcile that state through the stable
 `together-send-id` SES tag, also after the message was closed as failed. API campaign keys remain
-reusable across separate automation steps.
+reusable across separate automation steps. Before starting or reusing an API campaign,
+Together checks that every requested consent definition belongs to the workspace.
+An unknown definition returns `404 Consent definition was not found` without creating
+any campaign; archived definitions retain their per-recipient result.
+
+The dispatcher and API sends refresh account quotas when the stored snapshot is
+at least 15 minutes old or has never been refreshed. This is a freshness threshold,
+not a provider-call lock: simultaneous stale reads can both call the provider.
+A refresh updates only the four quota fields and sandbox flag while the effective
+transport source, SES state fingerprint and sender identity still match the
+snapshot. Concurrent sender-name, reply-address and footer edits are preserved.
+A changed configuration skips persistence without stopping scheduled dispatch;
+an API send returns a configuration conflict so its caller can retry.
 
 SES send errors are classified before the worker decides what to do:
 

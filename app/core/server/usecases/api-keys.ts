@@ -3,6 +3,7 @@ import {
   err,
   IMPORT_API_KEY_MAX_LIFETIME_MS,
   isImportApiKeyScope,
+  isReservedTenantApiKeyName,
   notFound,
   ok,
   toTenantApiKeyPublic,
@@ -70,6 +71,9 @@ export const createTenantApiKey = async (
     return err(validation('Import API key expiry cannot exceed 30 days'));
   }
 
+  if (isReservedTenantApiKeyName(parsed.data.name)) {
+    return err(validation('This API key name is reserved for platform messages', { reason: 'api_key_name_reserved' }));
+  }
   const secret = deps.apiKeyCrypto.generateSecret();
   const apiKey: TenantApiKey = {
     id: deps.ids.nextId(),
@@ -81,7 +85,9 @@ export const createTenantApiKey = async (
     expiresAt,
     revokedAt: null,
   };
-  await deps.tenantApiKeys.create(tenant.value, apiKey);
+  if (!await deps.tenantApiKeys.create(tenant.value, apiKey)) {
+    return err(validation('An active API key already uses this name', { reason: 'api_key_name_in_use' }));
+  }
   return ok({ apiKey: toTenantApiKeyPublic(apiKey), secret });
 };
 

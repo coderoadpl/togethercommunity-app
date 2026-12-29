@@ -3182,7 +3182,9 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     if (!parsed.success) {
       return respond(err(validation('Invalid product access items payload', parsed.error.flatten())));
     }
-    const result = await updateProductAccessItems(ctxOf(c), parsed.data, deps);
+    const result = await updateProductAccessItems(ctxOf(c), parsed.data, {
+      ...deps, checkoutConsentDefinitions: deps.marketing?.definitions ?? { findById: async () => null },
+    });
     return respond(
       result.ok ? ok({ product: result.value }) : result,
       result.ok ? {} : { headers: retryAfterHeaders(result.error) },
@@ -3562,7 +3564,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       await createCoupon(
         ctxOf(c),
         parsed.data,
-        { coupons: deps.coupons, ids: deps.ids, clock: deps.clock },
+        { coupons: deps.coupons, products: deps.products, ids: deps.ids, clock: deps.clock },
       ),
     );
   });

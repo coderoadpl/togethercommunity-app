@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { Coupon, Identity } from '#core/domain/index.js';
+import { productSchema, type Coupon, type Identity, type Product } from '#core/domain/index.js';
 
 import type { CouponManagementRepository } from '../ports.js';
 import { archiveCoupon, createCoupon } from './coupon-management.js';
@@ -44,7 +44,12 @@ const baseCoupon: Coupon = {
   createdAt: '1998-07-27T12:00:00.000Z',
 };
 
-const harness = () => {
+const product = (id: string, tenantId: string): Product => productSchema.parse({
+  id, tenantId, type: 'course', slug: id, title: 'Example product', description: '', coverUrl: null,
+  priceCents: 1000, currency: 'PLN', published: true, accessItems: [], legacyId: null, createdAt: baseCoupon.createdAt,
+});
+
+const harness = (rows: Product[] = []) => {
   const created: Coupon[] = [];
   const events: string[] = [];
   const repository: CouponManagementRepository = {
@@ -61,10 +66,35 @@ const harness = () => {
     },
     cacheStripeIds: async () => null,
   };
-  return { repository, created, events };
+  const lookups: string[] = [];
+  const products = { findById: async (tenantId: string, id: string) => {
+    lookups.push(id);
+    return rows.find((row) => row.id === id && row.tenantId === tenantId) ?? null;
+  } };
+  return { repository, created, events, products, lookups };
 };
 
 describe('coupon management', () => {
+  it.each(['foreign', 'unknown'])('requires scoped coupon products to belong to the workspace (%s)', async (id) => {
+    const h = harness([product('foreign', 'other-workspace')]);
+    const deps = { coupons: h.repository, products: h.products, ids: { nextId: () => 'unused' }, clock: { nowIso: () => baseCoupon.createdAt } };
+    expect(await createCoupon({ identity }, {
+      code: 'EXAMPLE', kind: 'percent', value: 10, scope: { kind: 'products', productIds: [id] }, appliesTo: 'both',
+    }, deps)).toEqual({ ok: false, error: { code: 'not_found', message: 'Product not found' } });
+    expect(h.created).toEqual([]);
+    expect(h.events).toEqual([]);
+  });
+
+  it('checks each distinct product once while keeping product-scoped coupons available', async () => {
+    const h = harness([product('example', 'tenant-1')]);
+    const deps = { coupons: h.repository, products: h.products, ids: { nextId: () => 'id' }, clock: { nowIso: () => baseCoupon.createdAt } };
+    expect((await createCoupon({ identity }, {
+      code: 'EXAMPLE', kind: 'percent', value: 10, scope: { kind: 'products', productIds: ['example', 'example'] }, appliesTo: 'both',
+    }, deps)).ok).toBe(true);
+    expect(h.lookups).toEqual(['example']);
+    expect(h.created).toHaveLength(1);
+  });
+
   it('creates normalized coupons and an append-only lifecycle event', async () => {
     const h = harness();
     const result = await createCoupon(
@@ -79,6 +109,7 @@ describe('coupon management', () => {
       },
       {
         coupons: h.repository,
+        products: h.products,
         ids: { nextId: () => (h.created.length === 0 ? 'coupon-1' : 'event-1') },
         clock: { nowIso: () => '1998-07-27T12:00:00.000Z' },
       },
@@ -104,6 +135,7 @@ describe('coupon management', () => {
       },
       {
         coupons: h.repository,
+        products: h.products,
         ids: { nextId: () => 'unused' },
         clock: { nowIso: () => '1998-07-27T12:00:00.000Z' },
       },
@@ -139,6 +171,7 @@ describe('coupon management', () => {
         input,
         {
           coupons: h.repository,
+          products: h.products,
           ids: { nextId: () => 'unused' },
           clock: { nowIso: () => '1998-07-27T12:00:00.000Z' },
         },

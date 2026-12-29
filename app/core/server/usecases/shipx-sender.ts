@@ -42,7 +42,9 @@ export const getShipxSenderSettings = async (
   const tenant = authorizeTenant(ctx, 'integration:settings:read');
   if (!tenant.ok) return tenant;
   const config = await deps.shipxConfig.readShipx(tenant.value);
-  const sender = config.source === 'organization' ? config.sender : readableShipxSender(await deps.shipxSender.read(tenant.value));
+  const sender = config.source === 'organization'
+    ? config.organizationStatus === 'active' ? config.sender : null
+    : readableShipxSender(await deps.shipxSender.read(tenant.value));
   const configured = shipxConnectionsConfigured(config);
   return ok({
     sender,

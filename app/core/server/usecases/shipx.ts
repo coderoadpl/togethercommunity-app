@@ -117,14 +117,18 @@ const slotView = (config: ShipxConfigSnapshot, environment: ShipxEnvironment): S
   return { organizationId: maskedRow(organizationId), token: maskedRow(token), configured: organizationId !== null && token !== null };
 };
 
-const settingsView = (config: ShipxConfigSnapshot): ShipxSettingsView => ({
-  source: config.source,
-  sender: config.sender,
-  lockerSendingMethod: config.lockerSendingMethod,
-  courierSendingMethod: config.courierSendingMethod,
-  sandbox: slotView(config, 'sandbox'),
-  production: slotView(config, 'production'),
-});
+const settingsView = (config: ShipxConfigSnapshot): ShipxSettingsView => {
+  const usable = config.source !== 'organization' || config.organizationStatus === 'active';
+  const emptySlot = { organizationId: null, token: null, configured: false };
+  return {
+    source: config.source,
+    sender: usable ? config.sender : null,
+    lockerSendingMethod: config.lockerSendingMethod,
+    courierSendingMethod: config.courierSendingMethod,
+    sandbox: usable ? slotView(config, 'sandbox') : emptySlot,
+    production: usable ? slotView(config, 'production') : emptySlot,
+  };
+};
 
 export const getShipxSettings = async (
   ctx: Ctx,

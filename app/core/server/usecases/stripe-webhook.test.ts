@@ -1071,7 +1071,7 @@ describe('fulfillStripeWebhook', () => {
     expect(h.queued.filter((message) => message.payload.kind === 'marketing-consent-confirmation')).toHaveLength(1);
   });
 
-  it.each(['legal-config-change', 'missing-capture', 'missing-marketing', 'invalid-definition'] as const)(
+  it.each(['legal-config-change', 'missing-capture', 'missing-marketing'] as const)(
     'preserves paid access and pending consent on permanent %s failures', async (failure) => {
       const h = await consentHarness();
       const captures = h.deps.checkoutConsentCaptures;
@@ -1086,7 +1086,7 @@ describe('fulfillStripeWebhook', () => {
           return {
             ...capture,
             termsAccepted: failure !== 'legal-config-change',
-            selectedDefinitionIds: failure === 'invalid-definition' && !repaired ? ['news', 'missing'] : ['news'],
+            selectedDefinitionIds: ['news'],
             attachedDefinitionIds: ['news', 'missing'],
           };
         },
@@ -1128,6 +1128,38 @@ describe('fulfillStripeWebhook', () => {
       expect(h.autoInvoiceJobs).toHaveLength(1);
     },
   );
+
+  it('completes paid checkout and valid consents when a selected stored definition is missing', async () => {
+    const h = await consentHarness();
+    const captures = h.deps.checkoutConsentCaptures;
+    if (captures === undefined) throw new Error('Missing capture fixture');
+    h.deps.checkoutConsentCaptures = { ...captures, findById: async (tenantId, captureId) => {
+      const capture = await captures.findById(tenantId, captureId);
+      return capture === null ? null : { ...capture, selectedDefinitionIds: ['missing', 'news'], attachedDefinitionIds: ['missing', 'news'] };
+    } };
+    const event = completedEvent({
+      type: 'checkout.session.async_payment_succeeded', id: 'evt_valid_consent',
+      checkoutConsentCaptureId: 'capture-valid', priceId: 'price-monthly', subscriptionId: 'sub-valid',
+    });
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.members.size).toBe(1);
+    expect(h.grants.size).toBe(1);
+    expect(h.orders).toHaveLength(1);
+    expect(h.subscriptions.size).toBe(1);
+    expect(h.autoInvoiceJobs).toHaveLength(1);
+    expect(h.consents).toHaveLength(1);
+    expect(h.marketingConsents.snapshot()).toMatchObject([{ definitionId: 'news' }]);
+    expect(h.confirmations.rows).toHaveLength(1);
+    expect(h.queued.filter((message) => message.payload.kind === 'marketing-consent-confirmation')).toHaveLength(1);
+    expect(h.consentJobs).toEqual([]);
+    expect(h.errors).toEqual([]);
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: false }));
+    expect(h.orders).toHaveLength(1);
+    expect(h.consents).toHaveLength(1);
+    expect(h.marketingConsents.snapshot()).toHaveLength(1);
+    expect(h.confirmations.rows).toHaveLength(1);
+    expect(h.consentJobs).toEqual([]);
+  });
 
   it('limits unsafe consent marker identifiers without changing stored event ids', async () => {
     const h = await consentHarness();

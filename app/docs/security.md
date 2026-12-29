@@ -3375,7 +3375,9 @@ the organization's sender and the organization secret pair for the order's
 mode, failing closed without falling back to dormant workspace rows whenever
 the organization is suspended, the workspace is no longer linked, the
 organization sender is missing, or the organization has no usable credentials
-for that mode.
+for that mode. Workspace settings reads retain `source: "organization"` but
+return no sender, credential previews or configured connections while the
+organization is not active. The narrow sender read follows the same rule.
 
 Switching `shipping_carrier` to `organization` is restricted to organization
 owners with a verified e-mail address

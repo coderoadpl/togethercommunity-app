@@ -99,6 +99,8 @@ describe('PWA manifest', () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('application/manifest+json; charset=utf-8');
+    expect(response.headers.get('cache-control')).toBe('public, max-age=300');
+    expect(response.headers.get('vary')?.toLowerCase()).toBe('host, x-tenant');
     expect(manifest).toMatchObject({
       id: '/',
       name: 'Acme',

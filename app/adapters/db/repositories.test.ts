@@ -1930,10 +1930,28 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     await avatars.setAvatar(GLOBEX, 'user-shared-avatar', globexAvatar);
     await avatars.removeAvatar(ACME, 'user-shared-avatar');
     expect(await avatars.findState(ACME, 'user-shared-avatar'))
-      .toEqual({ image: null, canImport: false });
+      .toEqual({ image: null, canImport: false, bannedAt: null });
     expect(await avatars.findState(GLOBEX, 'user-shared-avatar'))
-      .toEqual({ image: globexAvatar, canImport: false });
+      .toEqual({ image: globexAvatar, canImport: false, bannedAt: null });
     expect(await avatars.setAvatarIfMissing(ACME, 'user-shared-avatar', acmeAvatar)).toBe(false);
+  });
+
+  it('keeps suspended avatar imports closed only in the affected workspace', async () => {
+    await db.insert(user).values({ id: 'user-suspended-avatar', name: 'Example member', email: 'avatar@example.test' });
+    const repository = createMemberRepository(db);
+    await repository.create(ACME, member({ id: 'member-suspended-avatar', tenantId: ACME, userId: 'user-suspended-avatar' }));
+    await repository.create(GLOBEX, member({ id: 'member-active-avatar', tenantId: GLOBEX, userId: 'user-suspended-avatar' }));
+    await repository.setBanned(ACME, {
+      memberId: 'member-suspended-avatar', bannedAt: NOW, reason: 'Example restriction', actorUserId: 'user-acme-owner',
+    }, {
+      id: 'suspended-avatar-event', tenantId: ACME, memberId: 'member-suspended-avatar', type: 'banned',
+      payload: { reason: 'Example restriction', actorUserId: 'user-acme-owner' }, occurredAt: NOW,
+    });
+    const avatars = createAccountAvatarRepository(db);
+    expect.soft(await avatars.findState(ACME, 'user-suspended-avatar')).toEqual({ image: null, canImport: true, bannedAt: NOW });
+    const image = '/api/public/assets/avatar/00000000-0000-4000-8000-000000000003.webp';
+    expect.soft(await avatars.setAvatarIfMissing(ACME, 'user-suspended-avatar', image)).toBe(false);
+    expect(await avatars.setAvatarIfMissing(GLOBEX, 'user-suspended-avatar', image)).toBe(true);
   });
 
   it('stores and revokes API keys by hash within the tenant', async () => {
@@ -1963,7 +1981,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
   it.each(['subscriptions:read', 'subscriptions:adopt'] as const)('round-trips explicit %s API key scopes within the tenant', async (scope) => {
     const repo = createTenantApiKeyRepository(db);
     const apiKey: TenantApiKey = {
-      id: `key-${scope}`, tenantId: ACME, name: 'Subscriptions', keyHash: `hash-${scope}`,
+      id: `key-${scope}`, tenantId: ACME, name: `Subscriptions ${scope}`, keyHash: `hash-${scope}`,
       scopes: [scope], createdAt: NOW, expiresAt: null, revokedAt: null,
     };
     await repo.create(ACME, apiKey);

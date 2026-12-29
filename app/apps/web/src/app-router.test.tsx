@@ -1,7 +1,6 @@
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router';
 import { act, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { http, HttpResponse } from 'msw';
 
 import { HOSTED_CART_PATH } from '#core/domain/index.js';
 
@@ -12,7 +11,7 @@ import { createAppRouter } from './app-router.js';
 import { EVERY_SURFACE, HostSurfacesContext, type HostSurfaces } from './host-surfaces.js';
 import { en } from './i18n/en.js';
 import { renderWithProviders } from './test/render.js';
-import { server, tenantlessMe } from './test/server.js';
+import { publicOffer, server, tenantlessMe } from './test/server.js';
 import { ThemeModeProvider } from './theme-mode.js';
 
 const SURFACE_SETS: SurfaceKey[][] = surfaceKeySchema.options.reduce<SurfaceKey[][]>(
@@ -64,12 +63,12 @@ describe('createAppRouter', () => {
   it.each(['cart', 'single'] as const)('loads the %s checkout through its lazy route', async (page) => {
     const productId = '00000000-0000-4000-8000-0000000000a2';
     const path = page === 'cart' ? `${HOSTED_CART_PATH}?lines=${productId}.1` : '/checkout/digital-notes';
-    server.use(http.get('*/api/public/offer', () => HttpResponse.json({ ok: true, data: {
+    server.use(publicOffer({
       tenant: { slug: 'acme', name: 'Acme School' }, contentVersion: 1,
       products: [{ id: productId, slug: 'digital-notes', title: 'Digital notes', description: '', coverUrl: null,
         type: 'digital_download', deliveryMethod: 'pickup', priceCents: 1000, currency: 'PLN',
         prices: [{ id: 'notes-price', kind: 'one_time', interval: null, amountCents: 1000, currency: 'PLN' }] }],
-    } })));
+    }));
     window.history.replaceState(null, '', path);
     renderAt(['checkout'], path);
 

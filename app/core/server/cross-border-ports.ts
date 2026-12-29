@@ -62,6 +62,7 @@ export interface OrderVatDecisionRepository {
   thresholdTotals(tenantId: string, mode: 'live' | 'test', taxYear: number, position: LedgerPosition | null): Promise<OssThresholdTotals>;
   firstDestinationChoiceSaleDate(tenantId: string): Promise<string | null>;
   hasOssRegistrationExposure(tenantId: string, mode: 'live' | 'test'): Promise<boolean>;
+  withOssThresholdLock<T>(tenantId: string, mode: 'live' | 'test', work: () => Promise<T>): Promise<T>;
   decide(
     tenantId: string,
     input: LedgerPosition & { mode: 'live' | 'test'; taxYear: number; readThresholdTotals?: boolean },

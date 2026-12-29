@@ -2279,6 +2279,22 @@ describe('cross-border KSeF invoices', () => {
     }
   });
 
+  it.each(['request', 'preview'] as const)('uses the KSeF requester NIP for disabled-handling VIES decisions on %s', async (entry) => {
+    const sold = euroOrder({ currency: 'PLN', paidAt: '2027-01-02T10:00:00.000Z', billing: { ...foreignBilling, companyName: 'Example GmbH', euVatId: 'DE123456789' } });
+    const h = crossBorderHarness({ enabled: false, coveredHistory: true, ossRegistered: false, order: sold });
+    if (h.deps.crossBorder === null) throw new Error('Missing decision dependencies');
+    const requesterNips: (string | null)[] = [];
+    h.deps.crossBorder.vies = { checkVatNumber: async (input) => {
+      requesterNips.push(input.requesterNip);
+      return input.requesterNip === '5555555555'
+        ? { status: 'unavailable', countryCode: input.prefix, vatNumber: input.number, name: null, requestIdentifier: null, requestDate: now, checkedAt: now }
+        : { status: 'valid', countryCode: input.prefix, vatNumber: input.number, name: 'Example GmbH', requestIdentifier: 'WAPI1', requestDate: now, checkedAt: now };
+    } };
+    const result = entry === 'request' ? await requestInvoice(ctx, sold.id, h.deps) : await previewKsefInvoice(ctx, sold.id, h.deps);
+    expect(result).toMatchObject({ ok: false, error: { code: 'cross_border_manual_handling' } });
+    expect(requesterNips).toEqual(['5555555555', '5555555555']);
+  });
+
   it('retains the historical binding when the current setting was removed', async () => {
     const sold = euroOrder({ currency: 'PLN', paidAt: '2027-01-02T10:00:00.000Z' });
     const h = crossBorderHarness({ enabled: false, coveredHistory: true, ossRegistered: false, order: sold });

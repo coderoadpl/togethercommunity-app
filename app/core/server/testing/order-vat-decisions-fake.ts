@@ -115,6 +115,7 @@ export const createOrderVatDecisionsFake = (options: {
     thresholdTotals: async (_tenantId, mode, taxYear, position) => totalsFor(mode, taxYear, position),
     hasOssRegistrationExposure: async (_tenantId, mode) => base.soldUnderOssRegistration
       || [...stored.values()].some((row) => row.mode === mode && (coveredByOssRegistration(row) || reservedUnderOssRegistration(row))),
+    withOssThresholdLock: async (_tenantId, _mode, work) => work(),
     firstDestinationChoiceSaleDate: async () => options.firstDestinationChoiceSaleDate === undefined
       ? firstDestinationChoiceSale([...stored.values()])
       : options.firstDestinationChoiceSaleDate,

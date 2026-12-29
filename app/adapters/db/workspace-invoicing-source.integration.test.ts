@@ -1,4 +1,4 @@
-import { eq, and } from 'drizzle-orm';
+import { eq, and, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { CROSS_BORDER_VAT_DISABLED, ok, orderSchema, type Identity } from '#core/domain/index.js';
@@ -527,6 +527,78 @@ describe('organization invoicing over the database', () => {
         expect(ifirmaUser).toEqual(ok('ws-ifirma-user'));
       }
       await db.delete(tenantConfigSources).where(and(eq(tenantConfigSources.tenantId, 'acme'), eq(tenantConfigSources.configGroup, 'invoicing')));
+    }
+  });
+
+  it.each(['before', 'after'] as const)('serializes a reservation arriving %s the final exposure read with the invoice freeze', async (boundary) => {
+    const tenantId = `freeze-registration-${boundary}`;
+    const enabled = { ...CROSS_BORDER_VAT_DISABLED, enabled: true, ossRegistered: true, vatUeRegistered: true };
+    await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Workspace', createdAt: at, invoicingProvider: 'ksef', ksefSubmissionMode: 'automatic', invoiceVatRatePercent: 23, invoiceSellerName: 'Example Seller', invoiceSellerAddress: 'Seller Street 1', crossBorderVat: { ...enabled, enabled: false } });
+    for (const [key, value] of [['ksef.token', 'workspace-token'], ['ksef.contextNip', workspaceNip]] as const) {
+      await createTenantSecretRepository(db).upsert(tenantId, { id: `${tenantId}-${key}`, tenantId, key, ...crypto.encrypt(value), maskedPreview: '***', updatedAt: at });
+    }
+    await db.insert(members).values({ id: `${tenantId}-buyer`, tenantId, userId: `${tenantId}-buyer`, email: 'buyer@example.test', createdAt: at });
+    await db.insert(products).values({ id: `${tenantId}-product`, tenantId, type: 'digital_download', slug: 'download', title: 'Download', description: '', priceCents: 10_000, currency: 'PLN', createdAt: at });
+    const sold = (suffix: string, paidAt: string) => orderSchema.parse({
+      id: `${tenantId}-${suffix}`, tenantId, memberId: `${tenantId}-buyer`, productId: `${tenantId}-product`, priceId: null, kind: 'one_time', status: 'paid', amountCents: 10_000, currency: 'PLN', provider: 'simulated', providerObjectIds: { paymentIntent: suffix }, couponId: null, discountCents: 0, createdAt: paidAt, paidAt,
+      billing: { nip: null, companyName: '', address: 'Example Street 1', postalCode: '10115', city: 'Berlin', country: 'DE' },
+      lines: [{ productId: `${tenantId}-product`, name: 'Download', productType: 'digital_download', quantity: 1, grossCents: 10_000, netCents: 8130, vatCents: 1870, vatRate: 23, vatExemptionBasis: null, issuedCount: 0 }],
+    });
+    const earlier = sold('earlier', '2027-01-01T10:00:00.000Z');
+    const later = sold('later', '2027-01-02T10:00:00.000Z');
+    await db.insert(orders).values([earlier, later]);
+    const dependencies = invoiceDeps();
+    const decisions = createOrderVatDecisionRepository(db);
+    dependencies.crossBorder = { settings: createTenantRepository(db), decisions, exchangeRates: { midRateBefore: unexpectedTransport }, vies: { checkVatNumber: unexpectedTransport }, paymentCountry: { cardCountry: async () => 'DE' } };
+    let entered = () => {};
+    let release = () => {};
+    const paused = new Promise<void>((resolve) => { entered = resolve; });
+    const resumed = new Promise<void>((resolve) => { release = resolve; });
+    if (dependencies.ksef === undefined) throw new Error('Missing KSeF dependencies');
+    if (boundary === 'before') dependencies.ksef.validator = { validate: async () => { entered(); await resumed; return ok(undefined); } };
+    else {
+      let finalRead = false;
+      dependencies.crossBorder.decisions = {
+        ...decisions,
+        withOssThresholdLock: async (workspace, mode, work) => decisions.withOssThresholdLock(workspace, mode, async () => {
+          finalRead = true;
+          try { return await work(); } finally { finalRead = false; }
+        }),
+        hasOssRegistrationExposure: async (workspace, mode) => {
+          const exposed = await decisions.hasOssRegistrationExposure(workspace, mode);
+          if (finalRead) { entered(); await resumed; }
+          return exposed;
+        },
+      };
+    }
+    const running = requestInvoice(staffCtx(tenantId), later.id, dependencies);
+    let reservation: Promise<unknown> | undefined;
+    try {
+      await paused;
+      expect(await decisions.hasOssRegistrationExposure(tenantId, 'live')).toBe(false);
+      reservation = decisions.decide(tenantId, { orderId: earlier.id, mode: 'live', taxYear: 2027, taxPointDate: '2027-01-01', readThresholdTotals: false }, () => ok({
+        orderId: earlier.id, mode: 'live', status: 'pending', decidedAt: at, taxYear: 2027, taxPointDate: '2027-01-01', buyerCountry: 'DE', deliveryCountry: null, currency: 'PLN', exchangeRate: null, lines: [], thresholdNetPlnCents: 0, thresholdExceeded: false, destinationTaxation: false, settings: enabled, sellerVatExempt: false, pendingReason: null,
+        vies: { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, requestDate: null, checkedAt: null }, evidence: [], flags: [], manualReasons: [], legalBasis: [],
+      }));
+      if (boundary === 'before') {
+        await reservation;
+        expect(await decisions.hasOssRegistrationExposure(tenantId, 'live')).toBe(true);
+      } else {
+        await expect.poll(async () => {
+          const waiting = await db.select({ count: sql<number>`count(*)::int` }).from(sql`pg_stat_activity`)
+            .where(sql`datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`);
+          return waiting[0]?.count ?? 0;
+        }).toBeGreaterThan(0);
+        expect(await decisions.hasOssRegistrationExposure(tenantId, 'live')).toBe(false);
+      }
+    } finally { release(); }
+    if (boundary === 'before') {
+      expect(await running).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'vat_decision_changed' } } });
+      expect(await dependencies.invoices.findCurrentByOrder(tenantId, later.id)).toBeNull();
+    } else {
+      expect(await running).toMatchObject({ ok: true, value: { status: 'queued' } });
+      await reservation;
+      expect(await decisions.hasOssRegistrationExposure(tenantId, 'live')).toBe(true);
     }
   });
 

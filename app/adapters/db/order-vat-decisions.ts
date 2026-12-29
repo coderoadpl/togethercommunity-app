@@ -193,6 +193,10 @@ export const createOrderVatDecisionRepository = (db: Db): OrderVatDecisionReposi
       .where(and(eq(orderVatDecisions.tenantId, tenantId), eq(orderVatDecisions.mode, mode), or(coveredByOssRegistration, reservedUnderOssRegistration))).limit(1);
     return covered.length > 0;
   },
+  withOssThresholdLock: async (tenantId, mode, work) => db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`oss-threshold:${tenantId}:${mode}`}, 0))`);
+    return work();
+  }),
   firstDestinationChoiceSaleDate: async (tenantId) => {
     const [row] = await db
       .select({ first: sql<string | null>`min(${orderVatDecisions.decision}->>'taxPointDate')` })

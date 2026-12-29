@@ -438,17 +438,24 @@ interface CrossBorderContext {
   deps: InvoiceCrossBorderDeps;
 }
 
+const requesterNipFor = (tenantId: string, order: OrderListItem, effective: EffectiveInvoicing, secretCrypto: SecretCrypto): string | null => {
+  const credentials = resolveKsefCredentialsFromSnapshot(tenantId, order.mode === 'test' ? 'test' : 'live', effective, secretCrypto);
+  return credentials.ok ? credentials.value.contextNip : null;
+};
+
 const crossBorderContext = async (
   tenantId: string,
   order: OrderListItem,
   crossBorder: InvoiceCrossBorderDeps | null,
+  requesterNip: string | null,
 ): Promise<CrossBorderContext | null> =>
-  isCrossBorderOrder(order) ? vatDecisionContext(tenantId, order, crossBorder) : null;
+  isCrossBorderOrder(order) ? vatDecisionContext(tenantId, order, crossBorder, requesterNip) : null;
 
 const vatDecisionContext = async (
   tenantId: string,
   order: OrderListItem,
   crossBorder: InvoiceCrossBorderDeps | null,
+  requesterNip: string | null,
 ): Promise<CrossBorderContext | null> => {
   if (crossBorder === null) return null;
   const stored = await crossBorder.decisions.findByOrder(tenantId, order.id);
@@ -472,7 +479,7 @@ const vatDecisionContext = async (
   const billing = effectiveInvoiceBilling(order);
   const euVatId = order.billingCorrection == null ? order.billing?.euVatId : undefined;
   if (euVatId === undefined || countryForVatPrefix(euVatId.slice(0, 2)) !== billing?.country.toUpperCase()) return context;
-  const consultation = await crossBorder.vies.checkVatNumber({ prefix: euVatId.slice(0, 2), number: euVatId.slice(2), requesterNip: null });
+  const consultation = await crossBorder.vies.checkVatNumber({ prefix: euVatId.slice(0, 2), number: euVatId.slice(2), requesterNip });
   if (viesConfirmsBusinessBuyer(consultation, billing?.companyName.trim() || null)) return null;
   return context;
 };
@@ -520,10 +527,12 @@ const issueKsef = async (
   if (deps.ksef === undefined || deps.invoices.createFrozenKsef === undefined) {
     return err(integrationNotConfigured('KSeF submission is unavailable in this deployment'));
   }
+  const createFrozenKsef = deps.invoices.createFrozenKsef;
   const existing = await deps.invoices.findCurrentByOrder(tenantId, order.id);
   if (existing !== null && existing.provider !== 'ksef') return ok(existing);
   if (existing !== null && (existing.ksef?.state !== 'held' || actorId === undefined)) return ok(existing);
-  const crossBorderOrder = await crossBorderContext(tenantId, order, deps.crossBorder);
+  const requesterNip = configuration.credentials.ok ? configuration.credentials.value.contextNip : null;
+  const crossBorderOrder = await crossBorderContext(tenantId, order, deps.crossBorder, requesterNip);
   const checked = checkKsefInvoice(order, billing, configuration, crossBorderOrder !== null);
   if (!checked.ok) {
     if (checked.reason === 'incomplete_billing') {
@@ -644,32 +653,42 @@ const issueKsef = async (
       crossBorder: { decision: crossBorder.value.decision, exchangeRate: crossBorder.value.exchangeRate, currency: crossBorder.value.currency },
     }),
   });
-  const stored = await deps.invoices.createFrozenKsef(
-    tenantId,
-    invoice,
-    frozen,
-    {
-      key: xmlArtifactKey,
+  const freeze = async () => {
+    if (crossBorderOrder === null && deps.crossBorder !== null) {
+      const finalContext = await crossBorderContext(tenantId, order, deps.crossBorder, requesterNip);
+      if (finalContext !== null) return err(vatDecisionChanged('A cross-border VAT decision became necessary during invoice creation; retry.'));
+    }
+    return createFrozenKsef(
       tenantId,
-      invoiceId,
-      kind: 'fa3',
-      content: xml,
-      sha256: xmlSha256,
-      byteSize: invoice.ksef?.xmlByteSize ?? 0,
-      createdAt,
-    },
-    {
-      id: deps.ids.nextId(),
-      tenantId,
-      invoiceId,
-      status: 'queued',
-      attempts: 0,
-      nextAttemptAt: createdAt,
-      lockedAt: null,
-      lastError: null,
-      createdAt,
-    },
-  );
+      invoice,
+      frozen,
+      {
+        key: xmlArtifactKey,
+        tenantId,
+        invoiceId,
+        kind: 'fa3',
+        content: xml,
+        sha256: xmlSha256,
+        byteSize: invoice.ksef?.xmlByteSize ?? 0,
+        createdAt,
+      },
+      {
+        id: deps.ids.nextId(),
+        tenantId,
+        invoiceId,
+        status: 'queued',
+        attempts: 0,
+        nextAttemptAt: createdAt,
+        lockedAt: null,
+        lastError: null,
+        createdAt,
+      },
+    );
+  };
+  const stored = deps.crossBorder === null
+    ? await freeze()
+    : await deps.crossBorder.decisions.withOssThresholdLock(tenantId, order.mode ?? 'live', freeze);
+  if (typeof stored !== 'boolean') return stored;
   if (stored) return ok(invoice);
   const winner = await deps.invoices.findCurrentByOrder(tenantId, order.id);
   return winner === null ? err(validation('KSeF invoice request could not be claimed')) : ok(winner);
@@ -697,9 +716,10 @@ export const recordCrossBorderDecision = async (
   deps: Pick<InvoiceDeps, 'crossBorder' | 'configSources' | 'secretCrypto' | 'clock'>,
   prefetched?: EffectiveInvoicing,
 ): Promise<Result<OrderVatDecision | null, AppError>> => {
-  const context = await vatDecisionContext(tenantId, order, deps.crossBorder);
+  const effective = prefetched ?? await readEffectiveInvoicing(deps, tenantId);
+  const context = await vatDecisionContext(tenantId, order, deps.crossBorder, requesterNipFor(tenantId, order, effective, deps.secretCrypto));
   if (context === null) return ok(null);
-  const input = crossBorderDecisionInput(tenantId, order, context, deps, prefetched ?? await readEffectiveInvoicing(deps, tenantId));
+  const input = crossBorderDecisionInput(tenantId, order, context, deps, effective);
   return decideStoredOrderVat(input, { ...context.deps, clock: deps.clock });
 };
 
@@ -733,7 +753,7 @@ const issue = async (
   const existing = await deps.invoices.findCurrentByOrder(tenantId, order.id);
   if (existing !== null && existing.status !== 'failed') return ok(existing);
   if (provider !== 'ksef') {
-    if (await crossBorderContext(tenantId, order, deps.crossBorder) !== null) {
+    if (await crossBorderContext(tenantId, order, deps.crossBorder, requesterNipFor(tenantId, order, effective, deps.secretCrypto)) !== null) {
       return err(validation('Cross-border and foreign-currency invoices are issued only through Direct KSeF'));
     }
     const decided = await decidedForIssue(tenantId, order, deps, effective);
@@ -888,7 +908,7 @@ const buildKsefPreview = async (tenantId: string, orderId: string, deps: KsefPre
       ? validation('Test orders cannot be invoiced')
       : integrationNotConfigured('Choose Direct KSeF before previewing invoices'));
   }
-  const decisionContext = await vatDecisionContext(tenantId, order, deps.crossBorder);
+  const decisionContext = await vatDecisionContext(tenantId, order, deps.crossBorder, requesterNipFor(tenantId, order, effective, deps.secretCrypto));
   const decision = decisionContext === null
     ? ok(null)
     : await previewOrderVat(crossBorderDecisionInput(tenantId, order, decisionContext, deps, effective), { ...decisionContext.deps, clock: deps.clock });

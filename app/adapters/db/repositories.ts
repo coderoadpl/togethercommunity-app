@@ -3581,7 +3581,7 @@ export const createProductPriceRepository = (db: Db): ProductPriceRepository => 
 export const createOrderRepository = (
   db: Db,
 ): OrderRepository & OrderDetailRepository & MemberOrderListReader & OrderListItemReader => {
-  const conditionsFor = (tenantId: string, query: Parameters<OrderRepository['list']>[1]): SQL[] => {
+  const conditionsFor = (tenantId: string, query: Omit<Parameters<OrderRepository['list']>[1], 'page' | 'pageSize'>): SQL[] => {
     const conditions: SQL[] = [eq(orders.tenantId, tenantId)];
     if (query.mode !== undefined) conditions.push(eq(orders.mode, query.mode));
     if (query.status !== undefined) conditions.push(eq(orders.status, query.status));
@@ -3632,15 +3632,49 @@ export const createOrderRepository = (
     .leftJoin(salesLinks, and(eq(orders.salesLinkId, salesLinks.id), eq(salesLinks.tenantId, orders.tenantId)))
     .leftJoin(coupons, and(eq(orders.couponId, coupons.id), eq(coupons.tenantId, orders.tenantId)));
 
+  const orderByFor = (query: Pick<Parameters<OrderRepository['list']>[1], 'sortBy' | 'sortDirection'>): SQL[] => {
+    const descending = query.sortDirection !== 'asc';
+    if (query.sortBy === 'amountCents') {
+      const direction = descending ? desc : asc;
+      return [direction(orders.amountCents), direction(orders.createdAt), direction(orders.id)];
+    }
+    return descending
+      ? [sql`${orders.createdAt} DESC NULLS LAST`, desc(orders.id)]
+      : [sql`${orders.createdAt} ASC NULLS FIRST`, asc(orders.id)];
+  };
+
+  const IN_CHUNK_SIZE = 5000;
+
   const toListItems = async (tenantId: string, rows: Awaited<ReturnType<typeof selectListRows>>): Promise<OrderListItem[]> => {
-    const invoiceRows = rows.length === 0 ? [] : await db.select().from(invoices)
-      .where(and(eq(invoices.tenantId, tenantId), inArray(invoices.orderId, rows.map((row) => row.order.id))))
-      .orderBy(desc(sql`${invoices.status} <> 'failed'`), desc(invoices.createdAt), desc(invoices.id));
+    if (rows.length === 0) return [];
+    const orderIds = rows.map((row) => row.order.id);
     const cancelledOrderIds = rows.flatMap((row) => row.order.cancelReason == null ? [] : [row.order.id]);
-    const refundJobRows = cancelledOrderIds.length === 0 ? [] : await db
-      .select({ orderId: orderRefundJobs.orderId, status: orderRefundJobs.status })
-      .from(orderRefundJobs)
-      .where(and(eq(orderRefundJobs.tenantId, tenantId), inArray(orderRefundJobs.orderId, cancelledOrderIds)));
+    const primaryInvoiceByOrder = new Map<string, typeof invoices.$inferSelect>();
+    const multipleInvoiceOrders = new Set<string>();
+    const readInvoices = async () => {
+      for (let offset = 0; offset < orderIds.length; offset += IN_CHUNK_SIZE) {
+        const batch = await db.select().from(invoices)
+          .where(and(eq(invoices.tenantId, tenantId), inArray(invoices.orderId, orderIds.slice(offset, offset + IN_CHUNK_SIZE))))
+          .orderBy(desc(sql`${invoices.status} <> 'failed'`), desc(invoices.createdAt), desc(invoices.id));
+        for (const invoice of batch) {
+          if (primaryInvoiceByOrder.has(invoice.orderId)) multipleInvoiceOrders.add(invoice.orderId);
+          else primaryInvoiceByOrder.set(invoice.orderId, invoice);
+        }
+      }
+    };
+    const refundJobStatusByOrder = new Map<string, (typeof orderRefundJobs.$inferSelect)['status']>();
+    const readRefundJobs = async () => {
+      for (let offset = 0; offset < cancelledOrderIds.length; offset += IN_CHUNK_SIZE) {
+        const batch = await db
+          .select({ orderId: orderRefundJobs.orderId, status: orderRefundJobs.status })
+          .from(orderRefundJobs)
+          .where(and(eq(orderRefundJobs.tenantId, tenantId), inArray(orderRefundJobs.orderId, cancelledOrderIds.slice(offset, offset + IN_CHUNK_SIZE))));
+        for (const job of batch) {
+          if (!refundJobStatusByOrder.has(job.orderId)) refundJobStatusByOrder.set(job.orderId, job.status);
+        }
+      }
+    };
+    await Promise.all([readInvoices(), readRefundJobs()]);
     return rows.map((row) => orderListItemSchema.parse({
       ...normalizeOrderDates(row.order),
       label: orderLabel(row.labelShipment),
@@ -3649,10 +3683,10 @@ export const createOrderRepository = (
       productTitle: row.productTitle,
       couponCode: row.couponCode,
       salesLinkTitle: row.salesLinkTitle ?? undefined,
-      invoice: invoiceRows.find((invoice) => invoice.orderId === row.order.id) ?? null,
-      hasMultipleInvoices: invoiceRows.filter((invoice) => invoice.orderId === row.order.id).length > 1,
+      invoice: primaryInvoiceByOrder.get(row.order.id) ?? null,
+      hasMultipleInvoices: multipleInvoiceOrders.has(row.order.id),
       ...(row.order.cancelReason == null ? {} : {
-        refundJobStatus: refundJobRows.find((job) => job.orderId === row.order.id)?.status ?? null,
+        refundJobStatus: refundJobStatusByOrder.get(row.order.id) ?? null,
       }),
     }));
   };
@@ -3773,30 +3807,40 @@ export const createOrderRepository = (
     },
     list: async (tenantId, query) => {
       const conditions = conditionsFor(tenantId, query);
-      const direction = query.sortDirection === 'asc' ? asc : desc;
-      const sortColumn = query.sortBy === 'amountCents' ? orders.amountCents : orders.createdAt;
-      const rows = await selectListRows()
-        .where(and(...conditions))
-        .orderBy(direction(sortColumn), ...(query.sortBy === 'amountCents' ? [direction(orders.createdAt)] : []), direction(orders.id))
-        .limit(query.pageSize)
-        .offset((query.page - 1) * query.pageSize);
-      const totals = await db
-        .select({ value: sql<number>`count(*)::int` })
-        .from(orders)
-        .innerJoin(members, and(eq(orders.memberId, members.id), eq(members.tenantId, orders.tenantId)))
-        .innerJoin(products, and(eq(orders.productId, products.id), eq(products.tenantId, orders.tenantId)))
-        .where(and(...conditions));
-      const sourceRows = await db.selectDistinct({ value: sql<string>`${orders.attribution}->>'utmSource'` })
-        .from(orders).where(and(
-          eq(orders.tenantId, tenantId),
-          ...(query.mode === undefined ? [] : [eq(orders.mode, query.mode)]),
-          sql`${orders.attribution}->>'utmSource' IS NOT NULL`,
-        )).orderBy(sql`${orders.attribution}->>'utmSource'`);
+      const countQuery = query.search === undefined
+        ? db.select({ value: sql<number>`count(*)::int` }).from(orders).where(and(...conditions))
+        : db
+          .select({ value: sql<number>`count(*)::int` })
+          .from(orders)
+          .innerJoin(members, and(eq(orders.memberId, members.id), eq(members.tenantId, orders.tenantId)))
+          .innerJoin(products, and(eq(orders.productId, products.id), eq(products.tenantId, orders.tenantId)))
+          .where(and(...conditions));
+      const [rows, totals, sourceRows] = await Promise.all([
+        selectListRows()
+          .where(and(...conditions))
+          .orderBy(...orderByFor(query))
+          .limit(query.pageSize)
+          .offset((query.page - 1) * query.pageSize),
+        countQuery,
+        db.selectDistinct({ value: sql<string>`${orders.attribution}->>'utmSource'` })
+          .from(orders).where(and(
+            eq(orders.tenantId, tenantId),
+            ...(query.mode === undefined ? [] : [eq(orders.mode, query.mode)]),
+            sql`${orders.attribution}->>'utmSource' IS NOT NULL`,
+          )).orderBy(sql`${orders.attribution}->>'utmSource'`),
+      ]);
       return {
         orders: await toListItems(tenantId, rows),
         total: totals[0]?.value ?? 0,
         sources: sourceRows.map((row) => row.value),
       };
+    },
+    listAll: async (tenantId, query) => {
+      const conditions = conditionsFor(tenantId, query);
+      const rows = await selectListRows()
+        .where(and(...conditions))
+        .orderBy(...orderByFor(query));
+      return toListItems(tenantId, rows);
     },
     listByIds: async (tenantId, orderIds) => {
       if (orderIds.length === 0) return [];
@@ -5210,6 +5254,28 @@ export const createOnboardingStateRepository = (db: Db): OnboardingStateReposito
       .where(eq(tenants.id, tenantId))
       .limit(1);
     return rows[0]?.onboardingDismissedAt ?? null;
+  },
+  findSignals: async (tenantId) => {
+    const [row] = await db
+      .select({
+        dismissedAt: tenants.onboardingDismissedAt,
+        hasCourse: sql<boolean>`exists (select 1 from ${courses} as c where c.tenant_id = ${tenantId})`,
+        hasLesson: sql<boolean>`exists (select 1 from ${courseLessons} as cl where cl.tenant_id = ${tenantId})`,
+        hasPublishedProduct: sql<boolean>`exists (select 1 from ${products} as p where p.tenant_id = ${tenantId} and p.published = true)`,
+        hasProductWithActivePrice: sql<boolean>`exists (select 1 from ${productPrices} as pp inner join ${products} as p on p.tenant_id = pp.tenant_id and p.id = pp.product_id where pp.tenant_id = ${tenantId} and pp.active = true and pp.imported = false)`,
+        hasMember: sql<boolean>`exists (select 1 from ${members} as m where m.tenant_id = ${tenantId})`,
+      })
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .limit(1);
+    return row ?? {
+      dismissedAt: null,
+      hasCourse: false,
+      hasLesson: false,
+      hasPublishedProduct: false,
+      hasProductWithActivePrice: false,
+      hasMember: false,
+    };
   },
   dismiss: async (tenantId, dismissedAt) => {
     await db

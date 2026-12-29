@@ -111,7 +111,7 @@ export const resolveMemberEntitlements = async (
 
 export const resolveMemberAccessLookup = async (
   scope: MemberScope,
-  deps: EntitlementsDeps,
+  deps: { grants: Pick<ProductGrantRepository, 'listActiveForMember' | 'listGrantedProducts'>; clock: Clock },
 ): Promise<AccessLookup> => {
   const activeGrants = await activeMemberGrants(scope, deps.clock.nowIso(), deps);
   if (activeGrants.length === 0) return buildAccessLookup([]);

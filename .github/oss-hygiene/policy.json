@@ -83,6 +83,12 @@
       "detector": "ipv6",
       "pattern": "3:{2}9",
       "reason": "Four compressed pixel bytes inside the image data chunk of this generated screenshot, not text or an address."
+    },
+    {
+      "path": "app/tasks/visual-goldens/member-detail--shadcn--mobile.png",
+      "detector": "ipv6",
+      "pattern": "3:{2}",
+      "reason": "Three compressed pixel bytes inside an IDAT chunk of this generated screenshot, not text metadata or an address."
     }
   ]
 }

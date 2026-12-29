@@ -210,6 +210,18 @@ describe('OSS hygiene regression inputs', () => {
     expect(scan(imageBytes, screenshot.replace('light', 'dark'), shipped)[0]?.detector).toBe('ipv6');
   });
 
+  it('scopes the member detail image byte exception to its exact value and path', () => {
+    const shipped = parsePolicy(JSON.parse(readFileSync(join(import.meta.dirname, '../../.github/oss-hygiene/policy.json'), 'utf8')));
+    const screenshot = 'app/tasks/visual-goldens/member-detail--shadcn--mobile.png';
+    const imageBytes = ['3', '', ''].join(':');
+    const otherAddress = ['2606', '4700', '4700', '', '1111'].join(':');
+    expect(scan(imageBytes, screenshot)[0]?.detector).toBe('ipv6');
+    expect(scan(imageBytes, screenshot, shipped)).toEqual([]);
+    expect(scan(`${imageBytes}1`, screenshot, shipped)[0]?.detector).toBe('ipv6');
+    expect(scan(otherAddress, screenshot, shipped)[0]?.detector).toBe('ipv6');
+    expect(scan(imageBytes, screenshot.replace('mobile', 'desktop'), shipped)[0]?.detector).toBe('ipv6');
+  });
+
   it('does not exempt sentence-final endpoints or arbitrary version-bearing prose', () => {
     expect(scan(`Connect to ${publicAddress}.`)[0]?.detector).toBe('ipv4');
     expect(scan(`The version endpoint is ${publicAddress}`)[0]?.detector).toBe('ipv4');

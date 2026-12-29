@@ -27,7 +27,10 @@ const configLiteral = (path: string, name: string): string | undefined => z.obje
   .find((literal) => literal.startsWith(`${name}=`))?.slice(name.length + 1);
 const DEFAULT_POOL_MAX = 10;
 const MIGRATION_JOB = 1;
-const HOST_OPERATION_CONNECTIONS = 2;
+const HOST_OPERATION_CONNECTIONS = z.coerce.number().int().positive().parse(
+  readFileSync(join(import.meta.dirname, '..', 'adapters', 'db', 'client.ts'), 'utf8')
+    .match(/^const MAX_INDEPENDENT_SESSIONS = (\d+);$/mu)?.[1],
+);
 const rollingPods = (replicas: number, maxSurge: number): number => 2 * replicas + maxSurge;
 const perProcess = (poolMax: number, internalListener: boolean): number =>
   poolMax + 1 + HOST_OPERATION_CONNECTIONS + (internalListener ? CERTIFICATE_ADMISSION_POOL.max : 0);

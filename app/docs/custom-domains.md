@@ -444,17 +444,22 @@ A losing verification cannot update the replacement attachment.
 
 The scheduled check removes at most 25 reservations per run, including manual
 mode, within an eight-second cleanup budget and a shared four-second deadline
-for each cleanup observation and provider retirement. Deferred attempts update
-`lastCheckedAt`; unobserved rows run first, followed by the least recently
-observed, so unavailable names rotate through the bounded batch. Live pending
+for each cleanup observation and provider retirement. Deferred provider failures
+returned as `Result` errors update `lastCheckedAt` when that write succeeds;
+unobserved rows run first, followed by the least recently observed, so unavailable
+names rotate through the bounded batch. Live pending
 checks retain their separate twenty-second budget. Expired rows are excluded
 before ranking live pending checks; crossing a deadline during a live check
 causes no extra deletion. Each locked expiry decision uses one timestamp for
 its final proof check, recorded ownership evidence and deletion eligibility.
 A successful proof ends that expiry path without requesting deletion locks.
-Expected provider failures are counted without stopping the remaining names;
-infrastructure and programming rejections propagate to the shared server error
-boundary instead of returning a successful run summary. An owner check can also
+Expected provider failures are counted without stopping the remaining names.
+A database, lock or programming rejection stops the entire expiry/live-check run
+and reaches the shared server error boundary as a failed job, not a successful
+summary. The use-case writes no additional failure stamp and does not reschedule
+the affected row. If it failed before writing a stamp, that row retains its old
+queue priority and can be selected first again. Earlier committed rows remain
+committed; the remaining names wait for a later run. An owner check can also
 expire its requested row. Until cleanup, an overdue row may remain listed; a new
 add can reclaim it subject to the final ownership check above. Addresses shows
 up to six names only while expiry is their latest lifecycle event in this

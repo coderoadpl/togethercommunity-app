@@ -4945,7 +4945,7 @@ it.each(['stripe', 'simulated'] as const)('binds an unbound checkout snapshot to
 });
 
 it('refuses a zero-value event whose fulfilment intent is closed and applies it only while the intent is open', async () => {
-  const h = harness();
+  const h = harness({ prices: [{ ...monthlyPrice(tenantA.id), kind: 'one_time', interval: null, amountCents: 0 }] });
   const event = completedEvent({ id: 'event_free_capture-closed', objectId: 'free_capture-closed', paymentStatus: 'no_payment_required', amountTotalCents: 0, paymentIntentId: '' });
   const lockStatus = vi.fn(async (): Promise<'pending' | 'failed'> => 'failed');
   const transaction = h.deps.paymentTransaction;

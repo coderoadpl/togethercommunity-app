@@ -457,7 +457,9 @@ expire its requested row. Until cleanup, an overdue row may remain listed; a new
 add can reclaim it subject to the final ownership check above. Addresses shows
 up to six names only while expiry is their latest lifecycle event in this
 workspace, with re-add instructions. Re-adding an expired entry of this workspace
-is possible with all six slots occupied. A new DNS attachment has a fresh id,
+is possible with all six slots occupied. Six expired entries still prevent adding
+a different hostname until cleanup frees a slot; the renewal allowance applies
+only to the same expired hostname. A new DNS attachment has a fresh id,
 token and checklist. Refusals reveal neither another workspace nor its deadline.
 
 This policy bounds one attachment, not reservations across its manual removal

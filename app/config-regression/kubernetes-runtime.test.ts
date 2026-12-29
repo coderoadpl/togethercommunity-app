@@ -27,9 +27,10 @@ const configLiteral = (path: string, name: string): string | undefined => z.obje
   .find((literal) => literal.startsWith(`${name}=`))?.slice(name.length + 1);
 const DEFAULT_POOL_MAX = 10;
 const MIGRATION_JOB = 1;
+const HOST_OPERATION_CONNECTIONS = 2;
 const rollingPods = (replicas: number, maxSurge: number): number => 2 * replicas + maxSurge;
 const perProcess = (poolMax: number, internalListener: boolean): number =>
-  poolMax + 1 + (internalListener ? CERTIFICATE_ADMISSION_POOL.max : 0);
+  poolMax + 1 + HOST_OPERATION_CONNECTIONS + (internalListener ? CERTIFICATE_ADMISSION_POOL.max : 0);
 
 describe('Node server limits', () => {
   it('drain for as long as the hosted platform lets a scheduled endpoint run', () => {
@@ -46,7 +47,8 @@ describe('Node server limits', () => {
 
   it('size the rollout connection budget for pods that still drain', () => {
     expect(contract).toContain(`release steps finish, at most ${seconds(SHUTDOWN_WORST_CASE_MS)} seconds after the signal`);
-    expect(contract).toContain('`(2 × replicas + maxSurge) × (DATABASE_POOL_MAX + 1 + admission pool) + 1 + reserve`');
+    expect(contract).toContain('`(2 × replicas + maxSurge) × (DATABASE_POOL_MAX + 1 + 2 + admission pool) + 1 + reserve`');
+    expect(contract).toContain(`plus up to ${String(HOST_OPERATION_CONNECTIONS)} host-operation connections`);
     expect(contract).toContain(`own pool of at most ${String(CERTIFICATE_ADMISSION_POOL.max)} connections in addition`);
     expect(contract).toContain(`the admission pool is ${String(CERTIFICATE_ADMISSION_POOL.max)} with the internal listener and 0 without it`);
     const pods = rollingPods(2, 1);

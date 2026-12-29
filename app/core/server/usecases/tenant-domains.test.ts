@@ -1828,17 +1828,18 @@ describe('pending domain expiry', () => {
     let now = Date.parse(boundary);
     const provisioner = new FakeProvisioner({ provider: 'dns' });
     vi.spyOn(provisioner, 'verify').mockImplementation(async (name) => {
-      if (name !== 'fresh.example.net') { now += 5000; return err(integrationUnavailable('Observation unavailable')); }
+      if (name === domain) { now += 5000; return err(integrationUnavailable('Observation unavailable')); }
+      now += 4000;
       return ok({ verified: true, misconfigured: false, verification: [], records: [],
         dnsProof: { ownership: true, routing: true, pendingMessage: null } });
     });
     const { deps, rows } = harness({ provisioner, clock: { nowIso: () => new Date(now).toISOString() }, rows: [
       pending({ provider: 'dns', ownershipToken: 'old-token' }),
-      pending({ id: 'second', domain: 'second.example.net', provider: 'dns', ownershipToken: 'second-token' }),
-      pending({ id: 'fresh', domain: 'fresh.example.net', provider: 'dns', ownershipToken: 'fresh-token', createdAt: boundary }),
+      pending({ id: 'fresh', tenantId: 't-acme', domain: 'fresh.example.net', provider: 'dns', ownershipToken: 'fresh-token', createdAt: boundary }),
+      pending({ id: 'next', domain: 'next.example.net', provider: 'dns', ownershipToken: 'next-token', createdAt: boundary }),
     ] });
-    expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { verified: 1 } });
-    expect(rows.find((row) => row.id === 'fresh')?.verified).toBe(true);
+    expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { verified: 2 } });
+    expect(rows.filter((row) => row.id === 'fresh' || row.id === 'next').every((row) => row.verified)).toBe(true);
     expect(rows.find((row) => row.id === 'expired')?.lastCheckedAt).not.toBeNull();
   });
 

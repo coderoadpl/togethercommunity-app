@@ -1,3 +1,4 @@
+import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
@@ -268,5 +269,53 @@ describe('DNS domain lifecycle at the server boundary', () => {
       expect((await ask(replica, domain.domain)).status).toBe(404);
     }
     expect(domains.findByDomain).toHaveBeenCalledTimes(124);
+  });
+
+  it('completes three different domain additions through two host-operation slots', async () => {
+    const names = ['first.parallel.example.net', 'second.parallel.example.net', 'third.parallel.example.net'];
+    const entered: string[] = [];
+    const firstTwoEntered = deferred();
+    const thirdRequested = deferred();
+    const release = deferred();
+    const requests: Promise<Response>[] = [];
+    const originalAdd = deps.domainProvisioner.add;
+    const originalLock = deps.tenantDomains.withHostLock;
+    const OriginalClient = pg.Client;
+    let connections = 0;
+    let locks = 0;
+    class CountingClient extends OriginalClient {
+      constructor(config?: pg.ClientConfig | string) { super(config); connections += 1; }
+    }
+    pg.Client = CountingClient;
+    deps.domainProvisioner.add = async (name) => {
+      entered.push(name);
+      if (entered.length === 2) firstTwoEntered.resolve();
+      await release.promise;
+      return ok({ verified: false, ownershipToken: `synthetic-token-${name}`, verification: [], records: [] });
+    };
+    deps.tenantDomains.withHostLock = async (name, operation, commit) => {
+      if (++locks === 3) thirdRequested.resolve();
+      return originalLock(name, operation, commit);
+    };
+    try {
+      for (const name of names.slice(0, 2)) requests.push(ownerAction(API_PATHS.tenantDomainAdd, name));
+      await Promise.race([firstTwoEntered.promise, Promise.all(requests).then(() => { throw new Error('Host operations did not reach their barrier'); })]);
+      requests.push(ownerAction(API_PATHS.tenantDomainAdd, names[2]));
+      await thirdRequested.promise;
+      expect(connections).toBe(2);
+      expect(entered).toHaveLength(2);
+      expect(entered).not.toContain(names[2]);
+      release.resolve();
+      for (const response of await Promise.all(requests)) expect(response.status).toBe(200);
+      expect(connections).toBe(3);
+      expect(entered.toSorted()).toEqual(names.toSorted());
+      for (const name of names) expect(await deps.tenantDomains.findAnyByDomain(name)).toMatchObject({ tenantId: 'acme', verified: false });
+    } finally {
+      release.resolve();
+      await Promise.allSettled(requests);
+      deps.domainProvisioner.add = originalAdd;
+      deps.tenantDomains.withHostLock = originalLock;
+      pg.Client = OriginalClient;
+    }
   });
 });

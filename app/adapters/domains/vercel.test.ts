@@ -162,6 +162,16 @@ describe('vercel domain provisioner', () => {
     expect(await subject.add('courses.example.net', { reuseExpiredAttachment: true })).toMatchObject({ ok: false });
   });
 
+  it('requires the configured branch during an ordinary ownership observation', async () => {
+    const { subject, recorded } = provisioner({
+      'GET /v9/projects/prj_1/domains/courses.example.net': { status: 200,
+        payload: { name: 'courses.example.net', projectId: 'prj_1', verified: true, gitBranch: 'main' } },
+      'GET /v6/domains/courses.example.net/config': { status: 200, payload: { misconfigured: false } },
+    }, [], { gitBranch: 'staging' });
+    expect(await subject.status('courses.example.net')).toMatchObject({ ok: false, error: { code: 'integration_unavailable' } });
+    expect(recorded).toHaveLength(1);
+  });
+
   it('distinguishes an absent attachment from an unavailable ownership observation', async () => {
     const { subject, recorded } = provisioner({
       'GET /v9/projects/prj_1/domains/courses.example.net': { status: 404 },

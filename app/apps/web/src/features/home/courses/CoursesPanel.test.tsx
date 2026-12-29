@@ -1384,6 +1384,7 @@ describe('CoursesPanel courses tab', () => {
     expect(changes).toBe(0);
     await userEvent.click(screen.getByRole('button', { name: en.courses.addChapter }));
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.studioEditor.continue }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await waitFor(() => expect(name).toHaveValue(''));
     await userEvent.type(name, 'Second shared chapter');
     await userEvent.click(screen.getByRole('button', { name: en.courses.addChapter }));

@@ -76,6 +76,7 @@ describe('CommandPalette', () => {
     await userEvent.click(await screen.findByRole('option', { name: /Reader course 2/ }));
     const navigationDialog = await screen.findByRole('dialog', { name: en.common.unsavedChanges });
     await userEvent.click(within(navigationDialog).getByRole('button', { name: en.studioEditor.discard }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await waitFor(() => expect(screen.getByLabelText(en.common.description)).toHaveValue('Description c2'));
     await userEvent.type(screen.getByLabelText(en.common.description), ' edited');
     await userEvent.click(within(screen.getByTestId('editor-save-bar')).getByRole('button', { name: en.studioEditor.save }));

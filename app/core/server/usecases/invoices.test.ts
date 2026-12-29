@@ -2295,6 +2295,33 @@ describe('cross-border KSeF invoices', () => {
     expect(requesterNips).toEqual(['5555555555', '5555555555']);
   });
 
+  it('refuses a freeze when locked billing differs from the VIES consultation', async () => {
+    const sold = euroOrder({ currency: 'PLN', paidAt: '2027-01-02T10:00:00.000Z', billing: { ...foreignBilling, companyName: 'Example GmbH', euVatId: 'DE123456789' } });
+    const h = crossBorderHarness({ enabled: false, coveredHistory: true, ossRegistered: false, order: sold });
+    if (h.deps.crossBorder === null || h.deps.invoices.withInvoiceOrderLock === undefined) throw new Error('Missing invoice dependencies');
+    const baseLock = h.deps.invoices.withInvoiceOrderLock;
+    h.deps.invoices.withInvoiceOrderLock = async (tenantId, orderId, work) => baseLock(tenantId, orderId, async (locked) => {
+      const lockedBilling = locked.order?.billing;
+      if (locked.order === null || lockedBilling === null || lockedBilling === undefined) return work(locked);
+      return work({
+        ...locked,
+        order: {
+          ...locked.order,
+          billing: {
+            address: lockedBilling.address ?? 'Example Street 1',
+            city: lockedBilling.city ?? 'Berlin',
+            postalCode: lockedBilling.postalCode ?? '10115',
+            country: lockedBilling.country ?? 'DE',
+            nip: lockedBilling.nip ?? null,
+            companyName: 'Changed GmbH',
+          },
+        },
+      });
+    });
+    expect(await requestInvoice(ctx, sold.id, h.deps)).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'vat_decision_changed' } } });
+    expect(h.frozenXml()).toBeNull();
+  });
+
   it('retains the historical binding when the current setting was removed', async () => {
     const sold = euroOrder({ currency: 'PLN', paidAt: '2027-01-02T10:00:00.000Z' });
     const h = crossBorderHarness({ enabled: false, coveredHistory: true, ossRegistered: false, order: sold });

@@ -517,7 +517,7 @@ const readVatDecisionContext = async (
   const viesLookup = { billingCountry, euVatId, companyName };
   const consultation = await crossBorder.vies.checkVatNumber({ prefix: euVatId.slice(0, 2), number: euVatId.slice(2), requesterNip });
   if (viesConfirmsBusinessBuyer(consultation, companyName)) {
-    return { context: null, bypassedConfirmedBusiness: true, recheckExposure: false, destinationChoiceSettings: null, viesLookup };
+    return { context: null, bypassedConfirmedBusiness: true, recheckExposure: false, destinationChoiceSettings, viesLookup };
   }
   return { context, bypassedConfirmedBusiness: false, recheckExposure: false, destinationChoiceSettings: null, viesLookup };
 };
@@ -703,14 +703,24 @@ const issueKsef = async (
     }),
   });
   const freeze = async () => {
-    if (crossBorderOrder === null && deps.crossBorder !== null && !crossBorderResult.bypassedConfirmedBusiness) {
-      if (crossBorderResult.destinationChoiceSettings !== null
-        && destinationChoiceCovers(order, crossBorderResult.destinationChoiceSettings, await deps.crossBorder.decisions.firstDestinationChoiceSaleDate(tenantId))) {
-        return err(vatDecisionChanged('A cross-border VAT decision became necessary during invoice creation; retry.'));
+    if (deps.crossBorder !== null) {
+      const stored = await deps.crossBorder.decisions.findByOrder(tenantId, order.id);
+      const workspace = await deps.crossBorder.settings.findSettings(tenantId);
+      const settings = crossBorderSettingsOf(workspace);
+      const firstChoiceSaleDate = settings.destinationTaxationChosen
+        ? await deps.crossBorder.decisions.firstDestinationChoiceSaleDate(tenantId)
+        : null;
+      const choiceCovers = destinationChoiceCovers(order, settings, firstChoiceSaleDate);
+      const thresholdCandidate = warsawCalendarDate(order.paidAt ?? order.createdAt) >= OSS_REGISTRATION_IMPLIES_CHOICE_FROM
+        && potentialThresholdConsumerSale(order, settings);
+      const exposure = thresholdCandidate
+        && await deps.crossBorder.decisions.hasOssRegistrationExposure(tenantId, order.mode ?? 'live');
+      const currentContext = settings.enabled || stored !== null || choiceCovers || (exposure && !crossBorderResult.bypassedConfirmedBusiness);
+      if ((crossBorderResult.context !== null) !== currentContext) {
+        return err(vatDecisionChanged('A cross-border VAT decision changed during invoice creation; retry.'));
       }
-      if (crossBorderResult.recheckExposure
-        && await deps.crossBorder.decisions.hasOssRegistrationExposure(tenantId, order.mode ?? 'live')) {
-        return err(vatDecisionChanged('A cross-border VAT decision became necessary during invoice creation; retry.'));
+      if (crossBorderResult.context === null && stored !== null) {
+        return err(vatDecisionChanged('A cross-border VAT decision was stored during invoice creation; retry.'));
       }
     }
     return createFrozenKsef(

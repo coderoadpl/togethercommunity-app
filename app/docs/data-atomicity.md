@@ -315,10 +315,11 @@ transaction's level.
   use the same physical connection and outer `READ COMMITTED` transaction;
   nested transaction calls are savepoints, not additional pool checkouts.
   The advisory lock stays held through the outer commit or rollback. The
-  final check does not recompute a final VAT decision: changed eligibility
-  refuses the freeze and requires a retry. Disabled-handling VIES consultation
-  happens before `withInvoiceOrderLock`; no VIES call runs while the order or
-  workspace/mode lock is held. VIES remains an external read, not a transactional
+  final check re-reads the stored decision, current settings, destination-choice
+  coverage and OSS exposure; any changed eligibility refuses the freeze and
+  requires a retry. Disabled-handling VIES consultation happens before
+  `withInvoiceOrderLock`; no VIES call runs while the order or workspace/mode lock
+  is held. VIES remains an external read, not a transactional
   write, and the lock does not serialize changes to the workspace settings. The
   iFirma claim commits before the provider call.
 - Coupons: `CouponManagementRepository.create`,

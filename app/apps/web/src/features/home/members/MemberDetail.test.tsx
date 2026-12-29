@@ -22,6 +22,7 @@ import { en } from '../../../i18n/en.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { MemberDetail } from './MemberDetail.js';
+import { PanelContextProvider } from '../panel-context.js';
 
 const member: MemberWithProductIds = {
   id: 'member-1',
@@ -134,6 +135,7 @@ const setup = (sends = emailSends, modes: ('live' | 'test')[] = ['live']): { ban
   const grantBodies: unknown[] = [];
   const revoked: string[] = [];
   server.use(
+    http.get('/api/subscriptions/:subscriptionId/cancellations', () => HttpResponse.json({ ok: true, data: { attempts: [], nextCursor: null, currentGrant: { id: null, startsAt: null, expiresAt: null, state: 'missing' }, effectiveAttempt: null } })),
     http.get('/api/download-copies', () => HttpResponse.json({ ok: true, data: { copies: [] } })),
     http.get('/api/members/:memberId/grants', () => HttpResponse.json({ ok: true, data: { grants } })),
     http.get('/api/members/:memberId/commerce', () => HttpResponse.json({
@@ -253,7 +255,7 @@ const renderMemberDetail = (value: MemberWithProductIds = member, search = '') =
   const detailRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/panel/members/$memberId',
-    component: () => <MemberDetail member={value} onBack={() => undefined} />,
+    component: () => <PanelContextProvider value={{ tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: 'owner', memberId: null }, email: 'owner@example.test', emailVerified: true }}><MemberDetail member={value} onBack={() => undefined} /></PanelContextProvider>,
   });
   const router = createRouter({
     routeTree: rootRoute.addChildren([detailRoute]),

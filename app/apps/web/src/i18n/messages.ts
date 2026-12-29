@@ -1,3 +1,4 @@
+import type { CancellationCopy } from '#core/domain/subscription-cancellation-copy.en.js';
 import type { DNS_DOMAIN_REASONS } from '#core/domain/dns-domain-reasons.js';
 import type { CrossBorderMessages } from './cross-border.en.js';
 import type { furgonetkaEn } from './furgonetka.en.js';
@@ -134,6 +135,7 @@ export interface OAuthMessages {
 }
 
 export interface Messages {
+  subscriptionCancellation: CancellationCopy;
   metaCapi: {
     privacyPolicy: string;
     newTabHint: string;

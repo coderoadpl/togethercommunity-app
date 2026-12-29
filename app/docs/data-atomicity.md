@@ -1512,6 +1512,19 @@ payment settlement lock first, and `MarketingDeliveryTransaction.run` and
 `FOR NO KEY UPDATE` first. `markSent` and `markFailed` read
 the outbox row's tenant with a plain `SELECT` first, which takes no row lock.
 
+Staff single-subscription cancellation is a separate short `READ COMMITTED`
+history transaction: member `FOR NO KEY UPDATE`, then subscription `FOR UPDATE`,
+then typed request or result append. It takes neither the settlement nor erasure
+advisory lock after those rows. The weaker member lock allows a webhook holding
+the subscription row to insert its member-event foreign key (`KEY SHARE`) and
+commit instead of deadlocking. Request admission rechecks current authorization,
+local confirmation, immutable same-key identity, ordered request/result revision
+and the less-than-two-minute missing-result guard. Provider reads/writes happen
+outside every transaction and row lock, only after acknowledged request commit.
+Result append changes no subscription, grant or member projection. PostgreSQL
+barrier tests exercise both webhook and erasure lock orders. See
+[staff cancellation](staff-subscription-cancellation.md).
+
 The narrower locks that follow have no common order. `pseudonymize` locks the
 member row and then the account row with `SELECT ... FOR UPDATE`, and only
 later the advisory locks of the import batches that hold the address (seed `3`,

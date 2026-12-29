@@ -1989,7 +1989,7 @@ it.each(['no key', 'different account', 'missing email', 'terms', 'shipping', 'p
     const input = { ...inlineInput, ...(reason === 'missing email' ? { email: undefined } : {}),
       ...(reason === 'different account' ? { inlinePublishableKey: 'pk_live_different' } : {}) };
     const selected = reason === 'shipping' ? { ...product, deliveryMethod: 'shipping' as const } : product;
-    const result = await startCheckoutSession(tenant, 'https://shop.example.test', input, { product: selected, price: null }, deps,
+    const result = await startCheckoutSession(tenant, 'https://shop.example.test', input, { product: selected, price: oneTimePrice }, deps,
       undefined, undefined, reason === 'terms' ? { termsUrl: 'https://shop.example.test/terms', privacyUrl: 'https://shop.example.test/privacy', termsAcceptanceMessage: 'Accept terms' } : undefined);
     expect(result).toMatchObject({ ok: true, value: { url: 'https://checkout.stripe.test/default' } });
     const [request, credential] = create.mock.calls[0] ?? [];
@@ -2384,6 +2384,9 @@ describe('inline checkout attempts', () => {
     'free order': async (h: ReturnType<typeof attemptHarness>) => {
       const find = h.deps.products.findById;
       h.deps.products.findById = async (tenantId, id) => id === 'free-1' ? { ...product, id, priceCents: 0 } : find(tenantId, id);
+      const list = h.deps.prices.listActiveByProducts;
+      h.deps.prices.listActiveByProducts = async (...input) => [...await list(...input),
+        { ...oneTimePrice, id: 'price-free-1', productId: 'free-1', amountCents: 0 }];
       return h.start({ productId: 'free-1', email: 'buyer@example.test', inlineAttemptId: attemptId });
     },
   };
@@ -2596,7 +2599,7 @@ describe('inline checkout attempts', () => {
     const { startCheckoutSession } = await import('./checkout.js');
     const request = (mode: StripeMode) => mode === 'live'
       ? h.start(hostedInput)
-      : startCheckoutSession(tenant, 'https://shop.example.test', { ...hostedInput, expectedMode: 'test' }, { product, price: null }, h.deps,
+      : startCheckoutSession(tenant, 'https://shop.example.test', { ...hostedInput, expectedMode: 'test' }, { product, price: oneTimePrice }, h.deps,
         undefined, { mode: 'test', memberId: 'staff-member' });
     expect(await request(from)).toMatchObject({ ok: true });
     if (key === 'without') storeKeys([to]);
@@ -2626,7 +2629,10 @@ describe('inline checkout attempts', () => {
   it.each(['zero total', 'free coupon'] as const)('closes the attempt before completing a %s order', async (path) => {
     const coupon = path === 'free coupon' ? await directCouponCheckout({ kind: 'amount', value: 4900, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'all', mode: 'per_unit' } }) : undefined;
     const deps = withElements(coupon?.deps ?? checkoutDeps());
-    if (coupon === undefined) deps.products.findById = async () => ({ ...product, priceCents: 0 });
+    if (coupon === undefined) {
+      deps.products.findById = async () => ({ ...product, priceCents: 0 });
+      deps.prices.listActiveByProducts = async () => [{ ...oneTimePrice, amountCents: 0 }];
+    }
     const attempts = await seedHeldSession(deps);
     const expire = vi.spyOn(deps.payment, 'expireCheckoutSession');
     const { createCheckoutSession } = await import('./checkout.js');
@@ -2640,6 +2646,7 @@ describe('inline checkout attempts', () => {
   it('refuses a free order while the held session cannot be expired', async () => {
     const deps = withElements(checkoutDeps());
     deps.products.findById = async () => ({ ...product, priceCents: 0 });
+    deps.prices.listActiveByProducts = async () => [{ ...oneTimePrice, amountCents: 0 }];
     const attempts = await seedHeldSession(deps);
     vi.spyOn(deps.payment, 'expireCheckoutSession').mockResolvedValue(err(validation('Checkout session is complete')));
     const { createCheckoutSession } = await import('./checkout.js');

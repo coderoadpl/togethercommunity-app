@@ -37,7 +37,9 @@ export const cancellationHistoryLines = (history: CancellationHistory, copy: Can
 export const cancellationAttemptLines = (attempt: CancellationAttemptPublic, copy: CancellationCopy, language: 'en' | 'pl'): string[] => [
   `${copy.reference}: ${attempt.id}`, `${attempt.request.timing === null ? copy.observe : copy[attempt.request.timing]} / ${cancellationDate(attempt.requestedAt, language)} / ${copy.states[attempt.state]}`,
   ...(attempt.result?.diagnostic === 'paused_schedule_refused' ? [copy.pausedRefused] : []), ...(attempt.result?.diagnostic === 'period_changed' ? [copy.periodChanged] : []),
-  ...(attempt.result?.diagnostic === 'ambiguous_period' ? [copy.ambiguousPeriod] : []),  ...(attempt.result?.observedProviderPeriodEnd == null ? [] : [`${copy.providerEnd}: ${cancellationDate(attempt.result.observedProviderPeriodEnd, language)}`]),
-  ...(attempt.result?.observedCancellationAt == null ? [] : [`${copy.recordedEnd}: ${cancellationDate(attempt.result.observedCancellationAt, language)}`]),
+  ...(attempt.result?.diagnostic === 'ambiguous_period' ? [copy.ambiguousPeriod] : []),
+  ...(attempt.result?.requestedProviderPeriodEnd == null ? [] : [`${copy.requestedProviderPeriodEnd}: ${cancellationDate(attempt.result.requestedProviderPeriodEnd, language)}`]),
+  ...(attempt.result?.observedProviderPeriodEnd == null ? [] : [`${copy.providerPeriodEnd}: ${cancellationDate(attempt.result.observedProviderPeriodEnd, language)}`]),
+  ...(attempt.result?.observedCancellationAt == null ? [] : [`${copy.providerEnd}: ${cancellationDate(attempt.result.observedCancellationAt, language)}`]),
   ...(attempt.state === 'unconfirmed' ? [copy.unconfirmed] : []), ...(attempt.superseded ? [copy.superseded] : []), copy.accessPending,
 ];

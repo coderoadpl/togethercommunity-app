@@ -224,6 +224,26 @@ describe('staff cancellation PostgreSQL boundaries', () => {
     expect(state?.decisionRevision).toEqual({ request: '9007199254740993', result: '9007199254740994' });
     expect(Date.parse(state?.attempts[0]?.requestedAt ?? '')).toBeGreaterThan(Date.parse(now));
   });
+  it('records requestedAt only after a real PostgreSQL subscription row-lock wait is released', async () => {
+    const d = deps(); const input = await inputFor(d); const holder = await openTestSession(database.url); const observer = await openTestSession(database.url);
+    let pending: ReturnType<typeof createSubscriptionCancellation> | undefined;
+    try {
+      await holder.query('begin');
+      const backend = await holder.query<{ pid: number }>('select pg_backend_pid() as pid');
+      const pid = backend.rows[0]?.pid; if (pid === undefined) throw new Error('Missing backend');
+      await holder.query('select id from member_subscriptions where tenant_id=$1 and id=$2 for update', [f.tenantId, f.subscriptionId]);
+      pending = createSubscriptionCancellation(ctx(), f.subscriptionId, input, d);
+      await watch.untilBlockedBy(observer, pid);
+      const release = await holder.query<{ releasedAt: string }>(`select to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "releasedAt"`);
+      const releasedAt = release.rows[0]?.releasedAt; if (releasedAt === undefined) throw new Error('Missing database time');
+      await holder.query('commit');
+      const result = await pending;
+      expect(result.ok).toBe(true); if (!result.ok) throw new Error(result.error.message);
+      expect(Date.parse(result.value.attempt.requestedAt)).toBeGreaterThanOrEqual(Date.parse(releasedAt));
+      const saved = await d.repository.read(f.tenantId, f.subscriptionId, 'owner-example');
+      expect(saved?.attempts[0]?.requestedAt).toBe(result.value.attempt.requestedAt);
+    } finally { await holder.query('rollback'); await pending; await Promise.all([holder.end(), observer.end()]); }
+  });
   it('one of two concurrent new keys wins admission and same-key re-delivery remains local', async () => {
     const d = deps(); const input = await inputFor(d); const started = deferred(); const finish = deferred();
     d.payment.cancelSubscription = async () => { started.resolve(); await finish.promise; return ok({ canceled: false, alreadySettled: false, outcome: { kind: 'unknown', diagnostic: 'provider_unavailable' } }); };

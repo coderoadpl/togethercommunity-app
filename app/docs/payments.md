@@ -2284,8 +2284,11 @@ Confirm provider period/effective cancellation date, `cancel_at`, flag and
 schedule state, not just `cancel_at_period_end`. Refuse custom, attached,
 ambiguous or unsupported schedules instead of replacing them. Compare the
 mutation response against the confirmed provider date separately from the
-displayed access bound. If renewal caused a later date, retain and display both
-dates, the mismatch and possible renewal, without automatic correction. Stripe
+displayed access bound. Results label the actual provider cancellation date and
+the observed provider period end separately; neither is a local access bound.
+If renewal caused a later date, retain and display the accepted provider period
+end, observed provider period end and actual cancellation date, the mismatch and
+possible renewal, without automatic correction. Stripe
 POST idempotency keys can replay stored responses/errors; they have no effect
 on immediate DELETE cancellation, whose handler deduplication uses the local
 ledger. Warn that cancellation can stop automatic collection of **other finalized

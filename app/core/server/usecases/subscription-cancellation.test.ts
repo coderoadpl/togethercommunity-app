@@ -23,14 +23,15 @@ const setup = () => {
   const read = vi.fn(async () => { expect(locked).toBe(false); return { kind: 'observed' as const, state: { ...provider } }; });
   const write = vi.fn<SubscriptionCancellationDeps['payment']['cancelSubscription']>(async (input) => {
     expect(locked).toBe(false); expect(committed).toBe(true);
-    provider = { ...provider, status: input.timing === 'now' ? 'canceled' : provider.status, cancelAtPeriodEnd: input.timing === 'period_end' || provider.cancelAtPeriodEnd };
+    provider = { ...provider, status: input.timing === 'now' ? 'canceled' : provider.status, endedAt: input.timing === 'now' ? now : null,
+      cancelAt: input.timing === 'period_end' ? provider.currentPeriodEnd : null, cancelAtPeriodEnd: input.timing === 'period_end' };
     return ok({ canceled: input.timing === 'now', alreadySettled: false, outcome: { kind: 'observed', state: { ...provider } } });
   });
   const repository: SubscriptionCancellationRepository = {
     read: async (tenantId, id) => { state.databaseNow = now; return tenantId === state.subscription.tenantId && id === 's1' ? state : null; },
     change: async (tenantId, id, _actor, decide) => {
       if (tenantId !== state.subscription.tenantId || id !== 's1') throw new Error('Unscoped write');
-      locked = true;
+      state.databaseNow = now; locked = true;
       try {
         const decision = decide(state, now);
         if (!decision.ok) return decision;
@@ -159,7 +160,8 @@ describe('staff subscription cancellation', () => {
     expect((await previewSubscriptionCancellation(context, 's1', 'now', h.deps)).ok).toBe(false);
   });
   it('rechecks authorization under the row locks and keeps history readable without write capability', async () => {
-    const h = setup(); const input = await h.input(); h.state.actor.role = null;
+    const h = setup(); const input = await h.input(); const change = h.deps.repository.change;
+    h.deps.repository.change = (...args) => { h.state.actor.role = null; return change(...args); };
     expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
     const reader = { ...context, identity: { ...context.identity, staffRole: 'admin' as const, emailVerified: false } };
     expect((await listSubscriptionCancellations(reader, 's1', {}, h.deps)).ok).toBe(true);
@@ -192,7 +194,7 @@ describe('staff subscription cancellation', () => {
     expect((await first).ok).toBe(true);
     expect((await h.preview()).observed.providerStatus).toBe('canceled');
     expect(h.state.attempts).toHaveLength(2);
-    expect(h.state.attempts[0]?.result?.confirmedTiming).toBe('now');
+    expect(h.state.attempts[0]?.result).toMatchObject({ confirmedTiming: 'now', outcome: firstTiming === 'now' ? 'confirmed' : 'already_ended', requestedDecisionMatched: firstTiming === 'now' });
     expect(h.state.attempts[1]?.result?.confirmedTiming).toBe(nextTiming);
   });
   it('does not start a provider mutation when its own admitted request aged to two minutes', async () => {
@@ -221,7 +223,7 @@ describe('staff subscription cancellation', () => {
     expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'state_changed', result: { diagnostic: 'configuration_changed' } } } });
     expect(h.write).not.toHaveBeenCalled();
   });
-  it('rejects machine actors and impersonation even with a write-capability override', async () => {
+  it('rejects machine actors even with a write-capability override', async () => {
     const h = setup(); const input = await h.input();
     expect(await createSubscriptionCancellation({ ...context, capabilities: ['order:refund'], machineActor: { kind: 'application_key', apiKeyId: 'key-example' } }, 's1', input, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
     expect(h.read).toHaveBeenCalledTimes(1); expect(h.write).not.toHaveBeenCalled();
@@ -379,6 +381,108 @@ describe('staff subscription cancellation', () => {
     h.deps.repository.change = (...args) => { h.setNow('1998-07-01T10:02:00.000Z'); return change(...args); };
     expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'confirmed', requestedAt: '1998-07-01T10:02:00.000Z' } } });
     expect(h.write).toHaveBeenCalledTimes(1);
+  });
+  it.each(['now', 'period_end'] as const)('rejects period and custom schedule changes at the final %s provider read', async (timing) => {
+    for (const patch of [{ currentPeriodEnd: '1998-09-01T00:00:00.000Z' }, { scheduleId: 'schedule-example' }, { cancelAt: '1998-07-15T00:00:00.000Z' }]) {
+      const h = setup(); const input = await h.input(timing); h.setProvider(patch); h.read.mockClear();
+      expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'state_changed', result: { providerWriteAttempted: false } } } });
+      expect(h.read).toHaveBeenCalledTimes(1); expect(h.write).not.toHaveBeenCalled();
+    }
+  });
+  it('stops on a local change observed during the provider read even if another read could see it restored', async () => {
+    const h = setup(); const input = await h.input(); const read = h.deps.repository.read; let calls = 0;
+    h.deps.repository.read = async (...args) => {
+      const state = await read(...args);
+      if (++calls !== 3 || state === null) return state;
+      return { ...state, subscription: { ...state.subscription, updatedAt: end } };
+    };
+    expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'state_changed' } } });
+    expect(h.write).not.toHaveBeenCalled();
+  });
+  it.each(['provider_read', 'before_write'] as const)('rechecks authorization at %s after admission', async (stage) => {
+    const h = setup(); const input = await h.input(); const read = h.deps.repository.read; let calls = 0;
+    h.deps.repository.read = async (...args) => {
+      const state = await read(...args);
+      return state !== null && ++calls === (stage === 'provider_read' ? 3 : 4) ? { ...state, actor: { ...state.actor, role: null } } : state;
+    };
+    expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'state_changed', result: { providerWriteAttempted: false } } } });
+    expect(h.write).not.toHaveBeenCalled();
+  });
+  it.each(['impersonation', 'machine', 'capabilities'] as const)('preserves the full context under admission locks: %s', async (kind) => {
+    const h = setup(); const input = await h.input(); const change = h.deps.repository.change;
+    const ctx: Parameters<typeof createSubscriptionCancellation>[0] = { ...context, capabilities: ['order:refund'] };
+    h.deps.repository.change = (...args) => {
+      if (kind === 'impersonation') ctx.impersonation = { id: 'view-example', actorUserId: 'owner-example', actorEmail: 'owner@example.test', actorName: 'Owner', actorStaffRole: 'owner', subjectMemberId: 'm1', subjectName: 'Member', expiresAt: end };
+      if (kind === 'machine') ctx.machineActor = { kind: 'application_key', apiKeyId: 'key-example' };
+      if (kind === 'capabilities') ctx.capabilities = [];
+      return change(...args);
+    };
+    expect((await createSubscriptionCancellation(ctx, 's1', input, h.deps)).ok).toBe(false);
+    expect(h.state.attempts).toEqual([]); expect(h.write).not.toHaveBeenCalled();
+  });
+  it.each([false, true])('rejects actual impersonation on preview, create and history (override=%s)', async (override) => {
+    const h = setup(); const input = await h.input(); h.read.mockClear();
+    const ctx: Parameters<typeof createSubscriptionCancellation>[0] = { ...context,
+      ...(override ? { capabilities: ['order:refund', 'member:commerce:read'] as const } : {}),
+      impersonation: { id: 'view-example', actorUserId: 'owner-example', actorEmail: 'owner@example.test', actorName: 'Owner', actorStaffRole: 'owner', subjectMemberId: 'm1', subjectName: 'Member', expiresAt: end } };
+    expect((await previewSubscriptionCancellation(ctx, 's1', 'now', h.deps)).ok).toBe(false);
+    expect((await createSubscriptionCancellation(ctx, 's1', input, h.deps)).ok).toBe(false);
+    expect((await listSubscriptionCancellations(ctx, 's1', {}, h.deps)).ok).toBe(false);
+    expect(h.read).not.toHaveBeenCalled(); expect(h.write).not.toHaveBeenCalled(); expect(h.state.attempts).toEqual([]);
+  });
+  it('does not attribute an independently ended mutation response to a period-end decision', async () => {
+    const h = setup(); const input = await h.input('period_end');
+    h.write.mockResolvedValueOnce(ok({ canceled: true, alreadySettled: false, outcome: { kind: 'observed', state: { id: 'sub_example', mode: 'live', status: 'canceled', currentPeriodEnd: end, endedAt: initial, cancelAt: null, cancelAtPeriodEnd: false, scheduleId: null, customerId: null, metadataTenantId: 'tenant-a' } } }));
+    expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'already_ended', result: { confirmedTiming: 'now', requestedDecisionMatched: false, providerWriteAttempted: true } } } });
+  });
+  it.each(['1997-01-01T00:00:00.000Z', '2030-01-01T00:00:00.000Z'])('uses database time despite process time %s for preview, replay, history and admission', async (processNow) => {
+    const h = setup(); const clock = vi.fn(() => processNow); h.deps.clock.nowIso = clock;
+    h.state.grant = { id: 'grant-example', tenantId: 'tenant-a', memberId: 'm1', productId: 'p1', mode: 'live', startsAt: initial, expiresAt: end, source: 'stripe', legacyId: null, createdAt: initial };
+    const input = await h.input(); expect(input.expected.grant.state).toBe('active');
+    h.write.mockRejectedValueOnce(new Error('Lost'));
+    await expect(createSubscriptionCancellation(context, 's1', input, h.deps)).rejects.toThrow('Lost');
+    for (const [at, state] of [['1998-07-01T10:01:59.999Z', 'in_progress'], ['1998-07-01T10:02:00.000Z', 'unconfirmed']] as const) {
+      h.setNow(at);
+      expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { state } } });
+      expect(await listSubscriptionCancellations(context, 's1', {}, h.deps)).toMatchObject({ ok: true, value: { attempts: [{ state }], currentGrant: { state: 'active' } } });
+      if (state === 'in_progress') expect(await createSubscriptionCancellation(context, 's1', { ...input, requestKey: 'next' }, h.deps)).toMatchObject({ ok: false, error: { message: 'Another attempt is in progress' } });
+    }
+    expect((await createSubscriptionCancellation(context, 's1', await h.input('now', 'next'), h.deps)).ok).toBe(true);
+    expect(clock).not.toHaveBeenCalled();
+  });
+  it.each([{ displayedPeriodEnd: '2030-01-01T00:00:00.000Z' }, { providerStatus: 'incomplete' }, { providerScheduleId: 'schedule-example' }, { providerCancelAt: '1998-07-15T00:00:00.000Z' }])('rejects forged confirmation at admission without provider reads or events: %j', async (patch) => {
+    const h = setup(); const input = await h.input(); h.read.mockClear();
+    expect(await createSubscriptionCancellation(context, 's1', { ...input, expected: { ...input.expected, ...patch } }, h.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(h.read).not.toHaveBeenCalled(); expect(h.write).not.toHaveBeenCalled(); expect(h.state.attempts).toEqual([]);
+  });
+  it('compares immutable concurrent same-key request contents under lock', async () => {
+    const h = setup(); const input = await h.input(); const change = h.deps.repository.change;
+    h.deps.repository.change = (...args) => {
+      h.state.attempts.push({ id: 'subscription-cancel-request:["tenant-a","s1","key-1"]', requestedAt: initial, result: null, request: {
+        ...input, expected: { ...input.expected, providerPeriodEnd: '1998-09-01T00:00:00.000Z' }, kind: 'cancel', timing: 'now', priorAttemptReference: null, attemptReference: '00000000-0000-4000-8000-000000000099', subscriptionId: 's1', providerSubscriptionId: 'sub_example', actorUserId: context.identity.userId, mode: 'live', observedAt: initial, previousRequestId: null,
+      } }); return change(...args);
+    };
+    h.read.mockClear();
+    expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(h.read).not.toHaveBeenCalled(); expect(h.write).not.toHaveBeenCalled(); expect(h.state.attempts).toHaveLength(1);
+  });
+  it('validates the prior attempt inside admission even with a matching expected reference', async () => {
+    const h = setup(); const input = await h.input(); h.read.mockClear();
+    const priorAttemptReference = '00000000-0000-4000-8000-000000000099';
+    expect(await createSubscriptionCancellation(context, 's1', { ...input, priorAttemptReference, expected: { ...input.expected, priorAttemptReference } }, h.deps)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(h.read).not.toHaveBeenCalled(); expect(h.write).not.toHaveBeenCalled(); expect(h.state.attempts).toEqual([]);
+  });
+  it('a later confirmed attempt supersedes an earlier request before its provider read', async () => {
+    const h = setup(); const input = await h.input('period_end'); const change = h.deps.repository.change; let calls = 0;
+    h.deps.repository.change = async (...args) => {
+      const result = await change(...args);
+      const first = h.state.attempts[0];
+      if (++calls === 1 && first !== undefined) h.state.attempts.push({ ...structuredClone(first), id: 'later-request', request: { ...first.request, attemptReference: '00000000-0000-4000-8000-000000000099' }, result: { requestEventId: 'later-request', subscriptionId: 's1', outcome: 'confirmed', confirmedTiming: 'now', diagnostic: 'provider_observed', providerWriteAttempted: true, observedAt: initial } });
+      return result;
+    };
+    h.read.mockClear();
+    expect(await createSubscriptionCancellation(context, 's1', input, h.deps)).toMatchObject({ ok: true, value: { attempt: { state: 'state_changed', result: { diagnostic: 'superseded' } } } });
+    expect(h.read).not.toHaveBeenCalled(); expect(h.write).not.toHaveBeenCalled();
   });
   it('uses the exact earlier paid end and access state in confirmation', async () => {
     const h = setup(); h.setProvider({ currentPeriodEnd: '1998-07-30T00:00:00.000Z' });

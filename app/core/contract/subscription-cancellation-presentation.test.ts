@@ -26,6 +26,27 @@ describe('subscription cancellation presentation in both languages', () => {
       expect(lines).not.toContain(copy.collectionUntil(cancellationDate(preview.observed.displayedPeriodEnd, language)));
     }
   });
+  it.each(['en', 'pl'] as const)('keeps actual cancellation, provider period and accepted period distinct in %s', (language) => {
+    const copy = language === 'en' ? cancellationEn : cancellationPl;
+    const attempt = cancellationExamplePublicAttempt();
+    if (attempt.result === null) throw new Error('Missing fixture');
+    const canceledAt = '1998-07-01T10:00:00.000Z'; const period = '1998-08-01T00:00:00.000Z';
+    attempt.state = 'confirmed'; attempt.result.outcome = 'confirmed'; attempt.result.confirmedTiming = 'now';
+    attempt.result.observedProviderPeriodEnd = period; attempt.result.observedCancellationAt = canceledAt;
+    expect(cancellationAttemptLines(attempt, copy, language)).toContain(`${copy.providerEnd}: ${cancellationDate(canceledAt, language)}`);
+    expect(cancellationAttemptLines(attempt, copy, language)).toContain(`${copy.providerPeriodEnd}: ${cancellationDate(period, language)}`);
+    expect(cancellationAttemptLines(attempt, copy, language).some((line) => line.startsWith(`${copy.recordedEnd}:`))).toBe(false);
+    attempt.state = 'state_changed'; attempt.result.outcome = 'state_changed'; attempt.result.confirmedTiming = null; attempt.result.observedCancellationAt = null;
+    expect(cancellationAttemptLines(attempt, copy, language).some((line) => line.startsWith(`${copy.providerEnd}:`))).toBe(false);
+    attempt.state = 'provider_state_mismatch'; attempt.result.outcome = 'provider_state_mismatch'; attempt.result.diagnostic = 'period_changed';
+    attempt.result.requestedProviderPeriodEnd = period; attempt.result.observedProviderPeriodEnd = '1998-09-01T00:00:00.000Z';
+    attempt.result.observedCancellationAt = '1998-09-02T00:00:00.000Z';
+    const lines = cancellationAttemptLines(attempt, copy, language);
+    expect(lines).toContain(`${copy.requestedProviderPeriodEnd}: ${cancellationDate(period, language)}`);
+    expect(lines).toContain(`${copy.providerPeriodEnd}: ${cancellationDate(attempt.result.observedProviderPeriodEnd, language)}`);
+    expect(lines).toContain(`${copy.providerEnd}: ${cancellationDate(attempt.result.observedCancellationAt, language)}`);
+    expect(lines).toContain(copy.periodChanged);
+  });
   it('names the Warsaw zone and the actual summer and winter offsets rather than the host zone', () => {
     for (const language of ['en', 'pl'] as const) {
       expect(cancellationDate('1998-07-01T10:00:00.000Z', language)).toContain('12:00:00 (Europe/Warsaw, UTC+02:00)');

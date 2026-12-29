@@ -28,15 +28,16 @@ const writePermission = (ctx: Ctx): Result<string, AppError> => {
   if (ctx.machineActor !== undefined || ctx.impersonation !== undefined) return err(forbidden('Subscription cancellation requires a staff session'));
   return authorizeTenant(ctx, 'order:refund');
 };
-const currentPermission = (ctx: Ctx, state: SubscriptionCancellationState): Result<string, AppError> => writePermission({
-  identity: { ...ctx.identity, staffRole: state.actor.role, emailVerified: state.actor.emailVerified },
-});
+const currentPermission = (ctx: Ctx, state: SubscriptionCancellationState): Result<string, AppError> => {
+  if (state.actor.role === null || !state.actor.emailVerified) return err(forbidden('Subscription cancellation requires verified staff'));
+  return writePermission({ ...ctx, identity: { ...ctx.identity, staffRole: state.actor.role, emailVerified: state.actor.emailVerified } });
+};
 const limited = async (ctx: Ctx, tenantId: string, kind: 'preview' | 'write', deps: SubscriptionCancellationDeps): Promise<Result<void, AppError>> => {
   if (ctx.machineActor !== undefined || ctx.impersonation !== undefined) return err(forbidden('Subscription cancellation requires a staff session'));
   return await deps.rateLimit?.({ kind, tenantId, actorUserId: ctx.identity.userId }) ?? ok(undefined);
 };
-const publicAttempt = (record: CancellationRecord, state: SubscriptionCancellationState, deps: Pick<SubscriptionCancellationDeps, 'clock'>): CancellationAttemptPublic => {
-  const view = cancellationAttemptView(record, state.attempts, deps.clock.nowIso());
+const publicAttempt = (record: CancellationRecord, state: SubscriptionCancellationState): CancellationAttemptPublic => {
+  const view = cancellationAttemptView(record, state.attempts, state.databaseNow);
   const result = record.result;
   return {
     id: record.request.attemptReference, requestedAt: record.requestedAt,
@@ -45,7 +46,8 @@ const publicAttempt = (record: CancellationRecord, state: SubscriptionCancellati
     result: result === null ? null : { outcome: result.outcome, confirmedTiming: result.confirmedTiming, observedAt: result.observedAt,
       diagnostic: result.diagnostic, providerWriteAttempted: result.providerWriteAttempted,
       observedProviderPeriodEnd: result.observedProviderPeriodEnd ?? null, observedCancellationAt: result.observedCancellationAt ?? null,
-      observedProviderStatus: result.observedProviderStatus ?? null, requestedDecisionMatched: result.requestedDecisionMatched ?? false, possibleRenewal: result.possibleRenewal ?? false },
+      observedProviderStatus: result.observedProviderStatus ?? null, requestedDecisionMatched: result.requestedDecisionMatched ?? false, possibleRenewal: result.possibleRenewal ?? false,
+      requestedProviderPeriodEnd: record.request.expected.providerPeriodEnd },
   };
 };
 const localExpected = (state: SubscriptionCancellationState, now: string) => {
@@ -72,7 +74,7 @@ const sameSource = (left: CancellationSource | null, right: CancellationSource):
   left !== null && left.kind === right.kind && left.reference === right.reference && left.version === right.version;
 const revisionMatches = (state: SubscriptionCancellationState, expected: CancellationExpected): boolean =>
   state.decisionRevision.request === expected.decisionRevision.request && state.decisionRevision.result === expected.decisionRevision.result;
-const supportedSchedule = (p: CancellationProviderState): boolean => p.scheduleId === null &&
+const supportedSchedule = (p: Pick<CancellationProviderState, 'scheduleId' | 'cancelAt' | 'cancelAtPeriodEnd' | 'currentPeriodEnd'>): boolean => p.scheduleId === null &&
   (p.cancelAt === null || p.cancelAtPeriodEnd && p.cancelAt === p.currentPeriodEnd);
 const usableProvider = async (tenantId: string, state: SubscriptionCancellationState, outcome: CancellationProviderOutcome, deps: SubscriptionCancellationDeps): Promise<CancellationProviderState | null> => {
   if (outcome.kind !== 'observed') return null;
@@ -131,8 +133,8 @@ export const previewSubscriptionCancellation = async (
   const provider = await usableProvider(tenant.value, state, outcome, deps);
   if (provider === null) return err(appError('integration_unavailable', 'The current subscription state could not be confirmed', outcome.kind !== 'observed' ? { diagnostic: outcome.diagnostic } : undefined));
   const current = await deps.repository.read(tenant.value, subscriptionId, ctx.identity.userId);
-  const preview = buildPreview(snapshot, provider, credential.value.source, parsed.data, deps.clock.nowIso());
-  if (current === null || !currentPermission(ctx, current).ok || !localMatches(current, preview.observed, deps.clock.nowIso()) ||
+  const preview = buildPreview(snapshot, provider, credential.value.source, parsed.data, snapshot.databaseNow);
+  if (current === null || !currentPermission(ctx, current).ok || !localMatches(current, preview.observed, current.databaseNow) ||
     !revisionMatches(current, preview.observed) || !sameSource(current.source, preview.observed.source)) return conflict();
   return ok(preview);
 };
@@ -144,31 +146,34 @@ export const listSubscriptionCancellations = async (
   if (!tenant.ok) return tenant;
   const state = await deps.repository.read(tenant.value, subscriptionId, ctx.identity.userId);
   if (state === null) return err(notFound('Subscription was not found'));
+  if (ctx.machineActor !== undefined || ctx.impersonation !== undefined) return err(forbidden('Cancellation history requires a staff session'));
   const all = [...state.attempts].reverse();
   const cursor = input.before === undefined ? -1 : all.findIndex((entry) => entry.request.attemptReference === input.before);
   if (input.before !== undefined && cursor < 0) return err(validation('Invalid cancellation history cursor'));
   const selected = all.slice(cursor + 1, cursor + 1 + Math.max(1, Math.min(100, input.limit ?? 20)));
   const effective = all.find((entry) => entry.result?.confirmedTiming === 'now') ?? all.find((entry) => entry.result?.confirmedTiming === 'period_end');
-  return ok({ attempts: selected.map((entry) => publicAttempt(entry, state, deps)),
+  return ok({ attempts: selected.map((entry) => publicAttempt(entry, state)),
     nextCursor: all.length > cursor + 1 + selected.length ? selected.at(-1)?.request.attemptReference ?? null : null,
-    currentGrant: localExpected(state, deps.clock.nowIso()).grant,
-    effectiveAttempt: effective === undefined ? null : publicAttempt(effective, state, deps) });
+    currentGrant: localExpected(state, state.databaseNow).grant,
+    effectiveAttempt: effective === undefined ? null : publicAttempt(effective, state) });
 };
 type CancellationResponse = { attempt: CancellationAttemptPublic; preview: null };
-const response = (record: CancellationRecord, state: SubscriptionCancellationState, deps: Pick<SubscriptionCancellationDeps, 'clock'>): CancellationResponse =>
-  ({ attempt: publicAttempt(record, state, deps), preview: null });
+const response = (record: CancellationRecord, state: SubscriptionCancellationState): CancellationResponse =>
+  ({ attempt: publicAttempt(record, state), preview: null });
 
 const performCancellation = async (ctx: Ctx, tenantId: string, record: CancellationRecord, deps: SubscriptionCancellationDeps): Promise<SubscriptionCancellationResult> => {
   const request = record.request;
   let providerWriteAttempted = false;
+  let observedAt = record.requestedAt;
   let observed: CancellationProviderState | null = null;
   const result = (outcome: SubscriptionCancellationResult['outcome'], diagnostic: SubscriptionCancellationResult['diagnostic'], confirmedTiming: CancellationTiming | null = null): SubscriptionCancellationResult => ({
-    requestEventId: record.id, subscriptionId: request.subscriptionId, outcome, diagnostic, confirmedTiming, providerWriteAttempted, observedAt: deps.clock.nowIso(),
+    requestEventId: record.id, subscriptionId: request.subscriptionId, outcome, diagnostic, confirmedTiming, providerWriteAttempted, observedAt,
     observedProviderPeriodEnd: observed?.currentPeriodEnd ?? null, observedCancellationAt: observed?.endedAt ?? observed?.cancelAt ?? (observed?.cancelAtPeriodEnd ? observed.currentPeriodEnd : null),
-    observedProviderStatus: observed?.status ?? null, requestedDecisionMatched: confirmedTiming !== null,
+    observedProviderStatus: observed?.status ?? null, requestedDecisionMatched: outcome === 'confirmed' || outcome === 'already_scheduled' && request.kind === 'cancel' && request.timing === 'period_end',
     possibleRenewal: observed !== null && Date.parse(observed.currentPeriodEnd) > Date.parse(request.expected.providerPeriodEnd),
   });
   const state = await deps.repository.read(tenantId, request.subscriptionId, request.actorUserId);
+  observedAt = state?.databaseNow ?? observedAt;
   if (state === null || !currentPermission(ctx, state).ok || !targetMatches(state, request.expected)) return result('state_changed', 'confirmation_changed');
   if (cancellationSuperseded(record, state.attempts)) return result('state_changed', 'superseded');
   const credential = await deps.credentials.resolve(tenantId, request.mode);
@@ -180,18 +185,20 @@ const performCancellation = async (ctx: Ctx, tenantId: string, record: Cancellat
   observed = await usableProvider(tenantId, state, outcome, deps);
   if (observed === null) return result('unconfirmed', outcome.kind === 'observed' ? 'invalid_observation' : outcome.diagnostic);
   const current = await deps.repository.read(tenantId, request.subscriptionId, request.actorUserId);
+  observedAt = current?.databaseNow ?? observedAt;
   if (current === null || !currentPermission(ctx, current).ok || !targetMatches(current, request.expected)) return result('state_changed', 'confirmation_changed');
   if (!sameSource(current.source, request.expected.source)) return result('state_changed', 'configuration_changed');
   if (cancellationSuperseded(record, current.attempts)) return result('state_changed', 'superseded');
   const proof = cancellationConfirmedTiming(observed);
   if (proof === 'now') return result('already_ended', 'provider_observed', 'now');
-  if (!localMatches(current, request.expected, deps.clock.nowIso()) || !providerDecisionMatches(observed, request.expected) || !supportedSchedule(observed)) return result('state_changed', 'confirmation_changed');
+  if (!localMatches(current, request.expected, current.databaseNow) || !providerDecisionMatches(observed, request.expected) || !supportedSchedule(observed)) return result('state_changed', 'confirmation_changed');
   if (proof === 'period_end' && (request.kind === 'observe' || request.timing === 'period_end')) return result('already_scheduled', 'provider_observed', 'period_end');
   if (request.kind === 'observe' || request.timing === null || !CANCELLABLE_PROVIDER_STATUSES.includes(observed.status)) return result('state_changed', 'confirmation_changed');
   const finalCredential = await deps.credentials.resolve(tenantId, request.mode);
   if (!finalCredential.ok || !sameSource(finalCredential.value.source, request.expected.source)) return result('state_changed', 'configuration_changed');
   const finalState = await deps.repository.read(tenantId, request.subscriptionId, request.actorUserId);
-  if (finalState === null || !currentPermission(ctx, finalState).ok || !localMatches(finalState, request.expected, deps.clock.nowIso()) ||
+  observedAt = finalState?.databaseNow ?? observedAt;
+  if (finalState === null || !currentPermission(ctx, finalState).ok || !localMatches(finalState, request.expected, finalState.databaseNow) ||
     !sameSource(finalState.source, request.expected.source) || cancellationSuperseded(record, finalState.attempts)) return result('state_changed', 'confirmation_changed');
   if (Date.parse(finalState.databaseNow) - Date.parse(record.requestedAt) >= CANCELLATION_ADMISSION_MS) return result('unconfirmed', 'attempt_expired');
   providerWriteAttempted = true;
@@ -201,8 +208,9 @@ const performCancellation = async (ctx: Ctx, tenantId: string, record: Cancellat
   if (observed !== null) {
     const afterProof = cancellationConfirmedTiming(observed);
     if (request.timing === 'now' && afterProof === 'now') return result('confirmed', observed.currentPeriodEnd === request.expected.providerPeriodEnd ? 'provider_observed' : 'period_changed', 'now');
+    if (afterProof === 'now') return result('already_ended', 'provider_observed', 'now');
     if (observed.currentPeriodEnd !== request.expected.providerPeriodEnd || observed.cancelAt !== null && observed.cancelAt !== request.expected.providerPeriodEnd) return result('provider_state_mismatch', 'period_changed');
-    if (afterProof !== null && (afterProof === 'now' || request.timing === 'period_end')) return result('confirmed', 'provider_observed', afterProof);
+    if (afterProof === 'period_end' && request.timing === 'period_end') return result('confirmed', 'provider_observed', 'period_end');
   }
   if (mutation.kind === 'refused') return result('refused', request.timing === 'period_end' && request.expected.providerStatus === 'paused' ? 'paused_schedule_refused' : 'provider_refused');
   return result('unconfirmed', mutation.kind === 'observed' ? 'invalid_observation' : mutation.diagnostic);
@@ -224,14 +232,14 @@ export const createSubscriptionCancellation = async (
   if (!permission.ok) return permission;
   const id = cancellationRequestId(tenant.value, subscriptionId, decision.requestKey);
   const existing = state.attempts.find((entry) => entry.id === id);
-  if (existing !== undefined) return cancellationDecisionMatches(existing.request, ctx.identity.userId, decision) ? ok(response(existing, state, deps)) : conflict();
+  if (existing !== undefined) return cancellationDecisionMatches(existing.request, ctx.identity.userId, decision) ? ok(response(existing, state)) : conflict();
   const prepared = await deps.repository.change(tenant.value, subscriptionId, ctx.identity.userId, (locked, now) => {
     const permission = currentPermission(ctx, locked);
     if (!permission.ok) return permission;
     const duplicate = locked.attempts.find((entry) => entry.id === id);
     if (duplicate !== undefined) return cancellationDecisionMatches(duplicate.request, ctx.identity.userId, decision)
       ? ok({ value: { record: duplicate, created: false, state: locked } }) : conflict();
-    if (cancellationAdmissionBlocked(locked.attempts, now)) return err(appError('conflict', 'Another attempt is in progress'));
+    if (cancellationAdmissionBlocked(locked.attempts, now)) return err(appError('conflict', 'Another attempt is in progress', { reason: 'attempt_in_progress' }));
     if (!priorValid(locked, decision.priorAttemptReference)) return err(notFound('Cancellation attempt was not found'));
     const timing = decision.kind === 'cancel' ? decision.timing : null;
     const expected = decision.expected;
@@ -239,7 +247,11 @@ export const createSubscriptionCancellation = async (
       !targetMatches(locked, expected) || !localMatches(locked, expected, now) || !revisionMatches(locked, expected) || !sameSource(locked.source, expected.source)) return conflict();
     const expectedProof = cancellationConfirmedTiming({ status: expected.providerStatus, cancelAtPeriodEnd: expected.providerCancelAtPeriodEnd,
       cancelAt: expected.providerCancelAt, scheduleId: expected.providerScheduleId, currentPeriodEnd: expected.providerPeriodEnd });
-    if (decision.kind === 'observe' ? expectedProof === null : expectedProof === 'now') return conflict();
+    if (expected.displayedPeriodEnd !== paidPeriodEnd(locked.subscription, expected.providerPeriodEnd)) return conflict();
+    const expectedScheduleSupported = supportedSchedule({ scheduleId: expected.providerScheduleId, cancelAt: expected.providerCancelAt,
+      cancelAtPeriodEnd: expected.providerCancelAtPeriodEnd, currentPeriodEnd: expected.providerPeriodEnd });
+    if (decision.kind === 'observe' ? expectedProof === null || expectedProof !== 'now' && !expectedScheduleSupported
+      : expectedProof === 'now' || !expectedScheduleSupported || !CANCELLABLE_PROVIDER_STATUSES.includes(expected.providerStatus)) return conflict();
     const record: CancellationRecord = { id, requestedAt: now, result: null, request: {
       kind: decision.kind, timing, priorAttemptReference: decision.priorAttemptReference ?? null, requestKey: decision.requestKey, expected,
       attemptReference: deps.ids.nextId(), subscriptionId, providerSubscriptionId: expected.providerSubscriptionId, actorUserId: ctx.identity.userId,
@@ -249,15 +261,16 @@ export const createSubscriptionCancellation = async (
       type: 'subscription-cancellation-requested', payload: record.request, occurredAt: now } });
   });
   if (!prepared.ok) return prepared;
-  if (!prepared.value.created) return ok(response(prepared.value.record, prepared.value.state, deps));
+  if (!prepared.value.created) return ok(response(prepared.value.record, prepared.value.state));
   const performed = await performCancellation(ctx, tenant.value, prepared.value.record, deps);
-  return deps.repository.change(tenant.value, subscriptionId, ctx.identity.userId, (locked) => {
+  return deps.repository.change(tenant.value, subscriptionId, ctx.identity.userId, (locked, now) => {
+    const settled = { ...performed, observedAt: now };
     const record = locked.attempts.find((entry) => entry.id === id);
     if (record === undefined) return err(notFound('Cancellation request was not found'));
-    if (record.result !== null) return JSON.stringify(subscriptionCancellationResultSchema.parse(record.result)) === JSON.stringify(subscriptionCancellationResultSchema.parse(performed)) ? ok({ value: response(record, locked, deps) }) : conflict();
-    return ok({ value: response({ ...record, result: performed }, locked, deps), event: {
+    if (record.result !== null) return JSON.stringify(subscriptionCancellationResultSchema.parse(record.result)) === JSON.stringify(subscriptionCancellationResultSchema.parse(performed)) ? ok({ value: response(record, locked) }) : conflict();
+    return ok({ value: response({ ...record, result: settled }, locked), event: {
       id: `${id}:result`, tenantId: tenant.value, memberId: locked.subscription.memberId,
-      type: 'subscription-cancellation-result', payload: performed, occurredAt: performed.observedAt,
+      type: 'subscription-cancellation-result', payload: settled, occurredAt: now,
     } });
   });
 };

@@ -62,6 +62,21 @@ describe('shared Stripe cancellation boundary', () => {
     const h = setup({ error: { type: 'invalid_request_error', ...error } }, status);
     expect(await h.provider.cancelSubscription({ ...input, idempotencyKey: 'legacy-example' }, credential)).toEqual(ok({ canceled: true, alreadySettled: true }));
   });
+  it.each([false, true])('preserves legacy immediate DELETE and inherited request options (explicit credential=%s)', async (explicit) => {
+    const h = setup(raw({ status: 'canceled' }));
+    expect(await h.provider.cancelSubscription({ ...input, idempotencyKey: 'legacy-example' }, explicit ? credential : undefined)).toEqual(ok({ canceled: true, alreadySettled: false }));
+    expect(h.cancel).toHaveBeenCalledExactlyOnceWith('sub_example', {}, { idempotencyKey: 'legacy-example' });
+    expect(h.update).not.toHaveBeenCalled(); expect(h.retrieve).not.toHaveBeenCalled();
+    expect(h.requests).toHaveLength(1); expect(h.requests[0]?.method).toBe('DELETE');
+    expect(h.resolve).toHaveBeenCalledTimes(explicit ? 0 : 1);
+  });
+  it('keeps the legacy client retry policy instead of the staff zero-retry override', async () => {
+    const h = setup({ error: { type: 'api_error', message: 'Provider failed' } }, 500);
+    expect(await h.provider.cancelSubscription({ ...input, idempotencyKey: 'legacy-example' })).toMatchObject({ ok: false });
+    expect(h.cancel).toHaveBeenCalledExactlyOnceWith('sub_example', {}, { idempotencyKey: 'legacy-example' });
+    expect(h.requests).toHaveLength(3); expect(h.requests.every((request) => request.method === 'DELETE')).toBe(true);
+    expect(h.update).not.toHaveBeenCalled();
+  });
   it('refuses staff writes without an explicitly resolved credential', async () => {
     const h = setup(raw());
     expect(await h.provider.cancelSubscription({ ...input, timing: 'now', idempotencyKey: 'key-example' })).toMatchObject({ ok: false });

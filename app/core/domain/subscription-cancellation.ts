@@ -92,7 +92,7 @@ export type CancellationPreview = z.output<typeof cancellationPreviewSchema>;
 export const cancellationAttemptPublicSchema = cancellationAttemptSchema.omit({ id: true, request: true, result: true }).extend({
   id: attemptReference, previousReference: attemptReference.nullable(),
   request: subscriptionCancellationRequestSchema.pick({ kind: true, timing: true, mode: true }),
-  result: subscriptionCancellationResultSchema.innerType().omit({ requestEventId: true, subscriptionId: true }).nullable(),
+  result: subscriptionCancellationResultSchema.innerType().omit({ requestEventId: true, subscriptionId: true }).extend({ requestedProviderPeriodEnd: instant.optional() }).nullable(),
 }).strict();
 export type CancellationAttemptPublic = z.output<typeof cancellationAttemptPublicSchema>;
 export const cancellationHistorySchema = z.object({

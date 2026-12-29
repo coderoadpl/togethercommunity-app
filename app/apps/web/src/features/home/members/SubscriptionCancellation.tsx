@@ -9,6 +9,13 @@ import { actions } from '../../../api.js';
 import { useLanguage, useTranslations } from '../../../i18n/index.js';
 import { usePanelContext } from '../panel-context.js';
 
+const admissionFailure = (cause: unknown): 'in_progress' | 'state_changed' | 'rate_limited' | 'denied' | null => {
+  if (!(cause instanceof ApiError)) return null;
+  if (cause.appError.code === 'conflict') return z.object({ reason: z.literal('attempt_in_progress') }).safeParse(cause.appError.details).success ? 'in_progress' : 'state_changed';
+  if (cause.appError.code === 'rate_limited') return 'rate_limited';
+  return ['forbidden', 'unauthorized', 'validation', 'not_found'].includes(cause.appError.code) ? 'denied' : null;
+};
+
 const Attempt = ({ attempt }: { attempt: CancellationAttemptPublic }) => {
   const { language } = useLanguage();
   const { subscriptionCancellation: copy } = useTranslations();
@@ -38,8 +45,8 @@ export const SubscriptionCancellation = ({ subscriptionId }: { subscriptionId: s
     setResult(value.attempt); setPreview(value.preview); setDecision(null);
     await client.invalidateQueries(actions.subscriptionCancellationHistory(subscriptionId, before));
   }, onError: (cause) => {
-    if (cause instanceof ApiError && cause.appError.code === 'conflict') {
-      setPreview(null); setDecision(null); setCheckFailed(true);
+    if (admissionFailure(cause) !== null) {
+      setPreview(null); setDecision(null);
     }
   } });
   const check = async (choice: CancellationTiming | 'observe') => {
@@ -61,6 +68,8 @@ export const SubscriptionCancellation = ({ subscriptionId }: { subscriptionId: s
     if (decision !== null) write.mutate({ subscriptionId, decision });
   };
   const first = history.data?.attempts[0];
+  const failure = admissionFailure(write.error);
+  const writeError = failure === 'denied' ? copy.denied : failure === 'rate_limited' ? copy.rateLimited : failure === null ? copy.transportError : copy.states[failure];
   return <Stack useFlexGap spacing={1}>
     {canWrite ? <Button size="small" disabled={checking || write.isPending} onClick={() => void check('now')}>{copy.check}</Button> : null}
     {history.isError ? <Alert severity="error">{copy.error}</Alert> : null}
@@ -86,13 +95,13 @@ export const SubscriptionCancellation = ({ subscriptionId }: { subscriptionId: s
           {checkFailed ? <Alert severity="error">{ambiguousPeriod ? copy.ambiguousPeriod : copy.error}</Alert> : null}
           {preview === null ? null : cancellationPreviewLines(preview, copy, language).map((line) => <Typography key={line} variant="body2">{line}</Typography>)}
           {result === null ? null : <Attempt attempt={result} />}
-          {write.isError ? <Alert severity="warning">{write.error instanceof ApiError && write.error.appError.code === 'conflict' ? copy.states.state_changed : copy.transportError}</Alert> : null}
+          {write.isError ? <Alert severity="warning">{writeError}</Alert> : null}
           {write.isError && decision !== null ? <Button disabled={write.isPending} onClick={submit}>{copy.redeliver}</Button> : null}
         </Stack>
       </DialogContent>
       <DialogActions>
         <Button disabled={checking || write.isPending} onClick={() => setOpen(false)}>{copy.close}</Button>
-        {result !== null || checkFailed ? <Button disabled={checking || write.isPending} onClick={() => void check(kind === 'observe' ? 'observe' : timing)}>{copy.retry}</Button> : null}
+        {result !== null || checkFailed || write.isError && failure !== null ? <Button disabled={checking || write.isPending} onClick={() => void check(kind === 'observe' ? 'observe' : timing)}>{copy.retry}</Button> : null}
         {preview !== null && decision !== null && !write.isError ? <Button disabled={checking || write.isPending || !preview.eligible} onClick={submit}>{preview.kind === 'observe' ? copy.recordObservation : copy.confirm}</Button> : null}
       </DialogActions>
     </Dialog>

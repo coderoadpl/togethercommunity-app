@@ -115,7 +115,7 @@ describe('Studio single-subscription cancellation', () => {
     if (blocker === 'ambiguous_period') expect(confirm).not.toBeInTheDocument();
     else expect(confirm).toBeDisabled();
   });
-  it('a state conflict shows the fresh state and cannot silently submit it', async () => {
+  it('a state conflict requires an explicit new check and never displays an unrequested fresh preview', async () => {
     const h = handlers(); const user = userEvent.setup(); let writes = 0;
     server.use(http.post('/api/subscriptions/:subscriptionId/cancellations', () => {
       writes += 1; const preview = cancellationExamplePreview(); preview.expected.providerStatus = 'past_due';
@@ -127,6 +127,22 @@ describe('Studio single-subscription cancellation', () => {
     expect(screen.queryByRole('button', { name: cancellationEn.confirm })).not.toBeInTheDocument();
     expect(screen.queryByText(/Provider state: Payment overdue/u)).not.toBeInTheDocument();
     expect(writes).toBe(1); expect(h.previews()).toBe(1);
+  });
+  it.each([
+    { code: 'conflict', status: 409, details: { reason: 'attempt_in_progress' }, copy: cancellationEn.states.in_progress },
+    { code: 'forbidden', status: 403, details: undefined, copy: cancellationEn.denied },
+    { code: 'rate_limited', status: 429, details: undefined, copy: cancellationEn.rateLimited },
+  ])('distinguishes known admission denial $code without claiming transport uncertainty or a failed check', async ({ code, status, details, copy }) => {
+    const h = handlers(); const user = userEvent.setup();
+    server.use(http.post('/api/subscriptions/:subscriptionId/cancellations', () => HttpResponse.json({ ok: false, error: { code, message: 'Not admitted', details } }, { status })));
+    renderControl(); await user.click(screen.getByRole('button', { name: cancellationEn.check }));
+    await user.click(await screen.findByRole('button', { name: cancellationEn.confirm }));
+    expect(await screen.findByText(copy)).toBeInTheDocument();
+    expect(screen.queryByText(cancellationEn.transportError)).not.toBeInTheDocument();
+    expect(screen.queryByText(cancellationEn.error)).not.toBeInTheDocument();
+    expect(screen.queryByText(cancellationEn.states.state_changed)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: cancellationEn.redeliver })).not.toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: cancellationEn.retry })).toBeInTheDocument(); expect(h.previews()).toBe(1);
   });
   it.each([1, 5, 20])('loads one local history per subscription for %s distinct rows without provider previews or writes', async (count) => {
     const histories: string[] = []; let previews = 0; let writes = 0;

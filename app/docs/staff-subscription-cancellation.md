@@ -1,11 +1,12 @@
 # Single-subscription staff cancellation: small form first
 
-Status: revised design only for [#890](https://github.com/coderoadpl/togethercommunity-app/issues/890).
-The first form needs no database migration. No cancellation action, route, CLI
-command, dispatcher or migration is implemented by this document. Staff still
-cancel one subscription in the Stripe Dashboard. Removing a member is not an
-alternative: it also erases personal data. This proposal authorizes neither
-deployment nor a call to a real provider account.
+Public source repository: <https://github.com/coderoadpl/togethercommunity-app>.
+Public tracking issue: <https://github.com/coderoadpl/togethercommunity-app/issues/890>.
+Status: event-backed first-form implementation aligned to the reviewed design.
+Studio, the session API and CLI implement cancellation and linked observation.
+No migration, dispatcher, background recovery or automatic retry is added.
+Removing a member remains a different operation that erases personal data.
+This change authorizes neither deployment nor a real provider account call.
 
 ## First form: typed member events, no automatic retry
 
@@ -39,8 +40,8 @@ automatic retry and one queryable state, not a prerequisite for this first form.
 
 ### Event contract, request identity and safe references
 
-Proposed event types are `subscription-cancellation-requested` and
-`subscription-cancellation-result`; these names are not registered yet.
+Registered event types are `subscription-cancellation-requested` and
+`subscription-cancellation-result`.
 
 - A request records workspace, member, local and provider subscription ids, mode,
   `kind: cancel | observe`, timing, request key, requesting account id, the full
@@ -178,14 +179,14 @@ confirmed decision; neither is proof that current access has changed. Readers
 without write permission see local history and grants, not provider preview or
 the cancellation control.
 
-The current commerce overview filters out locally canceled subscriptions. Keep
-those rows for history and mismatch checks: local cancellation must not hide
+The commerce overview retains locally canceled subscriptions for history and
+mismatch checks: local cancellation must not hide
 **Check current state** or fresh cancellation if Stripe still shows an eligible
 status. For a retained erased member, permit only the same narrowly authorized
 billing cancellation/history without restoring the member, grants or personal
 data. Retained subscription ownership evidence, not an erased e-mail, is used.
 
-Proposed session routes are:
+Session routes are:
 
 - `GET /api/subscriptions/:subscriptionId/cancel-preview`: read-only provider
   preview under `order:refund`, with strict discriminated query parameters:
@@ -783,4 +784,55 @@ starts with failing tests and barrier-controlled concurrency, without sleeps:
 The optional worker additionally needs deadline/attempt-limit, alert commit,
 slot release and stale-lease tests. New PostgreSQL files must be listed in
 `postgres-test-files.json`; use-case edits require `pnpm run permissions:check`.
-This revision changes documentation only; the implementation remains future work.
+The event-backed first form is implemented; the optional dispatcher remains future work.
+
+## Implementation alignment and guard evidence
+
+The reviewed design now specifies target-bound confirmations, explicit linked
+observation, scheduling/period guards and sanitized history. These are no longer
+implementation deviations. Earlier implementation-specific alternatives were
+removed: the full-history hash is replaced by exact request/result sequence
+revisions; deterministic public hashes by stored random UUID references; implicit
+observation by the discriminated `observe` action; two pre/post-admission reads
+by one admitted POST read; and mutation-404 verification reads by an unconfirmed
+result followed only by a new explicit observation. The common Stripe port's
+legacy no-timing branch is unchanged.
+
+One ambiguous case is deliberately fail-closed: a `cancel/period_end` preview
+without a schedule followed by a matching-date external schedule returns
+`state_changed`, zero writes, rather than `already_scheduled`. This applies the
+final-read scheduling-state binding consistently. A fresh explicit observation
+can then record the schedule; no hidden refresh or mutation is performed.
+
+The guard/test index below is the single record of these alignment decisions.
+The named regressions exercise the observable behavior, including admission and
+execution races. This is a behavior index, not a claim that removing every
+individual check fails a test: some checks overlap as defense in depth.
+
+| Guard or changed behavior | Reason | Regression test |
+| --- | --- | --- |
+| Scheduled `cancel/now` still performs one read and one DELETE, with or without a prior link | A schedule is not an immediate end | `core/server/usecases/subscription-cancellation.test.ts:308` (executes explicit now on an ordinary schedule) |
+| Identity, young guard, then revision freshness; no provider work before admission | Preserve local replay and deterministic in-progress precedence | `core/server/usecases/subscription-cancellation.test.ts:320` (gives identity, active guard); `core/server/usecases/subscription-cancellation.test.ts:367` (resolves a concurrent same-key) |
+| Explicit linked observation, no timing and no mutation conversion | Observation must not express cancellation intent | `core/server/usecases/subscription-cancellation.test.ts:333` (only offers linked observation) |
+| Informational ended targets have no write command | Avoid an unsubmitable standalone observation | `apps/cli/src/subscription-cancellation-commands.test.ts:27` (prints only information for an ended target) |
+| New observation acknowledges an actual changed schedule after mismatch | Never rewrite the old requested-date result | `core/server/usecases/subscription-cancellation.test.ts:346` (records a changed actual schedule) |
+| Unexpected same-date external schedule stops | Resolve the design table ambiguity without a write | `core/server/usecases/subscription-cancellation.test.ts:119` (provider-confirmed ending or schedule after preview) |
+| Admission clock after locks; exact bigint revision | Preview/lock wait is not operation age; revisions cannot round | `adapters/db/subscription-cancellations.integration.test.ts:227` (records requestedAt only after a real PostgreSQL); `adapters/db/subscription-cancellations.integration.test.ts:219` (reads exact request and result sequences) |
+| `--prior-attempt` matches preview and POST | Keep CLI and API decision identity identical | `apps/cli/src/subscription-cancellation-commands.test.ts:33` (carries --prior-attempt through observation preview) |
+| Invoice warning uses provider P for every access state; statuses/flags/modes localized | Access bound D is not the billing date; known codes are translated | `core/contract/subscription-cancellation-presentation.test.ts:17` (warns about collection until provider date); `core/contract/subscription-cancellation-presentation.test.ts:8` (localizes known provider/local statuses) |
+| Source switch revision survives an equal credential digest | Reusing a key does not erase an observed source switch | `adapters/crypto/subscription-cancellation-credentials.test.ts:38` (changes the source revision on a switch) |
+| Missing mutation response remains unconfirmed with no verification GET | Respect the one-read contract; error text is not provider proof | `core/server/usecases/subscription-cancellation.test.ts:127` (keeps 404, already-canceled adapter claims); `core/server/usecases/subscription-cancellation.test.ts:132` (does not verify a mutation 404) |
+| Existing removal/refund semantics remain immediate | Staff proof rules must not reinterpret legacy callers | `core/server/usecases/members.test.ts:577` (cancels Stripe subscriptions before pseudonymization); `core/server/usecases/stripe-webhook.test.ts:2933` (cancels Stripe before locally canceling a refunded); `adapters/payment/stripe-cancellation.test.ts:65` (preserves legacy immediate DELETE); `adapters/payment/stripe-cancellation.test.ts:73` (keeps the legacy client retry policy) |
+| Observation retry stays observation in Studio | A resumed observation must not silently select cancellation | `apps/web/src/features/home/members/SubscriptionCancellation.test.tsx:85` (retains observation kind on retry) |
+| Member exports do not query or disclose cancellation audit payloads | The dedicated staff history must not widen member disclosure | `core/server/usecases/member-data-export.test.ts:186` (does not query or disclose staff cancellation) |
+| Revision covers retained earlier member/provider bindings | Scope is the local subscription, not its current binding | `adapters/db/subscription-cancellations.integration.test.ts:207` (includes retained events from an earlier member/provider binding) |
+| Final-read period and custom-schedule binding | Stop a provider write after a changed billing decision | `core/server/usecases/subscription-cancellation.test.ts:385` (rejects period and custom schedule changes) |
+| Local state observed during provider read | A later matching snapshot must not erase a known change | `core/server/usecases/subscription-cancellation.test.ts:392` (stops on a local change observed) |
+| Fresh authorization under locks and immediately before write; full session context | Capability overrides cannot restore a revoked role or discard impersonation | `core/server/usecases/subscription-cancellation.test.ts:162` (rechecks authorization under the row locks); `core/server/usecases/subscription-cancellation.test.ts:402` (rechecks authorization at); `core/server/usecases/subscription-cancellation.test.ts:411` (preserves the full context under admission) |
+| Immutable same-key content and prior-link validity under locks | Concurrent insertion or an invented prior reference must not admit another action | `core/server/usecases/subscription-cancellation.test.ts:458` (compares immutable concurrent); `core/server/usecases/subscription-cancellation.test.ts:469` (validates the prior attempt inside admission) |
+| Supersession before provider I/O | A later stronger proof stops an earlier request | `core/server/usecases/subscription-cancellation.test.ts:475` (a later confirmed attempt supersedes) |
+| Database time for preview, replay, history and attempt age | Process clock skew must not disagree with admission | `core/server/usecases/subscription-cancellation.test.ts:438` (uses database time despite process time) |
+| Accepted period and actual dates have distinct labels | A billing period end is not cancellation or local access evidence | `core/contract/subscription-cancellation-presentation.test.ts:29` (keeps actual cancellation, provider period and accepted period distinct) |
+| Period-end mutation returning ended state is observation only | Do not attribute independent termination to a scheduling decision | `core/server/usecases/subscription-cancellation.test.ts:433` (does not attribute an independently ended) |
+| Reject unsupported submitted states before events or provider reads | A forged preview cannot become an admitted request | `core/server/usecases/subscription-cancellation.test.ts:453` (rejects forged confirmation at admission) |
+| Studio distinguishes in-progress and known denials from transport uncertainty | A non-admitted request is not a lost provider result | `apps/web/src/features/home/members/SubscriptionCancellation.test.tsx:135` (distinguishes known admission denial) |

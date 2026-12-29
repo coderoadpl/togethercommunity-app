@@ -1,4 +1,5 @@
-import { attributionFromMetadata, attributionMetadata } from '#core/domain/index.js';
+import { attributionFromMetadata, attributionMetadata, CANCELLATION_PROVIDER_OPTIONS } from '#core/domain/index.js';
+import { cancellationFailure, cancellationObservation } from './stripe-cancellation.js';
 import { checkoutProductIdsMetadata } from './metadata.js';
 import Stripe from 'stripe';
 import { randomInt } from 'node:crypto';
@@ -1159,20 +1160,30 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         return err(asDiagnostic('Stripe could not expire the open inline sessions', client.value.redact(cause)));
       }
     },
+    readSubscriptionForCancellation: async (input, credential) => {
+      const client = await clientFor(input.tenantId, input.mode, credential);
+      if (!client.ok) return { kind: 'unknown', diagnostic: 'provider_unavailable' };
+      try {
+        return cancellationObservation(await client.value.client.subscriptions.retrieve(input.providerSubscriptionId, {}, CANCELLATION_PROVIDER_OPTIONS));
+      } catch (cause) {
+        return cancellationFailure(cause);
+      }
+    },
     cancelSubscription: async (input, credential) => {
+      if (input.timing !== undefined && credential === undefined) return err(validation('Staff cancellation requires an explicit credential'));
       const client = await clientFor(input.tenantId, input.mode, credential ?? config.resolver);
       if (!client.ok) return client;
       try {
-        await client.value.client.subscriptions.cancel(
-          input.providerSubscriptionId,
-          {},
-          { idempotencyKey: input.idempotencyKey },
-        );
-        return ok({ canceled: true, alreadySettled: false });
+        const options = { ...(input.timing === undefined ? {} : CANCELLATION_PROVIDER_OPTIONS), idempotencyKey: input.idempotencyKey };
+        const raw = input.timing === 'period_end'
+          ? await client.value.client.subscriptions.update(input.providerSubscriptionId, { cancel_at_period_end: true }, options)
+          : await client.value.client.subscriptions.cancel(input.providerSubscriptionId, {}, options);
+        if (input.timing === undefined) return ok({ canceled: true, alreadySettled: false });
+        const outcome = cancellationObservation(raw);
+        return ok({ canceled: outcome.kind === 'observed' && ['canceled', 'incomplete_expired'].includes(outcome.state.status), alreadySettled: false, outcome });
       } catch (cause) {
-        if (stripeCancelAlreadySettled(cause)) {
-          return ok({ canceled: true, alreadySettled: true });
-        }
+        if (input.timing !== undefined) return ok({ canceled: false, alreadySettled: false, outcome: cancellationFailure(cause) });
+        if (stripeCancelAlreadySettled(cause)) return ok({ canceled: true, alreadySettled: true });
         return err(asDiagnostic('Stripe could not cancel the subscription', client.value.redact(cause)));
       }
     },

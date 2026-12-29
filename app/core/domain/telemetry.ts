@@ -34,6 +34,7 @@ const emailTypes: Record<EmailEventType, TelemetryEvent['type'] | null> = {
   suppressed_written: 'suppressed', unsubscribed: 'unsubscribed',
 };
 const memberTypes: Record<MemberEventType, TelemetryEvent['type'] | null> = {
+  'subscription-cancellation-requested': null, 'subscription-cancellation-result': null,
   'sign-in': 'member-activity', banned: null, unbanned: null, purchase: 'purchase',
   grant: 'member-activity', revoke: 'member-activity', 'subscription-adopted': 'member-activity',
   'subscription-change': 'member-activity', 'lesson-completion': 'member-activity', 'email-sent': null,

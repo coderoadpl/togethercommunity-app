@@ -1,4 +1,7 @@
 import { OAUTH2_ISSUER_PATH } from '#core/contract/oauth2.js';
+import type { SubscriptionCancellationCredentials, SubscriptionCancellationRepository } from '#core/server/subscription-cancellation-ports.js';
+import { createSubscriptionCancellationRepository } from '#adapters/db/subscription-cancellations.js';
+import { createSubscriptionCancellationCredentials } from '#adapters/crypto/subscription-cancellation-credentials.js';
 import { createOAuth2Repository, removeCopiedSignInState } from '#adapters/db/oauth2.js';
 import { createPurchaseSmokeRepository } from '#adapters/db/purchase-smoke.js';
 import { createPurchaseSmokeTransaction } from '#adapters/db/purchase-smoke-transaction.js';
@@ -676,6 +679,8 @@ export interface AppDeps extends SignInClientDeps {
   avatarImages: AvatarImageProcessor;
   members: MemberRepository;
   memberEvents: MemberEventRepository;
+  subscriptionCancellations?: SubscriptionCancellationRepository;
+  subscriptionCancellationCredentials?: SubscriptionCancellationCredentials;
   memberErasure: MemberErasurePort;
   erasureRequests: MemberErasureRequestRepository;
   emailHmac?: EmailHmac;
@@ -1305,6 +1310,7 @@ export const createDeps = (
   const tenantSecrets = createTenantSecretRepository(db);
   const ids = { nextId: () => randomUUID() };
   const clock = options.clock ?? { nowIso: () => new Date().toISOString() };
+  const visualDatabaseTime = env.NODE_ENV === 'production' ? undefined : env.TOGETHER_VISUAL_CLOCK;
   const secretCrypto = createSecretCrypto(env.SECRETS_MASTER_KEY);
   const emailHmac = createEmailHmac(env.SECRETS_MASTER_KEY);
   const telemetryStore: TelemetryStoreDeps = {
@@ -2026,6 +2032,8 @@ export const createDeps = (
     orderRefundJobs: createOrderRefundJobRepository(db),
     freeCheckoutFulfilments,
     orderStaffRefunds: createOrderStaffRefundRepository(db),
+    subscriptionCancellations: createSubscriptionCancellationRepository(db, visualDatabaseTime === undefined ? undefined : async () => visualDatabaseTime),
+    subscriptionCancellationCredentials: createSubscriptionCancellationCredentials(createStripeWebhookSourcePort(db), secretCrypto),
     orderVerification: createOrderVerificationRepository(db),
     metaCapi: { repository: createMetaCapiRepository(db, metaCapiReaders, (tenantId) => surfaceLink(tenantId, 'checkout'), logger), tenants, clock, hash: contentHash, logger,
       secrets: secretResolver, gateway: createMetaCapiGateway(), directory: createTenantDirectory(db, production) },

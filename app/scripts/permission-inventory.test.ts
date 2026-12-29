@@ -40,8 +40,13 @@ describe('course structure and coupon reads', () => {
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(699);
-    expect(inventory.useCases).toHaveLength(538);
+    expect(inventory.routes).toHaveLength(702);
+    expect(inventory.useCases).toHaveLength(541);
+    for (const [subject, capability] of [
+      ['GET /api/subscriptions/:subscriptionId/cancel-preview', 'order:refund'],
+      ['POST /api/subscriptions/:subscriptionId/cancellations', 'order:refund'],
+      ['GET /api/subscriptions/:subscriptionId/cancellations', 'member:commerce:read'],
+    ]) expect(inventory.routes.find((entry) => entry.subject === subject)).toMatchObject({ capability, before: ['owner', 'admin'], after: ['owner', 'admin'] });
     expect(inventory.routes.find((entry) => entry.subject === 'GET /.well-known/together-domain-check'))
       .toMatchObject({ capability: 'health:read', before: ['public'], after: ['public'] });
     for (const row of [

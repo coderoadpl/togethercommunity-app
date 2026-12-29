@@ -1,3 +1,4 @@
+import { cancellationPl } from '#core/domain/subscription-cancellation-copy.pl.js';
 import { crossBorderPl } from './cross-border.pl.js';
 import { furgonetkaPl } from './furgonetka.pl.js';
 import { oauthPl } from './oauth.pl.js';
@@ -54,6 +55,7 @@ const senderInFlight = 'Żądanie, które już odczytało nadawcę, zachowuje go
 const senderCarrierRefusal = 'Jeśli przewoźnik odrzuci nowego nadawcę, etykieta nie zostanie utworzona. Aby tworzenie etykiet się powiodło, trzeba poprawić nadawcę.';
 
 export const pl: Messages = {
+  subscriptionCancellation: cancellationPl,
   metaCapi: {
     privacyPolicy: 'Polityka prywatności',
     newTabHint: '(otwiera się w nowej karcie)',
@@ -3926,8 +3928,9 @@ export const pl: Messages = {
     purchasesHeading: 'Zakupy',
     commerceLoading: 'Ładowanie zakupów i subskrypcji…',
     purchasesEmpty: 'Brak zakupów.',
-    subscriptionsHeading: 'Aktywne subskrypcje',
-    subscriptionsEmpty: 'Brak aktywnych subskrypcji.',
+    subscriptionsHeading: 'Subskrypcje',
+    activeSubscriptionsHeading: 'Aktywne subskrypcje',
+    subscriptionsEmpty: 'Brak subskrypcji.',
     subscriptionProvider: 'Dostawca płatności',
     subscriptionPeriodEnd: 'Koniec bieżącego okresu',
     subscriptionWillCancel: 'Zakończy się z końcem bieżącego okresu',
@@ -3954,6 +3957,8 @@ export const pl: Messages = {
     timelineLoading: 'Ładowanie osi czasu…',
     timelineEmpty: 'Nie zarejestrowano jeszcze żadnych zdarzeń.',
     timelineEventLabels: {
+      'subscription-cancellation-requested': cancellationPl.title,
+      'subscription-cancellation-result': cancellationPl.history,
       banned: 'Uczestnik zbanowany',
       unbanned: 'Ban zdjęty',
       purchase: 'Zakup',

@@ -40,6 +40,7 @@ import {
 } from '#core/domain/index.js';
 
 import { AdoptStripeSubscriptionDialog } from './AdoptStripeSubscriptionDialog.js';
+import { SubscriptionCancellation } from './SubscriptionCancellation.js';
 
 import { actions } from '../../../api.js';
 import { PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
@@ -154,6 +155,9 @@ const AccountSummary = ({ member }: { member: MemberWithProductIds }) => {
   );
 };
 
+const subscriptionListHeading = (subscriptions: readonly { status: string }[], t: Messages): string =>
+  subscriptions.every((subscription) => subscription.status === 'active') ? t.members.activeSubscriptionsHeading : t.members.subscriptionsHeading;
+
 const CommerceSummary = ({ memberId, mode }: { memberId: string; mode: 'all' | 'live' | 'test' }) => {
   const t = useTranslations();
   const { language } = useLanguage();
@@ -164,6 +168,9 @@ const CommerceSummary = ({ memberId, mode }: { memberId: string; mode: 'all' | '
   if (commerce.isError) {
     return <StatusView state={{ kind: 'error', message: localizePanelError(commerce.error, t), retry: { label: t.common.retry, onRetry: () => void commerce.refetch() } }} />;
   }
+
+  const subscriptions = commerce.data.activeSubscriptions.filter((subscription) => mode === 'all' || subscription.mode === mode);
+  const subscriptionsHeading = subscriptionListHeading(subscriptions, t);
 
   return (
     <Box sx={{ display: 'grid', gap: '1rem', alignItems: 'start', gridTemplateColumns: { xs: 'minmax(0, 1fr)', xl: 'repeat(2, minmax(0, 1fr))' } }}>
@@ -203,12 +210,12 @@ const CommerceSummary = ({ memberId, mode }: { memberId: string; mode: 'all' | '
         )}
       </SectionCard>
 
-      <SectionCard title={t.members.subscriptionsHeading}>
-        {commerce.data.activeSubscriptions.length === 0 ? (
+      <SectionCard title={subscriptionsHeading}>
+        {subscriptions.length === 0 ? (
           <StatusView state={{ kind: 'empty', title: t.members.subscriptionsEmpty }} />
         ) : (
           <TableContainer>
-            <Table size="small" aria-label={t.members.subscriptionsHeading}>
+            <Table size="small" aria-label={subscriptionsHeading}>
               <TableHead>
                 <TableRow>
                   <TableCell>{t.sales.product}</TableCell>
@@ -218,7 +225,7 @@ const CommerceSummary = ({ memberId, mode }: { memberId: string; mode: 'all' | '
                 </TableRow>
               </TableHead>
               <TableBody>
-                {commerce.data.activeSubscriptions.filter((subscription) => mode === 'all' || subscription.mode === mode).map((subscription) => (
+                {subscriptions.map((subscription) => (
                   <TableRow key={subscription.id} data-testid="member-subscription-row">
                     <TableCell>{subscription.productTitle} {subscription.mode === 'test' ? <Chip size="small" label={t.sales.testChip} /> : null}</TableCell>
                     <TableCell>
@@ -235,7 +242,10 @@ const CommerceSummary = ({ memberId, mode }: { memberId: string; mode: 'all' | '
                       </Stack>
                     </TableCell>
                     <TableCell>{t.members.providerLabels[subscription.provider]}</TableCell>
-                    <TableCell>{formatDate(subscription.currentPeriodEnd, language)}</TableCell>
+                    <TableCell>
+                      {formatDate(subscription.currentPeriodEnd, language)}
+                      {subscription.provider === 'stripe' ? <SubscriptionCancellation subscriptionId={subscription.id} /> : null}
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -523,6 +533,7 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
   const commerce = useQuery(actions.memberCommerce(member.id));
   const purchases = (commerce.data?.purchases ?? []).filter((item) => mode === 'all' || item.mode === mode);
   const subscriptions = (commerce.data?.activeSubscriptions ?? []).filter((item) => mode === 'all' || item.mode === mode);
+  const subscriptionsHeading = subscriptionListHeading(subscriptions, t);
   const hasCommerceRail = purchases.length > 0 || subscriptions.length > 0;
   const learning = useQuery(actions.memberLearningSummary(member.id));
   const hasRail = hasCommerceRail || (learning.data?.summary.courses.length ?? 0) > 0;
@@ -729,7 +740,7 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
           <ProgressRailCard memberId={member.id} onDetails={() => setTab('progress')} />
           {hasCommerceRail ? (
             <RailCard sx={{ display: { xs: 'none', lg: 'flex' } }}>
-              {subscriptions.length > 0 ? <><div className="RailCard-header"><h2>{t.members.subscriptionsHeading}</h2></div>{subscriptions.map((item) => <Stack key={item.id}><Typography variant="body2">{item.productTitle} {item.mode === 'test' ? <Chip component="span" size="small" label={t.sales.testChip} /> : null}</Typography><Typography variant="caption">{t.members.subscriptionStatuses[item.status]}</Typography></Stack>)}</> : null}
+              {subscriptions.length > 0 ? <><div className="RailCard-header"><h2>{subscriptionsHeading}</h2></div>{subscriptions.map((item) => <Stack key={item.id}><Typography variant="body2">{item.productTitle} {item.mode === 'test' ? <Chip component="span" size="small" label={t.sales.testChip} /> : null}</Typography><Typography variant="caption">{t.members.subscriptionStatuses[item.status]}</Typography></Stack>)}</> : null}
               {purchases.length > 0 ? <><div className="RailCard-header"><h2>{t.members.purchasesHeading}</h2></div>{purchases.slice(0, 5).map((item) => <Button key={item.id} component={Link} to={`/panel/sales/${item.id}`} sx={{ justifyContent: 'flex-start' }}>{item.productTitle} · {formatPrice(item.amountCents, item.currency, language)} {item.mode === 'test' ? <Chip component="span" size="small" label={t.sales.testChip} /> : null}</Button>)}</> : null}
             </RailCard>
           ) : null}

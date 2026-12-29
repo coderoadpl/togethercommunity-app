@@ -1830,6 +1830,37 @@ describe('cross-border KSeF invoices', () => {
   };
   const businessOrder = () => euroOrder({ billing: { ...foreignBilling, companyName: 'Example GmbH', euVatId: 'DE123456789' } });
 
+  it.each(['enabled', 'binding_choice'] as const)('issues a domestic KSeF invoice with cross-border settings %s', async (setting) => {
+    const sold = euroOrder({
+      currency: 'PLN',
+      paidAt: '2027-01-02T10:00:00.000Z',
+      billing: { nip: null, companyName: '', address: 'Example Street 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' },
+    });
+    const h = crossBorderHarness({ order: sold, enabled: setting === 'enabled', cardCountry: 'PL' });
+    if (setting === 'binding_choice') {
+      const readSettings = h.deps.tenants.findSettings;
+      h.deps.tenants.findSettings = async (tenantId) => {
+        const settings = await readSettings(tenantId);
+        return settings === null ? null : { ...settings, crossBorderVat: { ...settings.crossBorderVat, enabled: false, destinationTaxationChosen: true, ossRegistered: true, vatUeRegistered: true, courseSupplyClassification: 'electronic_service' } };
+      };
+      h.fake.repository.firstDestinationChoiceSaleDate = async () => '2026-12-20';
+    }
+
+    expect(await requestInvoice(ctx, sold.id, h.deps)).toMatchObject({ ok: true, value: { provider: 'ksef', status: 'queued' } });
+    expect(h.fake.outcomes()).toEqual([]);
+    expect(h.frozenXml()).toContain('<P_13_1>');
+    expect(h.frozenXml()).not.toContain('<P_14_5>');
+  });
+
+  it('keeps a qualifying foreign sale on the cross-border KSeF path', async () => {
+    const sold = euroOrder({ currency: 'PLN', paidAt: '2027-01-02T10:00:00.000Z' });
+    const h = crossBorderHarness({ order: sold });
+
+    expect(await requestInvoice(ctx, sold.id, h.deps)).toMatchObject({ ok: true, value: { provider: 'ksef', status: 'queued' } });
+    expect(h.fake.outcomes()).toMatchObject([{ status: 'decided', destinationTaxation: true, lines: [{ row: 'E2' }] }]);
+    expect(h.frozenXml()).toContain('<P_14_5>15.97</P_14_5>');
+  });
+
   it.each([true, false])('records VAT while organization invoicing is suspended with automatic issuing %s', async (auto) => {
     const sold = euroOrder({ currency: 'PLN', paidAt: '2027-01-02T10:00:00.000Z' });
     const h = crossBorderHarness({ order: sold });

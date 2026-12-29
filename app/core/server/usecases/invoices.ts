@@ -715,7 +715,8 @@ const issueKsef = async (
         && potentialThresholdConsumerSale(order, settings);
       const exposure = thresholdCandidate
         && await deps.crossBorder.decisions.hasOssRegistrationExposure(tenantId, order.mode ?? 'live');
-      const currentContext = settings.enabled || stored !== null || choiceCovers || (exposure && !crossBorderResult.bypassedConfirmedBusiness);
+      const currentContext = stored !== null || (needsVatDecision(order)
+        && (settings.enabled || choiceCovers || (exposure && !crossBorderResult.bypassedConfirmedBusiness)));
       if ((crossBorderResult.context !== null) !== currentContext) {
         return err(vatDecisionChanged('A cross-border VAT decision changed during invoice creation; retry.'));
       }

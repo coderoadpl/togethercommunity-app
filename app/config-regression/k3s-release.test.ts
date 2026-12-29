@@ -682,7 +682,7 @@ describe('K3s release artifacts', () => {
     const secret = optional.find(({ kind }) => kind === 'ExternalSecret');
     expect(secret?.metadata.annotations?.['togethercommunity.app/secrets-generation']).toBe('${SECRETS_GENERATION}');
     expect(secret?.spec).toEqual({
-      refreshInterval: '1h',
+      refreshInterval: '24h',
       secretStoreRef: { kind: 'ClusterSecretStore', name: 'onepassword' },
       target: { name: 'together-domain-check-env', creationPolicy: 'Owner', deletionPolicy: 'Retain' },
       data: [{ secretKey: 'DOMAIN_CHECK_SECRET', remoteRef: { key: 'together-app-env/DOMAIN_CHECK_SECRET' } }],

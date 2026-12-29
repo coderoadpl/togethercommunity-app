@@ -769,6 +769,7 @@ const issue = async (
       if (locked.order === null) return err(notFound('Order was not found'));
       return issueKsef(tenantId, order, effectiveInvoiceBilling(locked.order), {
         ...deps, invoices: locked.invoices, ksef: { ...ksef, numbers: locked.numbers },
+        crossBorder: deps.crossBorder === null || locked.crossBorder === undefined ? deps.crossBorder : { ...deps.crossBorder, ...locked.crossBorder },
       }, configuration);
     });
   }
@@ -1075,6 +1076,7 @@ export const sendInvoice = async (
     if (invoice.ksef?.state !== 'held') return ok(invoice);
     return issueKsef(tenant.value, order, effectiveInvoiceBilling(locked.order), {
       ...deps, invoices: locked.invoices, ksef: { ...ksef, numbers: locked.numbers },
+      crossBorder: deps.crossBorder === null || locked.crossBorder === undefined ? deps.crossBorder : { ...deps.crossBorder, ...locked.crossBorder },
     }, configuration, ctx.identity.userId);
   });
 };

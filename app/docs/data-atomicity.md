@@ -306,8 +306,19 @@ transaction's level.
   serializes on the tenant-scoped order row with `FOR UPDATE`. The billing
   correction and its audit event commit together, before or after an invoice
   claim, never during it. KSeF number allocation, held-row update, frozen
-  artifact, lifecycle event, and dispatcher job commit together. The iFirma
-  claim commits before the provider call.
+  artifact, lifecycle event, and dispatcher job commit together. The locked
+  context also supplies transaction-bound VAT-decision and workspace-settings
+  repositories. KSeF issuing and sending use those bindings for their final
+  exposure check and `OrderVatDecisionRepository.withOssThresholdLock`.
+  The order row is locked before the workspace/mode advisory lock, matching
+  `decide`. The exposure read, number allocation and `createFrozenKsef` write
+  use the same physical connection and outer `READ COMMITTED` transaction;
+  nested transaction calls are savepoints, not additional pool checkouts.
+  The advisory lock stays held through the outer commit or rollback. The
+  final check does not recompute a final VAT decision: changed eligibility
+  refuses the freeze and requires a retry. VIES remains an external read,
+  not a transactional write, and the lock does not serialize changes to the
+  workspace settings. The iFirma claim commits before the provider call.
 - Coupons: `CouponManagementRepository.create`,
   `CouponManagementRepository.archive`, and
   `CouponRedemptionRepository.createOrderAndClaim` keep coupon projections,
@@ -330,9 +341,23 @@ transaction's level.
 - One-stop-shop threshold: `OrderVatDecisionRepository.decide` locks the order
   row with `FOR UPDATE`, takes the advisory lock of the workspace and payment
   mode (`oss-threshold:<tenantId>:<mode>`), and only then reads the stored
-  decision and the threshold totals. It runs at an explicit `READ COMMITTED`,
-  so the totals include the sale of a decision it waited for. The decision row
-  commits in the same transaction.
+  decision and, for an outcome, the threshold totals. The election-reservation
+  path passes `readThresholdTotals: false` and skips the totals read; it returns
+  independent empty totals to the callback. It runs at an explicit
+  `READ COMMITTED`, so an outcome's totals include the sale of a decision it
+  waited for. The decision row commits in the same transaction.
+  `OrderVatDecisionRepository.withOssThresholdLock` states `READ COMMITTED`
+  and takes that same advisory lock while it awaits caller-supplied work. It
+  does not take an order lock itself. In KSeF issuing it is called through the
+  repository bound to `withInvoiceOrderLock`, after the order lock; its
+  transaction is a savepoint of that invoice transaction. The final exposure
+  read and frozen-invoice write therefore use the existing invoice connection,
+  rather than separate pool connections. Standalone use opens its own
+  transaction and does not automatically rebind a caller's other repositories;
+  it cannot make writes through those other connections part of its commit.
+  Its serialization covers `decide` reservations and outcomes in the same
+  workspace and mode, not other modes, workspaces, settings writers or external
+  VIES responses.
 - Moderation: `PostReportRepository.open`, `PostReportRepository.resolve`,
   `PostReportRepository.resolveAllForPost`, and `MemberRepository.setBanned`
   keep moderation projections and events consistent.
@@ -1008,6 +1033,8 @@ the code and is not complete:
   `OrganizationFurgonetkaSettingsStore.read`, `rotateOrganizationWebhook` and
   `sanitizeFurgonetkaConnections`;
 - invoices: `InvoiceRepository.withInvoiceOrderLock`,
+  `OrderVatDecisionRepository.decide`,
+  `OrderVatDecisionRepository.withOssThresholdLock`,
   `KsefNumberRepository.allocate`, and the `claimDue` methods of
   `KsefSubmissionJobRepository` and `AutoInvoiceJobRepository`;
 - accounts: `ImpersonationSessionRepository.open`,

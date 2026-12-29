@@ -1,4 +1,7 @@
 import { eq, and, sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import pg from 'pg';
+import * as dbSchema from './schema.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { CROSS_BORDER_VAT_DISABLED, ok, orderSchema, type Identity } from '#core/domain/index.js';
@@ -85,6 +88,7 @@ describe('organization invoicing over the database', () => {
   let database: Awaited<ReturnType<typeof createTestDatabase>>;
   let db: Db;
   let next = 0;
+  const invoicePools: pg.Pool[] = [];
 
   const sourceDeps = (): WorkspaceInvoicingSourceDeps => ({
     workspaceInvoicingSources: createWorkspaceInvoicingSourceRepository(db),
@@ -93,14 +97,14 @@ describe('organization invoicing over the database', () => {
     ids: { nextId: () => `id-${String(++next)}` },
   });
 
-  const invoiceDeps = (): InvoiceDeps => {
-    const configSources = createEffectiveTenantConfigReader(db);
-    const tenantSecrets = createTenantSecretRepository(db);
+  const invoiceDeps = (target: Db = db): InvoiceDeps => {
+    const configSources = createEffectiveTenantConfigReader(target);
+    const tenantSecrets = createTenantSecretRepository(target);
     return {
-      invoices: createInvoiceRepository(db),
+      invoices: createInvoiceRepository(target),
       invoicing: createFakeInvoicing(),
-      orderDetails: createOrderRepository(db),
-      tenants: createTenantRepository(db),
+      orderDetails: createOrderRepository(target),
+      tenants: createTenantRepository(target),
       tenantSecrets,
       secretCrypto: crypto,
       configSources,
@@ -110,8 +114,8 @@ describe('organization invoicing over the database', () => {
       ksef: {
         environment: 'production',
         credentials: createEffectiveKsefCredentialResolver(configSources, crypto),
-        numbers: createKsefNumberRepository(db),
-        artifacts: createFiscalArtifactRepository(db),
+        numbers: createKsefNumberRepository(target),
+        artifacts: createFiscalArtifactRepository(target),
         hash: createContentHash(),
         validator: { validate: async () => ok(undefined) },
         client: {
@@ -175,6 +179,7 @@ describe('organization invoicing over the database', () => {
   }, 60_000);
 
   afterAll(async () => {
+    for (const pool of invoicePools) await pool.end();
     await database?.close();
   });
 
@@ -557,19 +562,25 @@ describe('organization invoicing over the database', () => {
     if (dependencies.ksef === undefined) throw new Error('Missing KSeF dependencies');
     if (boundary === 'before') dependencies.ksef.validator = { validate: async () => { entered(); await resumed; return ok(undefined); } };
     else {
-      let finalRead = false;
-      dependencies.crossBorder.decisions = {
-        ...decisions,
-        withOssThresholdLock: async (workspace, mode, work) => decisions.withOssThresholdLock(workspace, mode, async () => {
-          finalRead = true;
-          try { return await work(); } finally { finalRead = false; }
-        }),
-        hasOssRegistrationExposure: async (workspace, mode) => {
-          const exposed = await decisions.hasOssRegistrationExposure(workspace, mode);
-          if (finalRead) { entered(); await resumed; }
-          return exposed;
-        },
-      };
+      const lockOrder = dependencies.invoices.withInvoiceOrderLock;
+      if (lockOrder === undefined) throw new Error('Missing order lock');
+      dependencies.invoices.withInvoiceOrderLock = (workspace, orderId, work) => lockOrder(workspace, orderId, async (locked) => {
+        if (locked.crossBorder === undefined) throw new Error('Missing transaction-bound VAT repositories');
+        const bound = locked.crossBorder.decisions;
+        let finalRead = false;
+        return work({ ...locked, crossBorder: { ...locked.crossBorder, decisions: {
+          ...bound,
+          withOssThresholdLock: async (scopedWorkspace, mode, freeze) => bound.withOssThresholdLock(scopedWorkspace, mode, async () => {
+            finalRead = true;
+            try { return await freeze(); } finally { finalRead = false; }
+          }),
+          hasOssRegistrationExposure: async (scopedWorkspace, mode) => {
+            const exposed = await bound.hasOssRegistrationExposure(scopedWorkspace, mode);
+            if (finalRead) { entered(); await resumed; }
+            return exposed;
+          },
+        } } });
+      });
     }
     const running = requestInvoice(staffCtx(tenantId), later.id, dependencies);
     let reservation: Promise<unknown> | undefined;
@@ -602,8 +613,11 @@ describe('organization invoicing over the database', () => {
     }
   });
 
-  it.each([[true, 2027], [false, 2027], [true, 2030], [false, 2030]] as const)('holds a later invoice behind a reserved OSS election with registration retained %s in %s', async (ossRegistered, year) => {
-    const tenantId = `reserved-${ossRegistered ? 'registered' : 'ended'}-${String(year)}`;
+  it.each([[true, 2027, 10], [false, 2027, 10], [true, 2030, 10], [false, 2030, 10], [true, 2027, 1]] as const)('holds a later invoice behind a reserved OSS election with registration retained %s in %s and pool size %s', async (ossRegistered, year, poolSize) => {
+    const tenantId = `reserved-${ossRegistered ? 'registered' : 'ended'}-${String(year)}-${String(poolSize)}`;
+    const pool = new pg.Pool({ connectionString: database.url, max: poolSize, connectionTimeoutMillis: 1000 });
+    invoicePools.push(pool);
+    const target = drizzle(pool, { schema: dbSchema });
     const chosen = { ...CROSS_BORDER_VAT_DISABLED, enabled: true, ossRegistered: true, vatUeRegistered: true };
     await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Workspace', createdAt: at, invoicingProvider: 'ksef', ksefSubmissionMode: 'automatic', invoiceVatRatePercent: 23, invoiceSellerName: 'Example Seller', invoiceSellerAddress: 'Seller Street 1', crossBorderVat: chosen });
     for (const [key, value] of [['ksef.token', 'workspace-token'], ['ksef.contextNip', workspaceNip]] as const) {
@@ -621,17 +635,27 @@ describe('organization invoicing over the database', () => {
     const existing = sold('existing', `${String(year)}-01-03T10:00:00.000Z`);
     await db.insert(orders).values([first, later, existing]);
     await db.update(tenants).set({ crossBorderVat: { ...chosen, enabled: false } }).where(eq(tenants.id, tenantId));
-    const frozen = await requestInvoice(staffCtx(tenantId), existing.id, invoiceDeps());
+    const initial = invoiceDeps(target);
+    initial.crossBorder = {
+      settings: createTenantRepository(target), decisions: createOrderVatDecisionRepository(target),
+      exchangeRates: { midRateBefore: unexpectedTransport }, vies: { checkVatNumber: unexpectedTransport },
+      paymentCountry: { cardCountry: async () => 'DE' },
+    };
+    const frozen = await requestInvoice(staffCtx(tenantId), existing.id, initial);
     if (!frozen.ok) throw new Error(frozen.error.message);
+    if (poolSize === 1) {
+      expect(pool.totalCount).toBe(1);
+      expect(pool.waitingCount).toBe(0);
+    }
     await db.update(tenants).set({ crossBorderVat: chosen }).where(eq(tenants.id, tenantId));
     let entered = () => {};
     let release = () => {};
     const paused = new Promise<void>((resolve) => { entered = resolve; });
     const resumed = new Promise<void>((resolve) => { release = resolve; });
-    const dependencies = invoiceDeps();
-    const decisions = createOrderVatDecisionRepository(db);
+    const dependencies = invoiceDeps(target);
+    const decisions = createOrderVatDecisionRepository(target);
     dependencies.crossBorder = {
-      settings: createTenantRepository(db), decisions,
+      settings: createTenantRepository(target), decisions,
       exchangeRates: { midRateBefore: unexpectedTransport }, vies: { checkVatNumber: unexpectedTransport },
       paymentCountry: { cardCountry: async (_tenant, _mode, paymentIntent) => { if (paymentIntent === 'first') { entered(); await resumed; } return 'DE'; } },
     };

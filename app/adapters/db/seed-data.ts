@@ -1628,7 +1628,7 @@ export const applySeed = async (db: Db): Promise<SeedSummary> => {
         amountCents: price.amountCents,
         currency: 'PLN',
         active: true,
-        createdAt: nextIso(),
+        createdAt: relativeIso(0),
       })),
     )
     .onConflictDoNothing();

@@ -152,8 +152,6 @@ cutover and the read-only [stale-session inventory](open-stale-sessions.sql)
 afterward; cross-check its results with the provider's session status.
 Adding a configured price before deployment does not rescue sessions opened
 before that price existed: expire those sessions and start a new checkout.
-After a demo reseed, wait one minute before a test purchase because seeded price
-creation timestamps can be a few seconds in the future.
 
 After the last old application instance stops, inventory its open provider
 sessions immediately. Expire invalid sessions and ask their buyers to start a

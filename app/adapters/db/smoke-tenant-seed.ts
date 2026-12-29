@@ -130,7 +130,7 @@ const seedPurchaseFixtures = async (
       amountCents: SMOKE_PURCHASE_PRODUCT.priceCents,
       currency: SMOKE_PURCHASE_PRODUCT.currency,
       active: true,
-      createdAt: options.nextIso(),
+      createdAt: options.relativeIso(0),
     })
     .onConflictDoNothing();
 
@@ -318,7 +318,7 @@ export const applySmokeTenantSeed = async (
       amountCents: 9900,
       currency: 'PLN',
       active: true,
-      createdAt: options.nextIso(),
+      createdAt: options.relativeIso(0),
     })
     .onConflictDoNothing();
 

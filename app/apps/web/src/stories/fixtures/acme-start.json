@@ -189,7 +189,7 @@
         "courses": [
           {
             "archivedAt": null,
-            "createdAt": "2026-07-01T12:01:10.000Z",
+            "createdAt": "2026-07-01T12:01:00.000Z",
             "description": "A demo course used by the smoke test.",
             "id": "course-acme",
             "imageUrl": null,

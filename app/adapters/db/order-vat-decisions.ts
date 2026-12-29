@@ -95,7 +95,7 @@ const countriesRuleOutThresholdSale = and(
   isNotNull(buyerCountry),
   notInArray(buyerCountry, EU_STATES_OUTSIDE_POLAND),
   or(isNull(deliveryCountry), notInArray(deliveryCountry, EU_STATES_OUTSIDE_POLAND)),
-);
+) ?? sql`false`;
 const amountUnknownOutsideThreshold = sql`(${orderVatDecisions.decision}->>'thresholdNetPlnCents' is null and ${countriesRuleOutThresholdSale})`;
 const countsTowardThreshold = or(
   pendingTowardThreshold,

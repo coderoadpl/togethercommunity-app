@@ -1631,8 +1631,9 @@ describe('controlled KSeF submission', () => {
         expect(await refreshInvoiceStatus(ctx, 'inv-1', h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
       }
 
+      const eventCount = h.events.length;
       await autoIssueOnPayment('tenant-1', order(), h.deps);
-      expect(h.events.at(-1)).toMatchObject({ type: 'skipped', meta: { reason: 'organization_suspended' } });
+      expect(h.events).toHaveLength(eventCount);
     }
   });
 
@@ -1828,6 +1829,20 @@ describe('cross-border KSeF invoices', () => {
     };
   };
   const businessOrder = () => euroOrder({ billing: { ...foreignBilling, companyName: 'Example GmbH', euVatId: 'DE123456789' } });
+
+  it.each([true, false])('records VAT while organization invoicing is suspended with automatic issuing %s', async (auto) => {
+    const sold = euroOrder({ currency: 'PLN', paidAt: '2027-01-02T10:00:00.000Z' });
+    const h = crossBorderHarness({ order: sold });
+    h.withSettings({ autoIssueInvoices: auto, autoIssueInvoiceScope: 'all' });
+    const reader = h.deps.configSources.readInvoicing;
+    h.deps.configSources = { readInvoicing: async (tenantId) => ({ ...await reader(tenantId), source: 'organization', organizationStatus: 'suspended' }) };
+    expect(await issueAutoInvoiceOnPayment('tenant-1', sold, h.deps)).toEqual({ status: 'done' });
+    expect(h.fake.stored.get(sold.id)).toMatchObject({ status: 'decided', lines: [{ row: 'E2' }] });
+    expect(await h.fake.repository.thresholdTotals('tenant-1', 'live', 2027, null)).toMatchObject({ soldUnderOssRegistration: true });
+    expect(h.invoices).toHaveLength(0);
+    expect(h.frozenXml()).toBeNull();
+    expect(h.events).toEqual(auto ? [expect.objectContaining({ type: 'skipped', meta: { reason: 'organization_suspended' } })] : []);
+  });
 
   it('binds the destination choice from a pending sale and keeps deciding the orders it covers', async () => {
     const h = crossBorderHarness({ rate: 'down' });

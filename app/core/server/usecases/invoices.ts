@@ -1079,10 +1079,6 @@ export const issueAutoInvoiceOnPayment = async (
     const skipped = eventFor(deps, tenantId, order.id, null, 'skipped', null, { reason });
     await deps.invoices.appendEvent(tenantId, skipped);
   };
-  if (effective.organizationSuspended) {
-    if (settings?.autoIssueInvoices === true) await skip('organization_suspended');
-    return { status: 'done' };
-  }
   const existing = await deps.invoices.findCurrentByOrder(tenantId, order.id);
   if (existing !== null && existing.status !== 'failed') return { status: 'done' };
   const decided = await recordCrossBorderDecision(tenantId, order, deps, effective);
@@ -1091,6 +1087,10 @@ export const issueAutoInvoiceOnPayment = async (
     return retryableAutoInvoiceError(decided.error) ? { status: 'retry', reason: decided.error.message } : { status: 'done' };
   }
   if (settings?.autoIssueInvoices !== true) return { status: 'done' };
+  if (effective.organizationSuspended) {
+    await skip('organization_suspended');
+    return { status: 'done' };
+  }
   if (decided.value !== null && decided.value.status === 'manual') {
     await skip('cross_border_manual_handling');
     return { status: 'done' };

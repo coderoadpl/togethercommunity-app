@@ -623,7 +623,10 @@ foreign-currency lines (`P_14_2W`, `P_14_3W`), a Greek business (`KodUE` = `EL`,
     paid subscription invoice of an order that was not cancelled) queues the
     automatic invoice job. Unless a non-failed invoice already exists, the job
     takes the decision whether or not automatic issuing is on. An existing
-    non-failed invoice makes the job finish without a new decision or event. A failed attempt (including a pending decision) appends a
+    non-failed invoice makes the job finish without a new decision or event.
+    Organization suspension does not bypass this ledger step: the decision is
+    recorded first, then issuing is skipped. With automatic issuing off, the
+    decision remains recorded without a skip event. A failed attempt (including a pending decision) appends a
     `failed` invoice event; an exchange-rate, changed-order or changed-decision
     failure is retried with backoff. With automatic issuing on, a `manual`
     decision appends a `skipped` invoice event (`cross_border_manual_handling`);

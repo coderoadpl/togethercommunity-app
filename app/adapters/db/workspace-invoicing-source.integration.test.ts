@@ -563,6 +563,9 @@ describe('organization invoicing over the database', () => {
       exchangeRates: { midRateBefore: unexpectedTransport }, vies: { checkVatNumber: unexpectedTransport },
       paymentCountry: { cardCountry: async (_tenant, _mode, paymentIntent) => { if (paymentIntent === 'first') { entered(); await resumed; } return 'DE'; } },
     };
+    const laterDetail = await dependencies.orderDetails.findById(tenantId, later.id);
+    const existingDetail = await dependencies.orderDetails.findById(tenantId, existing.id);
+    if (laterDetail === null || existingDetail === null) throw new Error('Missing order details');
     const running = requestInvoice(staffCtx(tenantId), first.id, dependencies);
     let blocked: Awaited<ReturnType<typeof requestInvoice>>;
     try {
@@ -570,13 +573,13 @@ describe('organization invoicing over the database', () => {
       expect(await decisions.findByOrder(tenantId, first.id)).toMatchObject({ status: 'pending', pendingReason: null, thresholdNetPlnCents: 0 });
       await db.update(tenants).set({ crossBorderVat: { ...chosen, enabled: false, ossRegistered } }).where(eq(tenants.id, tenantId));
       blocked = await requestInvoice(staffCtx(tenantId), later.id, dependencies);
-      expect(await issueAutoInvoiceOnPayment(tenantId, later, dependencies)).toMatchObject({ status: 'retry' });
+      expect(await issueAutoInvoiceOnPayment(tenantId, laterDetail, dependencies)).toMatchObject({ status: 'retry' });
     } finally { release(); }
     expect(await running).toMatchObject({ ok: true });
     expect(blocked).toMatchObject({ ok: false, error: { code: 'exchange_rate_unavailable' } });
     expect(await dependencies.invoices.findCurrentByOrder(tenantId, later.id)).toBeNull();
     expect(await decisions.findByOrder(tenantId, later.id)).toMatchObject({ status: 'pending', pendingReason: 'earlier_sale_pending' });
-    expect(await issueAutoInvoiceOnPayment(tenantId, existing, dependencies)).toEqual({ status: 'done' });
+    expect(await issueAutoInvoiceOnPayment(tenantId, existingDetail, dependencies)).toEqual({ status: 'done' });
     expect(await requestInvoice(staffCtx(tenantId), existing.id, dependencies)).toEqual(frozen);
     expect(await dependencies.invoices.findCurrentByOrder(tenantId, existing.id)).toEqual(frozen.value);
     expect(await decisions.findByOrder(tenantId, existing.id)).toBeNull();

@@ -448,6 +448,24 @@ In every process, the request origin check accepts the domain's origin on a
 request to another account host of the workspace as soon as the assignments in
 the process's surface cache make the domain an account host.
 
+## Unverified custom-domain reservations
+
+A new custom-domain attachment without proof is eligible for expiry 14 days
+after creation. A final ownership check in the selected provider mode can preserve
+it; an unavailable check defers cleanup. Ambiguous provider-verified flags from
+older releases are preserved conservatively, not treated as fresh proof for new
+attachments. A new attachment reclaims an expired name atomically under the old workspace and
+domain locks, with removal evidence in the old workspace; the scheduled check
+also removes at most 25 expired reservations per run. A domain with a successful
+ownership proof, including TXT ownership without working HTTP routing, never
+expires under this rule. Pending names remain excluded from host routing,
+sign-in origins, passkey relying parties, surface assignments and certificate
+admission. Re-adding a DNS name creates a new attachment and token. Neither a
+stale verification nor expiry can change a replacement attachment. The refusal
+for a name still held reveals neither its holder nor its deadline.
+See [Pending reservations expire](custom-domains.md#pending-reservations-expire)
+for the audit, cache and rolling-release behaviour.
+
 ## API host classes
 
 Every `/api/*` registration with a concrete method has a declared host class
@@ -1351,6 +1369,35 @@ after the commit and can still fail: the outbox retries a failed send a limited
 number of times and then gives up, which does not undo the change, so the old
 address may not be told. The activity entry still records the actor, the time,
 the action and the member ids.
+
+## Staff subscription cancellation
+
+The account-host cancellation preview and write require verified owner/admin
+`order:refund`, a staff session and no impersonation. The write has the session
+origin policy; neither M2M subscription nor shop key scopes grant it. Reads and
+writes scope the local subscription/member/events to the resolved workspace and
+return not found for a foreign ID. Current account/role authorization precedes
+local same-key replay and is rechecked at admission. History requires
+`member:commerce:read` and never reads the provider.
+
+The preview confirmation binds target IDs, timing, source kind/reference/digest,
+mode, local/access/provider observations and the revision of ordered requests
+and results. It is not ownership evidence: the use case independently verifies
+the stored provider binding, provider ID/mode, non-conflicting metadata and the
+absence of foreign subscription/customer ownership. Missing metadata is allowed
+only with that unambiguous stored binding. An effective organization credential
+failure never falls back to a workspace key.
+
+Cancellation has independent actor/workspace rate buckets: previews 60/300 and
+writes 10/60 per minute. Same-key delivery checks immutable actor/input and
+returns the retained local answer before provider I/O; no automatic recovery or
+transaction-handler replay is enabled. Events retain stable staff IDs and keys
+after member erasure, without addresses, secrets, notes or raw provider errors.
+Public history exposes only opaque references, timing/mode/time, fixed results
+and observed dates, plus current access and historical proof. Raw payloads do
+not enter the general member timeline or telemetry. A retained erased member
+can receive this narrowly authorized billing cancellation without identity or
+access restoration. See [the full contract](staff-subscription-cancellation.md).
 
 ## Staff refunds
 

@@ -75,9 +75,17 @@ export const useLockerHold = (input: LockerHoldInput): { holding: boolean; faile
       setHeldCode(null);
     }
   }, [input]);
-  useLayoutEffect(() => () => {
-    latest.current = null;
-    held.current = null;
+  useLayoutEffect(() => {
+    const endHold = () => {
+      held.current = null;
+      setHeldCode(null);
+    };
+    window.addEventListener('pagehide', endHold);
+    return () => {
+      window.removeEventListener('pagehide', endHold);
+      latest.current = null;
+      held.current = null;
+    };
   }, []);
   const submit = () => {
     if (held.current !== null || !input.ready) return;

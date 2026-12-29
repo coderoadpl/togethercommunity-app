@@ -1955,7 +1955,7 @@ describe('checkout personalisation', () => {
 });
 
 it.each(['single', 'cart', 'sales-link', 'subscription', 'direct-sales-link'] as const)(
-  'still leaves two unbound hosted sessions payable for repeated %s submissions', async (kind) => {
+  'known defect: leaves two unbound hosted sessions payable for repeated %s submissions', async (kind) => {
     const h = await directCheckout();
     const checkoutProductId = kind === 'cart' ? '00000000-0000-4000-8000-000000000001' : product.id;
     if (kind === 'cart') {

@@ -7,6 +7,7 @@ import {
   err,
   MAX_CUSTOM_DOMAINS_PER_TENANT,
   mergeDomainRecords,
+  pendingCustomDomainExpiresAt,
   normalizeCustomDomain,
   normalizeDnsCustomDomain,
   notFound,
@@ -47,6 +48,7 @@ import { resolveStorageConfiguration } from './storage-assets.js';
 
 export interface TenantRoutingDeps {
   tenantDomains: TenantDomainRepository;
+  clock?: Clock;
   storageCorsCache?: StorageCorsCache | undefined;
   routing: TenantUrlDeps;
   customDomainTarget: string;
@@ -74,9 +76,11 @@ export interface TenantDomainDeps extends TenantRoutingDeps {
 
 const HOUR_MS = 60 * 60 * 1000;
 /** One message for every rejected attach: a specific one would report what other workspaces hold. */
-const DOMAIN_UNAVAILABLE = 'This domain cannot be connected';
+const DOMAIN_UNAVAILABLE = 'This domain cannot be connected. An unverified reservation may become available later.';
 const MISCONFIGURED_ALERT_AFTER_MS = 24 * HOUR_MS;
 const TENANT_DOMAIN_CHECK_BATCH = 25;
+const TENANT_DOMAIN_EXPIRY_BUDGET_MS = 8_000;
+const TENANT_DOMAIN_EXPIRY_REFRESH_BUDGET_MS = 4_000;
 /**
  * A refresh spends up to five provider calls, so only one deadline for the whole
  * operation keeps it under the serverless `maxDuration` of 30 s.
@@ -97,11 +101,15 @@ const domainRecords = (domain: TenantDomain, deps: TenantRoutingDeps) =>
 
 const recordIsVerified = (domain: TenantDomain, record: TenantDomain['records'][number]): boolean => {
   if (domain.provider === 'dns') {
-    return record.purpose === 'ownership' ? domain.ownershipVerifiedAt !== null : domain.verified && domain.routingVerifiedAt !== null;
+    return record.purpose === 'ownership'
+      ? domain.ownershipVerifiedAt !== null && !domain.verification.some((required) =>
+        required.type === record.type && required.name === record.name && required.value === record.value)
+      : domain.verified && domain.routingVerifiedAt !== null;
   }
-  return domain.verified || (record.purpose === 'ownership' && (domain.providerVerified || !domain.verification.some(
-    (required) => required.type === record.type && required.name === record.name && required.value === record.value,
-  )));
+  return domain.verified || (record.purpose === 'ownership' &&
+    (domain.providerVerified || domain.ownershipVerifiedAt !== null) && !domain.verification.some(
+      (required) => required.type === record.type && required.name === record.name && required.value === record.value,
+    ));
 };
 
 const routingView = async (
@@ -117,10 +125,12 @@ const routingView = async (
     .map((domain) => customDomainOrigin(domain.domain, deps.routing));
   const storageCorsOrigins = [...new Set([tenantOrigin, ...verifiedCustomOrigins])];
   const cachedCors = await deps.storageCorsCache?.read(tenantId) ?? null;
+  const expiredDomains = await deps.tenantDomains.listExpiredDomains(tenantId, MAX_CUSTOM_DOMAINS_PER_TENANT);
   return {
     tenantHost: new URL(tenantOrigin).host,
     storageCorsOrigins,
     canonicalOrigin: tenantOriginUrl({ slug: tenantSlug, customDomain: canonicalTenantDomain(domains)?.domain ?? null }, deps.routing),
+    expiredCustomDomains: expiredDomains.filter((domain) => !custom.some((row) => row.domain === domain)),
     customDomains: custom.map((domain) => ({
       domain: domain.domain,
       verified: domain.verified,
@@ -129,6 +139,7 @@ const routingView = async (
         ...record,
         status: recordIsVerified(domain, record) ? 'verified' as const : 'pending' as const,
       })),
+      heldUntil: pendingCustomDomainExpiresAt(domain),
       lastCheckedAt: domain.lastCheckedAt,
       lastError: domain.lastError,
       storageCorsStatus: domain.verified
@@ -138,7 +149,10 @@ const routingView = async (
     })),
     customDomainTarget: deps.customDomainTarget,
     apexDomainsSupported: deps.customDomainApexARecord !== undefined,
-    canAddCustomDomain: custom.length < MAX_CUSTOM_DOMAINS_PER_TENANT,
+    canAddCustomDomain: custom.length < MAX_CUSTOM_DOMAINS_PER_TENANT || custom.some((domain) => {
+      const heldUntil = pendingCustomDomainExpiresAt(domain);
+      return heldUntil !== null && deps.clock !== undefined && Date.parse(heldUntil) <= Date.parse(deps.clock.nowIso());
+    }),
   };
 };
 
@@ -297,29 +311,77 @@ const claimHourlyBudget = async (
   });
 };
 
-/**
- * The host is attached at the provider before any row references it, so a failing
- * insert would leave it attached forever — only an existing row is ever detached.
- * A `null` insert is not such a case: another workspace won the uniqueness race and
- * its row now references the same attachment.
- */
+const preserveOverdueOwnership = async (
+  row: TenantDomain, deps: TenantDomainDeps, at: string,
+  deadline = AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS),
+): Promise<Result<boolean, AppError>> => {
+  const heldUntil = pendingCustomDomainExpiresAt(row);
+  if (heldUntil === null) return ok(true);
+  if (Date.parse(heldUntil) > Date.parse(at) || row.provider === 'manual' || row.provider !== deps.provisioner.provider) return ok(false);
+  const observed = row.provider === 'dns'
+    ? await deps.provisioner.verify(row.domain, { ownershipToken: row.ownershipToken ?? '', signal: deadline })
+    : await deps.provisioner.status(row.domain, { signal: deadline });
+  if (!observed.ok) return observed;
+  if (deadline.aborted || (row.provider === 'dns' && (observed.value.dnsProof === undefined ||
+    (!observed.value.dnsProof.ownership && observed.value.dnsProof.pendingMessage === DNS_DOMAIN_REASONS.unavailable)))) {
+    return err(appError('unavailable', 'The domain ownership check could not be completed.'));
+  }
+  const proved = row.provider === 'dns' ? observed.value.dnsProof?.ownership === true
+    : observed.value.verified && (!observed.value.misconfigured || (row.verification.length > 0 && observed.value.verification.length === 0));
+  if (proved) {
+    await deps.tenantDomains.patch(row.tenantId, row.id, { ownershipVerifiedAt: at, lastCheckedAt: at },
+      row.provider === 'dns' && row.ownershipToken !== null ? { provider: 'dns', ownershipToken: row.ownershipToken } : undefined);
+  }
+  return ok(proved);
+};
+
+const expireRequestedDomain = async (
+  row: TenantDomain, deps: TenantDomainDeps, budgetMs = TENANT_DOMAIN_REFRESH_BUDGET_MS,
+): Promise<Result<boolean, AppError>> => {
+  const result = await deps.tenantDomains.withHostLock(row.domain, async (tenantDomains, domainEvents) => {
+    const current = await tenantDomains.findAnyByDomain(row.domain);
+    if (current === null || current.id !== row.id || current.tenantId !== row.tenantId) return ok(false);
+    const at = deps.clock.nowIso();
+    const heldUntil = pendingCustomDomainExpiresAt(current);
+    if (heldUntil === null || Date.parse(heldUntil) > Date.parse(at)) return ok(false);
+    const locked = { ...deps, tenantDomains, domainEvents };
+    const deadline = AbortSignal.timeout(budgetMs);
+    const proof = await preserveOverdueOwnership(current, locked, at, deadline);
+    if (!proof.ok) return proof;
+    if (proof.value) return ok(false);
+    const removed = await tenantDomains.expirePending(row.tenantId, row.id, { at, eventId: deps.ids.nextId() });
+    if (removed && current.provider === 'vercel' && deps.provisioner.provider === 'vercel') {
+      const detached = await deps.provisioner.remove(row.domain, { signal: deadline });
+      if (!detached.ok) return detached;
+    }
+    return ok(removed);
+  }, (outcome) => outcome.ok);
+  if (!result.ok) {
+    await deps.tenantDomains.patch(row.tenantId, row.id, { lastCheckedAt: deps.clock.nowIso() },
+      row.provider === 'dns' && row.ownershipToken !== null ? { provider: 'dns', ownershipToken: row.ownershipToken } : undefined);
+  }
+  return result;
+};
+
 const insertOrDetach = async (
   deps: TenantDomainDeps,
   row: TenantDomain,
+  attachmentCreated: boolean,
+  at: string,
 ): Promise<TenantDomain | null> => {
   try {
-    return await deps.tenantDomains.insert(row.tenantId, row);
+    return await deps.tenantDomains.insert(row.tenantId, row, { at, eventId: `pending-expired:${row.id}` });
   } catch (cause) {
-    if (row.provider !== 'dns') await deps.provisioner.remove(row.domain);
+    if (attachmentCreated) await deps.provisioner.remove(row.domain);
     throw cause;
   }
 };
 
-export const addTenantDomain = async (
+const addTenantDomainUnderLock = async (
   ctx: Ctx,
   input: { domain: string },
   deps: TenantDomainDeps,
-): Promise<Result<TenantRouting, AppError>> => {
+): Promise<Result<{ previousTenantId: string | null }, AppError>> => {
   const tenant = authorizeTenant(ctx, 'tenant:settings:write');
   if (!tenant.ok) return tenant;
   const dns = deps.provisioner.provider === 'dns';
@@ -335,26 +397,32 @@ export const addTenantDomain = async (
     return err(validation('That address already belongs to the platform'));
   }
   const owned = await deps.tenantDomains.listByTenant(tenant.value);
-  if (owned.filter((row) => row.kind === 'custom').length >= MAX_CUSTOM_DOMAINS_PER_TENANT) {
+  const renewingExpired = owned.some((row) => {
+    const heldUntil = pendingCustomDomainExpiresAt(row);
+    return row.domain === domain && heldUntil !== null && Date.parse(heldUntil) <= Date.parse(deps.clock.nowIso());
+  });
+  if (owned.filter((row) => row.kind === 'custom').length - Number(renewingExpired) >= MAX_CUSTOM_DOMAINS_PER_TENANT) {
     return err(appError(
       'conflict',
       `A workspace can hold at most ${String(MAX_CUSTOM_DOMAINS_PER_TENANT)} custom domains`,
     ));
   }
-  // Claimed before the cross-tenant lookup so a caller cannot probe an unbounded
-  // number of names for the ones other workspaces hold.
-  const budget = await claimHourlyBudget(
-    { scope: 'tenant-domain-add', tenantId: tenant.value, limit: CUSTOM_DOMAIN_ADDS_PER_HOUR },
-    deps,
-  );
-  if (!budget) {
-    return err(rateLimited('Too many domains added in the last hour. Try again later.'));
+  const previous = await deps.tenantDomains.findAnyByDomain(domain);
+  const at = deps.clock.nowIso();
+  if (previous !== null) {
+    const proof = await preserveOverdueOwnership(previous, deps, at);
+    if (!proof.ok) return previous.tenantId === tenant.value ? proof : err(appError('conflict', DOMAIN_UNAVAILABLE));
   }
-  if (await deps.tenantDomains.findAnyByDomain(domain) !== null) {
+  const current = previous === null ? null : await deps.tenantDomains.findAnyByDomain(domain);
+  const heldUntil = current === null ? null : pendingCustomDomainExpiresAt(current);
+  if (current !== null && (heldUntil === null || Date.parse(heldUntil) > Date.parse(at))) {
     return err(appError('conflict', DOMAIN_UNAVAILABLE));
   }
+  const reuseExpiredAttachment = current?.provider === 'vercel' && deps.provisioner.provider === 'vercel' &&
+    heldUntil !== null && Date.parse(heldUntil) <= Date.parse(at);
   const added = await deps.provisioner.add(domain, {
     signal: AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS),
+    ...(reuseExpiredAttachment ? { reuseExpiredAttachment: true } : {}),
   });
   if (!added.ok) return added;
   if (dns && added.value.ownershipToken === undefined) {
@@ -371,7 +439,7 @@ export const addTenantDomain = async (
     kind: 'custom',
     verified: false,
     provider: deps.provisioner.provider,
-    providerVerified: !dns && added.value.verified,
+    providerVerified: false,
     verification: added.value.verification,
     records: dns ? added.value.records : mergeDomainRecords(customDomainRecords({
       domain,
@@ -386,7 +454,7 @@ export const addTenantDomain = async (
     verifiedAt: null,
     lastCheckedAt: null,
     lastError: null,
-  });
+  }, added.value.attachmentCreated === true, at);
   if (inserted === null) {
     return err(appError('conflict', DOMAIN_UNAVAILABLE));
   }
@@ -397,6 +465,26 @@ export const addTenantDomain = async (
     actorUserId: ctx.identity.userId,
     detail: deps.provisioner.provider,
   });
+  return ok({ previousTenantId: previous?.tenantId ?? null });
+};
+
+export const addTenantDomain = async (
+  ctx: Ctx, input: { domain: string }, deps: TenantDomainDeps,
+): Promise<Result<TenantRouting, AppError>> => {
+  const tenant = authorizeTenant(ctx, 'tenant:settings:write');
+  if (!tenant.ok) return tenant;
+  const normalized = deps.provisioner.provider === 'dns'
+    ? normalizeDnsCustomDomain(input.domain, deps.routing.baseDomain)
+    : normalizeCustomDomain(input.domain, deps.routing.baseDomain, deps.customDomainApexARecord);
+  if (!normalized.ok) return normalized;
+  const budget = await claimHourlyBudget(
+    { scope: 'tenant-domain-add', tenantId: tenant.value, limit: CUSTOM_DOMAIN_ADDS_PER_HOUR }, deps,
+  );
+  if (!budget) return err(rateLimited('Too many domains added in the last hour. Try again later.'));
+  const added = await deps.tenantDomains.withHostLock(normalized.value, (tenantDomains, domainEvents) =>
+    addTenantDomainUnderLock(ctx, { domain: normalized.value }, { ...deps, tenantDomains, domainEvents }));
+  if (!added.ok) return added;
+  if (added.value.previousTenantId !== null) invalidateSurfaceOrigins(added.value.previousTenantId, deps.surfaceOrigins);
   return ok(await readRouting(tenant.value, ctx.identity.tenantSlug, deps));
 };
 
@@ -435,7 +523,7 @@ const refreshLegacyDomain = async (
     if (deadline.aborted) {
       await deps.tenantDomains.patch(row.tenantId, row.id, {
         lastCheckedAt: now, records,
-        ...(observed.ok ? { providerVerified: observed.value.verified, verification: observed.value.verification } : {}),
+        ...(observed.ok ? { providerVerified: observed.value.verified && (!observed.value.misconfigured || (row.verification.length > 0 && observed.value.verification.length === 0)), verification: observed.value.verification } : {}),
       });
       return state;
     }
@@ -443,7 +531,7 @@ const refreshLegacyDomain = async (
       lastCheckedAt: now,
       lastError: state.error.message,
       records,
-      ...(observed.ok ? { providerVerified: observed.value.verified, verification: observed.value.verification } : {}),
+      ...(observed.ok ? { providerVerified: observed.value.verified && (!observed.value.misconfigured || (row.verification.length > 0 && observed.value.verification.length === 0)), verification: observed.value.verification } : {}),
     });
     if (patched === null) return err(notFound('This domain is no longer connected'));
     // The trail is evidence, and a domain that keeps failing the same way would add
@@ -461,8 +549,10 @@ const refreshLegacyDomain = async (
   }
   // A provisioner is never allowed to demote: manual mode has no opinion at all,
   // and an operator-verified row stays verified until an operator says otherwise.
+  const ownershipProved = state.value.verified && (!state.value.misconfigured || (row.verification.length > 0 && state.value.verification.length === 0));
   const progress = {
-    providerVerified: state.value.verified,
+    providerVerified: ownershipProved,
+    ...(ownershipProved ? { ownershipVerifiedAt: row.ownershipVerifiedAt ?? now } : {}),
     verification: state.value.verification,
     records,
     lastCheckedAt: now,
@@ -528,7 +618,7 @@ const refreshDnsDomain = async (
     verification: ownership ? [] : row.records.filter((record) => record.purpose === 'ownership')
       .map(({ type, name, value }) => ({ type, name, value })),
     providerVerified: false,
-    ownershipVerifiedAt: ownership ? now : null,
+    ownershipVerifiedAt: row.ownershipVerifiedAt ?? (ownership ? now : null),
     routingVerifiedAt: null,
     lastCheckedAt: now,
     lastError: proof?.pendingMessage ?? DNS_DOMAIN_REASONS.unavailable,
@@ -570,6 +660,12 @@ export const checkTenantDomain = async (
   if (!budget) {
     return err(rateLimited('Too many domain checks in the last hour. Try again later.'));
   }
+  const expiry = await expireRequestedDomain(row, deps);
+  if (!expiry.ok) return expiry;
+  if (expiry.value) {
+    invalidateSurfaceOrigins(row.tenantId, deps.surfaceOrigins);
+    return err(notFound('This pending domain expired. Add it again to start a new ownership check.'));
+  }
   const refreshed = await refreshTenantDomain(
     row,
     deps,
@@ -607,6 +703,27 @@ export interface TenantDomainRemoval {
   redirectTo: string | null;
 }
 
+const removeConnectedDomain = async (
+  ctx: Ctx, tenantId: string, row: TenantDomain, deps: TenantDomainDeps,
+): Promise<Result<void, AppError>> => {
+  if (row.provider !== 'dns' && deps.provisioner.provider !== 'dns') {
+    const removed = await deps.provisioner.remove(row.domain);
+    if (!removed.ok) return removed;
+  }
+  const rowRemoved = await deps.tenantDomains.remove(tenantId, row.id, {
+    id: deps.ids.nextId(), actorUserId: ctx.identity.userId, at: deps.clock.nowIso(),
+  });
+  if (!rowRemoved) return err(notFound('This domain is not connected to your workspace'));
+  await appendEvent(deps, {
+    tenantId,
+    domain: row.domain,
+    kind: 'domain_removed',
+    actorUserId: ctx.identity.userId,
+    detail: null,
+  });
+  return ok(undefined);
+};
+
 export const removeTenantDomain = async (
   ctx: Ctx,
   input: { domain: string; requestHost?: string },
@@ -616,22 +733,15 @@ export const removeTenantDomain = async (
   if (!tenant.ok) return tenant;
   const row = await findCustomDomain(tenant.value, input.domain, deps);
   if (row === null) return err(notFound('This domain is not connected to your workspace'));
-  if (row.provider !== 'dns' && deps.provisioner.provider !== 'dns') {
-    const removed = await deps.provisioner.remove(row.domain);
-    if (!removed.ok) return removed;
-  }
-  const rowRemoved = await deps.tenantDomains.remove(tenant.value, row.id, {
-    id: deps.ids.nextId(), actorUserId: ctx.identity.userId, at: deps.clock.nowIso(),
+  const removed = await deps.tenantDomains.withHostLock(row.domain, async (tenantDomains, domainEvents) => {
+    const current = await tenantDomains.findAnyByDomain(row.domain);
+    if (current === null || current.id !== row.id || current.tenantId !== tenant.value) {
+      return err(notFound('This domain is not connected to your workspace'));
+    }
+    return removeConnectedDomain(ctx, tenant.value, row, { ...deps, tenantDomains, domainEvents });
   });
   invalidateSurfaceOrigins(tenant.value, deps.surfaceOrigins);
-  if (!rowRemoved) return err(notFound('This domain is not connected to your workspace'));
-  await appendEvent(deps, {
-    tenantId: tenant.value,
-    domain: row.domain,
-    kind: 'domain_removed',
-    actorUserId: ctx.identity.userId,
-    detail: null,
-  });
+  if (!removed.ok) return removed;
   const resubscribed = await deps.resubscribeSesWebhookAfterDomainRemoval?.(
     tenant.value,
     row.domain,
@@ -677,14 +787,27 @@ export const runTenantDomainChecks = async (
   deps: TenantDomainDeps,
 ): Promise<Result<TenantDomainCheckResult, AppError>> => {
   const result: TenantDomainCheckResult = { checked: 0, verified: 0, failed: 0, alerted: 0 };
+  const expiryStartedAt = Date.parse(deps.clock.nowIso());
+  const expired = await deps.tenantDomains.listExpiredPending(deps.clock.nowIso(), TENANT_DOMAIN_CHECK_BATCH);
+  for (const row of expired) {
+    if (Date.parse(deps.clock.nowIso()) - expiryStartedAt + TENANT_DOMAIN_EXPIRY_REFRESH_BUDGET_MS > TENANT_DOMAIN_EXPIRY_BUDGET_MS) break;
+    const removed = await expireRequestedDomain(row, deps, TENANT_DOMAIN_EXPIRY_REFRESH_BUDGET_MS);
+    if (!removed.ok) {
+      result.failed += 1;
+      continue;
+    }
+    if (removed.value) invalidateSurfaceOrigins(row.tenantId, deps.surfaceOrigins);
+  }
   // Manual mode reports no verification at all, so a tick could only learn nothing and
   // then blame correct DNS for the operator flip that is actually missing.
   if (deps.provisioner.provider === 'manual') return ok(result);
-  const pending = await deps.tenantDomains.listOldestPendingPerTenant(
-    TENANT_DOMAIN_CHECK_BATCH, deps.provisioner.provider === 'dns' ? ['dns'] : ['manual', 'vercel'],
-  );
   const startedAt = Date.parse(deps.clock.nowIso());
+  const pending = await deps.tenantDomains.listOldestPendingPerTenant(
+    TENANT_DOMAIN_CHECK_BATCH, deps.provisioner.provider === 'dns' ? ['dns'] : ['manual', 'vercel'], deps.clock.nowIso(),
+  );
   for (const row of pending) {
+    const heldUntil = pendingCustomDomainExpiresAt(row);
+    if (heldUntil !== null && Date.parse(heldUntil) <= Date.parse(deps.clock.nowIso())) continue;
     // A row only starts when its own refresh deadline still fits the tick, and a row that
     // deadline did cut short is left for the next tick rather than counted as a provider
     // failure it never had. Progress is per row, so deferring costs nothing.

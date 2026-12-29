@@ -14,7 +14,7 @@ export const getStorefrontCatalogue = async (
   deps: StorefrontCatalogueDeps,
 ): Promise<Result<StorefrontCatalogueProduct[], AppError>> => {
   const { courses, lessons, products, prices, tenants, stock } = deps;
-  const offer = await getPublicOffer(tenant, { courses, lessons, products, prices, tenants, stock });
+  const offer = await getPublicOffer(tenant, { courses, lessons, products, prices, tenants, stock }, undefined, 'standalone', { includePreviewLessons: false });
   if (!offer.ok) return offer;
   const source = storefrontCatalogueSourceSchema.safeParse(offer.value.products);
   return source.success ? ok(storefrontCatalogueProducts(source.data)) : err(internal('Public offer does not match the storefront catalogue'));

@@ -1,3 +1,4 @@
+import { cancellationEn } from '#core/domain/subscription-cancellation-copy.en.js';
 import { crossBorderEn } from './cross-border.en.js';
 import { furgonetkaEn } from './furgonetka.en.js';
 import { oauthEn } from './oauth.en.js';
@@ -48,6 +49,7 @@ const senderInFlight = 'A request that has already read the sender keeps it. An 
 const senderCarrierRefusal = 'If the carrier refuses the new sender, that label creation fails, and the sender has to be corrected for label creation to succeed.';
 
 export const en: Messages = {
+  subscriptionCancellation: cancellationEn,
   metaCapi: {
     privacyPolicy: 'Privacy policy',
     newTabHint: '(opens in a new tab)',
@@ -3871,8 +3873,9 @@ export const en: Messages = {
     purchasesHeading: 'Purchases',
     commerceLoading: 'Loading purchases and subscriptions…',
     purchasesEmpty: 'No purchases yet.',
-    subscriptionsHeading: 'Active subscriptions',
-    subscriptionsEmpty: 'No active subscriptions.',
+    subscriptionsHeading: 'Subscriptions',
+    activeSubscriptionsHeading: 'Active subscriptions',
+    subscriptionsEmpty: 'No subscriptions.',
     subscriptionProvider: 'Provider',
     subscriptionPeriodEnd: 'Current period ends',
     subscriptionWillCancel: 'Cancels at the end of the current period',
@@ -3899,6 +3902,8 @@ export const en: Messages = {
     timelineLoading: 'Loading timeline…',
     timelineEmpty: 'No events have been recorded yet.',
     timelineEventLabels: {
+      'subscription-cancellation-requested': cancellationEn.title,
+      'subscription-cancellation-result': cancellationEn.history,
       banned: 'Member banned',
       unbanned: 'Ban lifted',
       purchase: 'Purchase',
@@ -4954,7 +4959,9 @@ export const en: Messages = {
     removing: 'Removing…',
     removedRedirect: 'This domain was removed. Continue at:',
     lastChecked: ({ at }) => format('Last checked: {at}', { at }),
-    conflict: 'This domain cannot be connected.',
+    heldUntil: ({ at }) => format('Reserved until {at} unless ownership is verified. After that, add the domain again to start a new check.', { at }),
+    expired: ({ domain }) => format('The reservation for {domain} expired because ownership was not verified. Add it again below and publish the new verification record. It may now be held by another workspace.', { domain }),
+    conflict: 'This domain cannot be connected. An unverified reservation may become available later.',
     firstDomainWarning:
       'Once you move to a custom domain members sign in again and re-register their passkeys. Google sign-in is unavailable on custom domains.',
     docsLink: 'How custom domains work',
@@ -5046,6 +5053,7 @@ export const en: Messages = {
     testModeCouponBlocked: 'Coupons and free offers stay in live mode. Turn test mode off to use them.',
     testModeUnavailable: 'This community has no Stripe sandbox key yet. Turn test mode off to pay, or configure the sandbox in Studio.',
     loading: 'Loading checkout…',
+    cartOfferChanged: 'The offer has changed. Refresh the cart before paying.',
     checkoutEyebrow: 'Checkout',
     orderEyebrow: 'Checkout',
     eyebrow: ({ tenant }) => format('Checkout · {tenant}', { tenant }),

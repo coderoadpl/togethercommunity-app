@@ -1450,6 +1450,17 @@ describe('domain show', () => {
     expect(soleJson()).toEqual({ ok: true, data: { routing } });
   });
 
+  it('prints reservation deadlines and recovery for expired names', async () => {
+    h.getTenantRouting.mockResolvedValue(ok({ routing: {
+      ...routing,
+      customDomains: routing.customDomains.map((entry) => ({ ...entry, heldUntil: '2026-09-15T00:00:00.000Z' })),
+      expiredCustomDomains: ['expired.example.net'],
+    } }));
+    await run('domain', 'show');
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Held until: 2026-09-15T00:00:00.000Z'));
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Expired: expired.example.net — ownership was not verified; add it again for a new check.'));
+  });
+
   it('prints every record and its status', async () => {
     h.getTenantRouting.mockResolvedValue(ok({ routing }));
     await run('domain', 'show');

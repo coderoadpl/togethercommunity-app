@@ -1,3 +1,4 @@
+import { cancellationPl } from '#core/domain/subscription-cancellation-copy.pl.js';
 import { crossBorderPl } from './cross-border.pl.js';
 import { furgonetkaPl } from './furgonetka.pl.js';
 import { oauthPl } from './oauth.pl.js';
@@ -54,6 +55,7 @@ const senderInFlight = 'Żądanie, które już odczytało nadawcę, zachowuje go
 const senderCarrierRefusal = 'Jeśli przewoźnik odrzuci nowego nadawcę, etykieta nie zostanie utworzona. Aby tworzenie etykiet się powiodło, trzeba poprawić nadawcę.';
 
 export const pl: Messages = {
+  subscriptionCancellation: cancellationPl,
   metaCapi: {
     privacyPolicy: 'Polityka prywatności',
     newTabHint: '(otwiera się w nowej karcie)',
@@ -3926,8 +3928,9 @@ export const pl: Messages = {
     purchasesHeading: 'Zakupy',
     commerceLoading: 'Ładowanie zakupów i subskrypcji…',
     purchasesEmpty: 'Brak zakupów.',
-    subscriptionsHeading: 'Aktywne subskrypcje',
-    subscriptionsEmpty: 'Brak aktywnych subskrypcji.',
+    subscriptionsHeading: 'Subskrypcje',
+    activeSubscriptionsHeading: 'Aktywne subskrypcje',
+    subscriptionsEmpty: 'Brak subskrypcji.',
     subscriptionProvider: 'Dostawca płatności',
     subscriptionPeriodEnd: 'Koniec bieżącego okresu',
     subscriptionWillCancel: 'Zakończy się z końcem bieżącego okresu',
@@ -3954,6 +3957,8 @@ export const pl: Messages = {
     timelineLoading: 'Ładowanie osi czasu…',
     timelineEmpty: 'Nie zarejestrowano jeszcze żadnych zdarzeń.',
     timelineEventLabels: {
+      'subscription-cancellation-requested': cancellationPl.title,
+      'subscription-cancellation-result': cancellationPl.history,
       banned: 'Uczestnik zbanowany',
       unbanned: 'Ban zdjęty',
       purchase: 'Zakup',
@@ -5012,7 +5017,9 @@ export const pl: Messages = {
     removing: 'Usuwam…',
     removedRedirect: 'Ta domena została usunięta. Wróć na adres platformy:',
     lastChecked: ({ at }) => format('Ostatnie sprawdzenie: {at}', { at }),
-    conflict: 'Tej domeny nie można podłączyć.',
+    heldUntil: ({ at }) => format('Rezerwacja do {at}, chyba że potwierdzisz własność. Po tym terminie dodaj domenę ponownie, aby rozpocząć nowe sprawdzenie.', { at }),
+    expired: ({ domain }) => format('Rezerwacja domeny {domain} wygasła, ponieważ własność nie została potwierdzona. Dodaj ją ponownie poniżej i opublikuj nowy rekord weryfikacyjny. Domena może już być zarezerwowana przez inną platformę.', { domain }),
+    conflict: 'Tej domeny nie można podłączyć. Niepotwierdzona rezerwacja może zostać później zwolniona.',
     firstDomainWarning:
       'Po przełączeniu na własną domenę uczestnicy zalogują się ponownie, a klucze dostępu trzeba dodać na nowo. Logowanie przez Google nie działa na własnych domenach.',
     docsLink: 'Jak działają własne domeny',
@@ -5105,6 +5112,7 @@ export const pl: Messages = {
     testModeCouponBlocked: 'Kupony i oferty bezpłatne działają tylko w trybie produkcyjnym. Wyłącz tryb testowy, aby z nich skorzystać.',
     testModeUnavailable: 'Ta społeczność nie ma jeszcze klucza testowego Stripe. Wyłącz tryb testowy, aby zapłacić, albo skonfiguruj go w Studio.',
     loading: 'Ładowanie płatności…',
+    cartOfferChanged: 'Oferta się zmieniła. Odśwież koszyk przed zapłatą.',
     checkoutEyebrow: 'Płatność',
     orderEyebrow: 'Zamówienie',
     eyebrow: ({ tenant }) => format('Płatność · {tenant}', { tenant }),

@@ -309,6 +309,33 @@ describe('packing list', () => {
     expect(result.ok && result.value.content.split('\n')).toHaveLength(4);
   });
 
+  it('keeps one page read in flight when it has to page', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const list = vi.fn<OrderRepository['list']>(async (_tenantId, query) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 7 - query.page));
+      inFlight -= 1;
+      return { orders: [orderWith({ id: `order-${String(query.page)}` })], total: 600 };
+    });
+    const result = await exportPackingList(ctx(['order:export']), { format: 'csv' }, { orders: { list } });
+    expect(result.ok && result.value.content.split('\n').slice(1).map((row) => row.split(',')[0])).toEqual([1, 2, 3, 4, 5, 6].map((page) => `"order-${String(page)}"`));
+    expect(new Set(list.mock.calls.map(([tenantId]) => tenantId))).toEqual(new Set(['workspace']));
+    expect(peak).toBe(1);
+  });
+
+  it('reads the whole list once, with the same rows, when the repository can', async () => {
+    const orders = [orderWith({ id: 'order-2', paidAt: '2026-11-04T23:30:00.000Z' }), baseOrder];
+    const paged = await exportPackingList(ctx(['order:export']), { format: 'csv', fulfilmentStatus: 'shipped', mode: 'test' }, listing(orders).deps);
+    const h = listing(orders);
+    const listAll = vi.fn<NonNullable<OrderRepository['listAll']>>(async () => orders);
+    const result = await exportPackingList(ctx(['order:export']), { format: 'csv', fulfilmentStatus: 'shipped', mode: 'test' }, { orders: { ...h.deps.orders, listAll } });
+    expect(result).toEqual(paged);
+    expect(listAll.mock.calls).toEqual([['workspace', { mode: 'test', fulfilmentStatus: 'shipped' }]]);
+    expect(h.list).not.toHaveBeenCalled();
+  });
+
   it('exports the test-mode list when the request asks for test mode and the live list by default', async () => {
     const h = listing([baseOrder]);
     expect(await exportPackingList(ctx(['order:export']), { format: 'csv', mode: 'test' }, h.deps)).toMatchObject({ ok: true });

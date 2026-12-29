@@ -8,6 +8,7 @@ import { runMetaCapiDispatch } from './meta-capi-dispatch.js';
 import { registerOrderVerificationRoutes } from './order-verification-routes.js';
 import { registerOrderFulfilmentRoutes } from './order-fulfilment-routes.js';
 import { registerStaffRefundRoutes } from './staff-refund-routes.js';
+import { registerSubscriptionCancellationRoutes } from './subscription-cancellation-routes.js';
 import { registerBuyerTimelineRoutes } from './buyer-timeline-routes.js';
 import { registerOrderChangeRoutes } from './order-change-routes.js';
 import { registerAccountEmailChangeRequestRoute } from './account-email-change-routes.js';
@@ -1610,6 +1611,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerMetaCapiRoutes(app, deps);
   registerOrderFulfilmentRoutes(app, deps);
   registerStaffRefundRoutes(app, deps);
+  registerSubscriptionCancellationRoutes(app, deps);
   registerChangeProposalRoutes(app, deps);
   registerSignInClientRoutes(app, deps);
   registerPlatformSignInClientRoutes(app, deps);
@@ -1771,7 +1773,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       clock: deps.clock, unsubscribeBaseUrl: async (tenantId: string) => `${await surfaceLink(tenantId, 'member')}/u`,
       scheduler: deps.marketing.scheduler,
       runs: deps.marketing.runs,
-      outbox: { enqueue: async () => ok({ id: '' }), claimBatch: async () => ok([]), markSent: async () => ok(undefined), markFailed: async () => ok({ redacted: false }) },
+      outbox: { enqueue: async () => ok({ id: '' }), deferTenant: async () => undefined, claimBatch: async () => ok([]), markSent: async () => ok(undefined), markFailed: async () => ok({ applied: true, redacted: false }) },
     });
     return respond(result.ok ? ok({ sent: true as const }) : result);
   });
@@ -2769,6 +2771,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
 
   const tenantRoutingDeps = {
     tenantDomains: deps.tenantDomains,
+    clock: deps.clock,
     storageCorsCache: deps.storageCorsCache,
     routing: {
       appBaseUrl: deps.appBaseUrl,

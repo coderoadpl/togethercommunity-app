@@ -415,6 +415,124 @@ certificate already issued, including one issued during that window. See the
 Already verified manual and Vercel domains stay verified when DNS mode is enabled;
 remove and re-add any pending legacy domain you want to check in DNS mode.
 
+## Pending reservations expire
+
+An unproved custom-domain attachment is reserved for 14 days from its stored
+`createdAt`, including in manual mode. Settings → Addresses and `domain show`
+show the deadline. DNS TXT ownership, a completed Vercel ownership challenge, or
+a Vercel check that reports both verified ownership and configured DNS ends
+expiry permanently. A Vercel add-time `verified: true` alone is not ownership
+proof and does not stop expiry. An active domain, prior activation timestamp or
+stored ownership evidence remains protected after later routing or DNS failure.
+
+For older rows whose `provider_verified` flag is true but no ownership timestamp
+exists, the platform cannot tell whether the older release established control
+or merely accepted an add-time provider claim. It conservatively preserves this
+legacy evidence, dating it with the previous check time or creation time, before
+a new check clears the flag. This can preserve an unproved legacy reservation;
+it never expires a working domain on that ambiguous evidence alone.
+
+At the deadline another workspace can request the name without waiting for the
+scheduler. Before expiry, a DNS-mode row is checked again for its attachment's TXT
+proof, and a Vercel-mode row for ownership and routing, when that provider is
+selected. A successful proof protects the row; an unavailable check defers expiry
+rather than assuming no ownership. Manual mode has no automatic proof. The old
+workspace and domain row locks then serialize deletion with proof writes.
+Deletion, assignment cleanup, its events, the old workspace's `domain_removed`
+event with `detail = 'pending_expired'`, and replacement insertion commit together.
+A losing verification cannot update the replacement attachment.
+
+The scheduled check removes at most 25 reservations per run, including manual
+mode, within an eight-second cleanup budget and a shared four-second deadline
+for each cleanup observation and provider retirement. Deferred provider failures
+returned as `Result` errors update `lastCheckedAt` when that write succeeds;
+unobserved rows run first, followed by the least recently observed, so unavailable
+names rotate through the bounded batch. Live pending
+checks retain their separate twenty-second budget. Expired rows are excluded
+before ranking live pending checks; crossing a deadline during a live check
+causes no extra deletion. Each locked expiry decision uses one timestamp for
+its final proof check, recorded ownership evidence and deletion eligibility.
+A successful proof ends that expiry path without requesting deletion locks.
+Expected provider failures are counted without stopping the remaining names.
+A database, lock or programming rejection stops the entire expiry/live-check run
+and reaches the shared server error boundary as a failed job, not a successful
+summary. The use-case writes no additional failure stamp and does not reschedule
+the affected row. If it failed before writing a stamp, that row retains its old
+queue priority and can be selected first again. Earlier committed rows remain
+committed; the remaining names wait for a later run. An owner check can also
+expire its requested row. Until cleanup, an overdue row may remain listed; a new
+add can reclaim it subject to the final ownership check above. Addresses shows
+up to six names only while expiry is their latest lifecycle event in this
+workspace, with re-add instructions. Re-adding an expired entry of this workspace
+is possible with all six slots occupied. Six expired entries still prevent adding
+a different hostname until cleanup frees a slot; the renewal allowance applies
+only to the same expired hostname. A new DNS attachment has a fresh id,
+token and checklist. Refusals reveal neither another workspace nor its deadline.
+An expected final-observation failure on another workspace's reservation retains
+the ordinary held-name conflict rather than exposing the provider failure.
+
+This policy bounds one attachment, not reservations across its manual removal
+and re-addition by the same workspace. A new attachment starts a new period.
+Enforcing one continuing lease across removals needs a durable reservation
+identity: the existing audit entries are not a transactional lease ledger,
+particularly for older writers. Such a migration is a separate follow-up, not
+part of this repair.
+
+Pending domains cannot route requests, become sign-in origins, admit certificates
+or be assigned to surfaces. Expiry clears stale assignments and invalidates the
+committing process's surface cache; other processes retain the 60-second limit.
+Storage CORS and certificate caches never admit a pending reservation.
+Independent sign-in clients retain their separate host proof.
+
+Attachment add, reclamation and manual detach use one transaction-scoped host
+lock. It uses a dedicated connection outside the application pool, with at most
+two such sessions per pool; callers waiting for that capacity hold no connection.
+Rate-limit claims run before the host operation and response routing reads after
+it commits. A detach re-reads the attachment id and workspace under that lock
+before calling the provider, so it cannot detach a replacement.
+Standalone Vercel expiry retires its attachment after staging the eligible row's
+deletion under workspace and domain locks. If retirement fails, database deletion,
+assignment changes and audit events roll back; a separate attempt stamp allows
+retry. A crash or commit failure after successful external retirement cannot undo
+that external action, but leaves the unproved reservation available for retry.
+Inline reclamation instead reuses the attachment without detaching it.
+Reuse is disabled by default:
+only an add directly reclaiming a still-recorded expired Vercel reservation
+explicitly enables it. A fresh add or a reservation recorded with another provider
+retains the original conflict without reading the existing project attachment.
+On the documented HTTP 409 from
+[Add a domain to a project](https://vercel.com/docs/rest-api/projects/add-a-domain-to-a-project),
+an explicitly authorized reuse uses
+[Get a project domain](https://vercel.com/docs/rest-api/projects/get-a-project-domain)
+with the same token, project and team. Reuse requires HTTP success, an exact
+hostname and `projectId`, the requested `gitBranch` (including no branch), and
+a boolean `verified` in that read. Malformed ownership responses defer expiry;
+they are not evidence of an absent proof. A documented project-domain HTTP 404
+during an ownership observation carries no proof only after a successful project
+read confirms the exact configured project remains visible with the same token
+and team. A missing or mismatched project defers expiry. This absence check does
+not authorize reuse. Compensation after a failed insert
+can remove only an attachment reported as created by that add, never one reused.
+A missing,
+foreign, mismatched or malformed read retains the original conflict; other
+HTTP errors never enter reuse. The reference documents HTTP status codes but
+no stable conflict-body code schema, so the adapter does not infer ownership
+from error text or an undocumented string code. Reuse still creates a pending
+workspace row, not an active route, and does not itself establish new proof.
+
+No schema or index changes are needed. Legacy inserts keep the unique hostname
+invariant. Partial proof events are append-only and keyed by attachment id;
+new patches preserve existing proof atomically before a negative observation.
+An older server that already cleared a proof without retaining a timestamp or
+event left nothing recoverable; no deployment can reconstruct that evidence.
+Before upgrading, pause domain-check workers and prevent domain add/check/remove
+requests reaching older processes. Drain all older domain writers before
+resuming the scheduler and workspace domain operations on the new version.
+Older writers do not take the new host lock, so do not mix their attachment
+mutations with new reclamation. Rollback stops expiry on the rolled-back server;
+it does not restore deleted reservations. Older clients ignore optional routing
+fields `heldUntil` and `expiredCustomDomains`; newer clients accept their absence.
+
 ## Vercel mode
 
 1. The owner types a domain and presses **Add domain**. The platform
@@ -431,8 +549,8 @@ remove and re-add any pending legacy domain you want to check in DNS mode.
    typically because the domain is registered with another account there — a `TXT`
    record on `_vercel.<domain>`. Every record stays in the checklist with its
    type, copyable name and value, and a **Pending** or **Verified ✓** status.
-   Ownership records become verified when the provider stops requiring them or
-   confirms ownership. Routing records become verified when the domain is active.
+   Ownership records become verified after a check confirms ownership and no longer
+   requires that record. Routing records become verified when the domain is active.
    Re-checks retain all previous records and merge new ones without duplicates.
    Active domains collapse the checklist under **DNS records (N) ✓**; expanding
    it shows the same records, all verified.
@@ -460,8 +578,8 @@ remove and re-add any pending legacy domain you want to check in DNS mode.
 
 An ownership record can show **Verified** while a domain is still pending.
 In DNS mode, this means the last proof attempt found the expected TXT value,
-but the HTTP proof still needs to pass. In Vercel mode it means the provider
-confirmed ownership or stopped requesting that record. Routing records are
+but the HTTP proof still needs to pass. In Vercel mode it means a check confirmed ownership and the provider no longer
+requests that record. Routing records are
 marked verified only when the domain becomes active. These statuses are
 exposed as `routing.customDomains[].records[].status` in the API.
 
@@ -852,15 +970,15 @@ writes it again only if its source is not reserved.
 - domains must have at least two labels and no label longer than 63 characters;
   the total is limited to 253 characters, including the `_together.` prefix in DNS mode;
 - IP addresses and names ending in an all-numeric label are refused;
-- a pending domain holds the name against every other workspace until it is
-  removed, so a workspace that adds a domain it does not own blocks the real
-  owner. There is no automatic expiry yet; the platform operator deletes the
-  stale row (`DELETE FROM tenant_domains WHERE domain = '…' AND verified = false`)
-  after checking who controls the name.
+- a domain without any verified ownership holds the name for 14 days from
+  creation; at that boundary a new add can reclaim it atomically, and scheduled
+  checks also remove expired reservations in batches of at most 25;
+- a domain whose ownership was ever verified does not expire by this rule.
 
 Every add, verification and removal is appended to `tenant_domain_events`,
-which is never updated or deleted. The table is evidence for the platform
-operator and has no in-app reader; it is queried directly:
+which is never updated or deleted. Addresses reads only the workspace's recent
+expiry removals. The complete trail is evidence for the platform operator and
+can be queried directly:
 
 ```sql
 SELECT at, kind, domain, actor_user_id, detail FROM tenant_domain_events
@@ -886,6 +1004,12 @@ four hosting-provider settings (`DOMAIN_PROVISIONER_TOKEN`,
 | `DOMAIN_PROVISIONER_TEAM_ID` | Set when the project lives in a team. |
 | `DOMAIN_PROVISIONER_GIT_BRANCH` | Legacy Vercel-mode deployments only: routes attached domains at a branch deployment (for example `staging` on legacy Vercel staging). Leave unset in DNS or manual mode on Kubernetes. |
 
+Changing `DOMAIN_PROVISIONER_GIT_BRANCH` does not retarget existing provider
+attachments. Ordinary status reads and reuse require the configured branch;
+a different branch remains unavailable and its ownership observation defers
+expiry. Changing this setting requires a separately planned migration of the
+provider attachments, not just a configuration edit.
+
 These keys deliberately avoid the `VERCEL_` prefix: the platform injects its own
 `VERCEL_*` system variables (including a project id) into every deployment, and
 a name collision there would read as half-configured provisioning.
@@ -908,12 +1032,16 @@ With neither DNS nor Vercel selected, adding a domain stores the row and shows
 routing instructions without calling an external provider. In manual mode, a
 pending custom domain does not route to the workspace even on a single-workspace
 installation. After confirming control of the name and that it points to this
-installation, an operator can approve a manual row:
+installation, an operator can approve the exact manual attachment they checked.
+Approve within its 14-day reservation period; if it expired and was re-added,
+confirm the new workspace and attachment id again. Substitute both the confirmed
+workspace id and attachment id below, never just the hostname:
 
 ```sql
 WITH approved AS (
   UPDATE tenant_domains SET verified = true, verified_at = date_trunc('milliseconds', now())
-  WHERE domain = 'shop.example.net' AND kind = 'custom' AND provider = 'manual' AND verified = false
+  WHERE tenant_id = 'tenant-acme' AND id = 'domain-attachment-id'
+    AND domain = 'shop.example.net' AND kind = 'custom' AND provider = 'manual' AND verified = false
   RETURNING id, tenant_id, verified_at
 ), assigned AS (
   INSERT INTO surface_assignments (tenant_id, role, domain_id, updated_at)
@@ -934,7 +1062,7 @@ the approval within 60 seconds. Change any other assignment afterwards with
 `tenant surfaces set <role> <domain>` or `tenant surfaces clear <role>`, not in
 SQL, so the role checks, the events and the cache clearing apply.
 
-Do not use SQL to approve a DNS-mode attachment. Scheduled checks do no work
-in manual mode. For unrelated custom hostnames, the bundled Caddy configuration
+Do not use SQL to approve a DNS-mode attachment. Scheduled checks in manual
+mode only remove expired reservations; they do not verify DNS. For unrelated custom hostnames, the bundled Caddy configuration
 requires a verified row at the private `/internal/domain-check` endpoint before
 issuing a certificate.

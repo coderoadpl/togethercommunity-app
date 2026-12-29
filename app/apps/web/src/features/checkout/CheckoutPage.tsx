@@ -499,7 +499,8 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     simulate();
   };
 
-  const checkoutReady = currencyQuery.success && !priceBlocked && !soldOut && !simulatePurchase.isPending &&
+  const checkoutReady = offer.isSuccess && paymentConfig.isSuccess && !me.pending && !testToken.redeeming &&
+    currencyQuery.success && !priceBlocked && !soldOut && !simulatePurchase.isPending &&
     !checkoutSession.isPending && !inline.confirming && !testSession.isPending && delivery.status !== 'incomplete' &&
     !personalization.blocked && !couponResolving && !(testEnabled && payableCents === 0) &&
     (payableCents === 0 || stripeConfigured || paymentConfig.data?.simulatedPaymentsEnabled === true);
@@ -508,7 +509,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     delivery,
     checkLocker,
     ready: checkoutReady,
-    requestKey: JSON.stringify({ email: buyerEmail ?? email, payableCents, currency: selectedCurrency, testEnabled, stripeConfigured, request: purchaseRequest() }),
+    requestKey: purchaseRequestKey,
     proceed,
   });
   const submit = (event: FormEvent) => {

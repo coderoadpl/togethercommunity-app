@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-import { CHECKOUT_MODE_CHANGED_MESSAGE, HOSTED_CART_PATH } from '#core/domain/index.js';
+import { CHECKOUT_MODE_CHANGED_MESSAGE, CHECKOUT_RETURN_PARAM, HOSTED_CART_PATH } from '#core/domain/index.js';
 
 import { actions } from '../../api.js';
 import { en } from '../../i18n/en.js';
@@ -98,8 +98,9 @@ const openTestModeCheckout = async (kind: keyof typeof pages) => {
   return showCheckout(kind, requests);
 };
 
-const showCheckout = async (kind: keyof typeof pages, requests: unknown[]) => {
-  const { path, component } = pages[kind];
+const showCheckout = async (kind: keyof typeof pages, requests: unknown[], requestedReturn?: string) => {
+  const { path: pagePath, component } = pages[kind];
+  const path = requestedReturn === undefined ? pagePath : `${pagePath}${pagePath.includes('?') ? '&' : '?'}${CHECKOUT_RETURN_PARAM}=${encodeURIComponent(requestedReturn)}`;
   window.history.replaceState(null, '', path);
   const router = createRouter({ routeTree: createRootRoute({ component }), history: createMemoryHistory({ initialEntries: [path] }) });
   const view = renderWithProviders(<RouterProvider router={router} />);
@@ -138,7 +139,7 @@ const captureSessions = () => {
   };
 };
 
-const openLockerCheckout = async (kind: keyof typeof pages, simulatedPaymentsEnabled = false) => {
+const openLockerCheckout = async (kind: keyof typeof pages, simulatedPaymentsEnabled = false, requestedReturn?: string) => {
   const lookup = deferred<undefined>();
   server.use(anonymousMe());
   serveOffer();
@@ -151,6 +152,7 @@ const openLockerCheckout = async (kind: keyof typeof pages, simulatedPaymentsEna
     } })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
       stripeConfigured: true, simulatedPaymentsEnabled,
+      ...(requestedReturn === undefined ? {} : { checkoutReturnOrigins: [new URL(requestedReturn).origin] }),
       shippingRates: [{ id: 'locker', label: 'Parcel locker', amountCents: 500, carrier: 'inpost', pickupPoint: 'inpost_locker' }],
     } })),
     http.get('/api/public/parcel-lockers/:code', async ({ params }) => {
@@ -161,7 +163,7 @@ const openLockerCheckout = async (kind: keyof typeof pages, simulatedPaymentsEna
     }),
   );
   const sessions = captureSessions();
-  const page = await showCheckout(kind, sessions.requests);
+  const page = await showCheckout(kind, sessions.requests, requestedReturn);
   fireEvent.change(screen.getByLabelText(en.shipping.lockerPhoneLabel), { target: { value: '500000000' } });
   fireEvent.change(screen.getByLabelText(en.shipping.lockerCodeLabel), { target: { value: 'ABC01M' } });
   return {
@@ -550,6 +552,67 @@ describe.each(['single', 'cart'] as const)('%s checkout page shown again by the 
     await sessions.succeed(0);
   });
 
+  it.each(['after the lookup', 'before the lookup'] as const)('ends a locker hold on pagehide and accepts a new press %s after restore', async (press) => {
+    const { pay, sessions, releaseLookup } = await openLockerCheckout(kind);
+    fireEvent.click(pay);
+    await waitFor(() => expect(pay).toBeDisabled());
+    returnFromPayment();
+    if (press === 'before the lookup') {
+      await waitFor(() => expect(pay).toBeEnabled());
+      fireEvent.click(pay);
+    }
+    await releaseLookup();
+    expect(sessions.requests).toHaveLength(press === 'before the lookup' ? 1 : 0);
+    if (press === 'after the lookup') {
+      await waitFor(() => expect(pay).toBeEnabled());
+      fireEvent.click(pay);
+    }
+    await waitFor(() => expect(sessions.requests).toHaveLength(1));
+    await sessions.fail(0);
+    await waitFor(() => expect(pay).toBeEnabled());
+  });
+
+  it.each(['configuration', 'offer'] as const)('abandons the hold after a failed %s refresh and accepts a new press after recovery', async (query) => {
+    const { pay, sessions, releaseLookup, view } = await openLockerCheckout(kind);
+    fireEvent.click(pay);
+    await waitFor(() => expect(pay).toBeDisabled());
+    const path = query === 'configuration' ? '/api/public/payment-config' : '/api/public/offer';
+    server.use(http.get(path, () => HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Refresh refused' } }, { status: 500 })));
+    const queryKey = query === 'configuration' ? actions.publicPaymentConfig.queryKey : actions.checkoutOffer(ebook).queryKey;
+    const cached = view.queryClient.getQueryData(queryKey);
+    await act(async () => { await view.queryClient.refetchQueries({ queryKey }); });
+    await waitFor(() => expect(screen.queryByTestId('checkout-pay-cta')).toBeNull());
+    await releaseLookup(false);
+    expect(sessions.requests).toHaveLength(0);
+    server.use(http.get(path, () => HttpResponse.json({ ok: true, data: cached })));
+    await act(async () => { await view.queryClient.refetchQueries({ queryKey }); });
+    const recoveredPay = await screen.findByTestId('checkout-pay-cta');
+    await waitFor(() => expect(recoveredPay).toBeEnabled());
+    fireEvent.click(recoveredPay);
+    await waitFor(() => expect(sessions.requests).toHaveLength(1));
+    await sessions.fail(0);
+    await waitFor(() => expect(recoveredPay).toBeEnabled());
+  });
+
+  it('abandons a locker hold when a return origin is removed and submits the current request on a new press', async () => {
+    const { pay, sessions, releaseLookup, view } = await openLockerCheckout(kind, false, 'https://shop.example.test/cart');
+    expect(screen.getByRole('link', { name: en.checkout.backToShop })).toHaveAttribute('href', 'https://shop.example.test/cart');
+    fireEvent.click(pay);
+    await waitFor(() => expect(pay).toBeDisabled());
+    act(() => { view.queryClient.setQueryData(actions.publicPaymentConfig.queryKey, {
+      ...view.queryClient.getQueryData(actions.publicPaymentConfig.queryKey), checkoutReturnOrigins: [],
+    }); });
+    await waitFor(() => expect(screen.queryByRole('link', { name: en.checkout.backToShop })).toBeNull());
+    await releaseLookup();
+    expect(sessions.requests).toHaveLength(0);
+    await waitFor(() => expect(pay).toBeEnabled());
+    fireEvent.click(pay);
+    await waitFor(() => expect(sessions.requests).toHaveLength(1));
+    expect(sessions.requests[0]).not.toHaveProperty('returnUrl');
+    await sessions.fail(0);
+    await waitFor(() => expect(pay).toBeEnabled());
+  });
+
   it.each(['sold out', 'payment unavailable'] as const)('does not start a session when checkout becomes %s during the locker hold', async (change) => {
     const { pay, sessions, releaseLookup, view } = await openLockerCheckout(kind);
     fireEvent.click(pay);
@@ -603,7 +666,7 @@ describe.each(['single', 'cart'] as const)('%s checkout page shown again by the 
     expect(assign.mock.calls).toEqual([[`${hostedUrl}/2`], [`${hostedUrl}/3`]]);
   });
 
-  it('starts a new session when the buyer returns from the payment page and pays again', async () => {
+  it('known defect: starts a new session when the buyer returns from the payment page and pays again', async () => {
     const { assign, pay, requests } = await openCheckout(kind, { url: hostedUrl });
     fireEvent.click(pay);
     await waitFor(() => expect(assign.mock.calls).toEqual([[hostedUrl]]));

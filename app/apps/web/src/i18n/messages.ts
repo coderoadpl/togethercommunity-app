@@ -1,3 +1,4 @@
+import type { CancellationCopy } from '#core/domain/subscription-cancellation-copy.en.js';
 import type { DNS_DOMAIN_REASONS } from '#core/domain/dns-domain-reasons.js';
 import type { CrossBorderMessages } from './cross-border.en.js';
 import type { furgonetkaEn } from './furgonetka.en.js';
@@ -134,6 +135,7 @@ export interface OAuthMessages {
 }
 
 export interface Messages {
+  subscriptionCancellation: CancellationCopy;
   metaCapi: {
     privacyPolicy: string;
     newTabHint: string;
@@ -3318,6 +3320,7 @@ export interface Messages {
     commerceLoading: string;
     purchasesEmpty: string;
     subscriptionsHeading: string;
+    activeSubscriptionsHeading: string;
     subscriptionsEmpty: string;
     subscriptionProvider: string;
     subscriptionPeriodEnd: string;
@@ -4261,6 +4264,8 @@ export interface Messages {
     removing: string;
     removedRedirect: string;
     lastChecked: (params: { at: string }) => string;
+    heldUntil: (params: { at: string }) => string;
+    expired: (params: { domain: string }) => string;
     conflict: string;
     firstDomainWarning: string;
     docsLink: string;
@@ -4348,6 +4353,7 @@ export interface Messages {
     testModeCouponBlocked: string;
     testModeUnavailable: string;
     loading: string;
+    cartOfferChanged: string;
     checkoutEyebrow: string;
     orderEyebrow: string;
     eyebrow: (params: { tenant: string }) => string;

@@ -37,7 +37,7 @@ export const scheduleMarketingContactCampaign = async (ctx: Ctx, input: { campai
   const tenant = authorizeRequiredTenant(ctx, 'marketing:campaign:send');
   if (!tenant.ok) return tenant;
   const campaign = readCampaign ?? await deps.campaigns.findById(tenant.value, input.campaignId);
-  if (campaign === null) return err(notFound('Campaign was not found'));
+  if (campaign === null || campaign.tenantId !== tenant.value || campaign.id !== input.campaignId) return err(notFound('Campaign was not found'));
   if (campaign.status !== 'draft' || campaign.audience === null) return err(validation('A contact campaign must be a draft before scheduling'));
   const audience = normalizeStoredContactCampaignAudience(campaign.audience);
   if (!audience.ok) return audience;

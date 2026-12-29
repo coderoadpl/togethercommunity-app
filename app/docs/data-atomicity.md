@@ -69,6 +69,32 @@ transaction's level.
   `EnrollmentTransactionPort.run`, and
   `TenantRepository.createTenantWithOwnerGrant` prevent partial grants,
   members, outbox messages, or ownerless tenants.
+- Host attachment operations: `TenantDomainRepository.withHostLock` takes a
+  transaction-scoped advisory lock for one normalized hostname and supplies its
+  transaction-bound domain and audit repositories at `READ COMMITTED`, using a
+  dedicated connection rather than occupying the application pool. At most two
+  such sessions per pool are active; capacity waiters hold no connection.
+  Rate-limit claims precede it and response reads follow commit. Add,
+  reclamation and manual detach share it. A manual detach rechecks the expected
+  attachment id and workspace under the lock before its provider call. Verification
+  and partial proof writes still serialize against deletion through the domain
+  row lock. Older writers do not take the host lock; the upgrade order is in
+  [Pending reservations expire](custom-domains.md#pending-reservations-expire).
+- Pending domain expiry: `TenantDomainRepository.insert` with an expiry input
+  locks the existing holder's workspace and domain row before rechecking the
+  deadline and all ownership evidence. Expiry deletion, assignment reconciliation,
+  append-only removal events and the replacement insert are one `READ COMMITTED`
+  transaction. `TenantDomainRepository.expirePending` uses the same protocol
+  without an insert. Standalone Vercel expiry stages deletion while holding those
+  locks, then retires the external attachment; an expected retirement failure
+  rolls back database state through the host operation's commit predicate.
+  External deletion cannot be rolled back if the later database commit fails.
+  A successful ownership observation ends the expiry path before deletion locks
+  are requested. `TenantDomainRepository.patch` records a successful partial
+  ownership proof with its append-only evidence in one `READ COMMITTED`
+  transaction, so expiry waits for the proof or removes the row first; the proof
+  cannot be written onto a replacement. Evidence is re-read after the row lock,
+  including when an older server cleared the last DNS observation.
 - Domain verification: `TenantDomainRepository.markVerified` takes the
   workspace surface lock, then commits the compare-and-set verification
   update, the winner's `domain_verified` event and, when the domain is the
@@ -441,10 +467,11 @@ transaction's level.
   definition without taking a new snapshot: the tick reads recipients with the
   new values, but only up to the last member of the old snapshot, and a campaign
   whose old snapshot was empty finishes without sending. Rewinding a cursor can
-  revisit recipients and distort counters. Send uniqueness is per campaign and
-  address, with an additional contact-ID constraint for contact broadcasts; it
-  is not per person or member ID. After a legacy member's address changes and
-  the new address receives consent, an explicit cursor rewind can create another
+  revisit recipients and distort counters. Broadcast send uniqueness is per
+  campaign and address, with an additional contact-ID constraint; both apply
+  only to `source = 'broadcast'`. Neither is per person or member ID. After a
+  legacy member's address changes and the new address receives consent, an
+  explicit cursor rewind can create another
   send record, outbox entry and delivery for that member. Staff pause, resume
   and cancellation do not copy cursor fields; intentional draft and scheduling
   resets still clear their pre-run cursor fields.
@@ -489,16 +516,29 @@ transaction's level.
   statistics; onboarding polling does. Fifteen minutes is the threshold for
   attempting a refresh, not a guarantee, so restored older settings or failing
   refreshes can defer sending without a time limit.
-  This is not a hard daily-quota guarantee across newer snapshots: a provider
-  reading can omit messages reserved under an earlier snapshot that have not yet
-  been accepted or counted. Resetting that earlier counter makes those
-  reservations available again. For example, with a quota of 100 and a provider
-  count of 99 in both readings, one reservation under each of two increasing
-  snapshot times is accepted, allowing 101 messages in total. The excess can be
-  the earlier reservations still missing from the provider count; repeated
-  refreshes can forget further reservations. Refusing older snapshots does not
-  close this separate window. Tracking outstanding reservations across refreshes
-  requires separate accounting; this change adds no such accounting or schema.
+  Reservations are best-effort admission control, not a strict account-level
+  daily-quota guarantee. With a quota of 100 and a provider count of 99 in two
+  readings, one reservation under each of two increasing snapshot times permits
+  101 local authorisations in total, not 101 accepted messages. A reservation
+  can precede its provider call, and a newer snapshot resets that reservation
+  count. Other senders, including service mail and other workspaces using the
+  same AWS account and Region, also consume the SES account quota outside this
+  workspace's bucket.
+  [SES enforces its rolling 24-hour account quota](https://docs.aws.amazon.com/ses/latest/dg/manage-sending-quotas.html)
+  by rejecting a send that would exceed it. The
+  [`GetSendQuota` reference](https://docs.aws.amazon.com/ses/latest/APIReference/API_GetSendQuota.html)
+  documents neither a delay nor a freshness bound for an accepted message to
+  appear in its count; no such timing guarantee is assumed here. Tracking
+  reservations across refreshes would require separate accounting and would not by itself account for other
+  senders. The limiter intentionally keeps its existing reservation rule.
+  A provider daily-quota refusal is classified as `throttled:daily_quota`. The
+  marketing send returns to `pending`, its outbox becomes `retry` with the next
+  attempt one hour later, and that dispatch pass stops. Campaign counters and
+  its `running` status do not change. These refusals do not consume the transient
+  failure limit, even after more than eight consecutive refusals. The one-hour
+  wait is the application's policy, not an AWS-documented quota reset time;
+  [AWS documents refusal and retry behaviour](https://docs.aws.amazon.com/ses/latest/dg/manage-sending-quotas-errors.html),
+  and the rolling quota may still refuse the next attempt.
 - Marketing outbox expiry: `MarketingOutboxRepository.expireUncertain` takes
   the tenant erasure lock first, at an explicit `READ COMMITTED`, and then
   closes the outbox rows, their sends and the campaign counters. Feedback takes
@@ -510,13 +550,84 @@ transaction's level.
   `EmailOutboxRepository.markDelivery` keep delivery state, attempts,
   reservations, and events consistent. `markFailed` writes only a row that is
   still `sending` at the attempt count of its claim; a late failure from a
-  worker whose lease was recovered writes no state and no event. Every lease
-  recovery in `claimBatch` raises the attempt count by one, also above the
-  attempt limit of the calling process; the limit decides only whether the row
-  becomes `queued` or `failed`. A recovered row of an erased owner that can
+  worker whose lease was recovered writes no state and no event. Its explicit
+  `applied = false` also suppresses failure statistics, failure logs and group
+  deferral. The attempted send still counts in run/workspace totals even when
+  settlement returns an error, throws or arrives late; validation/expiry attempts
+  retain their existing accounting without a provider call.
+  Memory rechecks that fence after awaiting history; PostgreSQL keeps the row
+  locked through settlement. Recovery selects at most the claim limit with
+  `FOR UPDATE SKIP LOCKED` and increments each selected lease once. Every
+  recovered row already at the calling cap is prioritized and finalized as
+  `failed` in the same transaction, before unrelated cap work. Workspace rows
+  also receive a failure event in that transaction. Platform rows without a
+  workspace have no workspace failure event; their failed outbox projection,
+  aggregate scheduler-run totals and address-free terminal row-ID/code log
+  retain visibility without changing platform-log privacy. Unselected stale leases stay `sending`. A recovered row of an erased owner that can
   still be cancelled is cancelled in the same transaction instead and is not
   claimed again. Two claims of one row therefore never share an attempt count,
-  even when processes run with different limits.
+  even when processes run with different limits. Waiting provider refusals use
+  `queued`; definite rejection, age expiry and exhausted ambiguous attempts use
+  `failed`. The nullable integer `clean_through_attempt` settles with the fenced failure
+  write. A prior attempt is clean only when this proof equals `attempts`; claims
+  clear it and expired leases leave it NULL. An old worker that increments
+  `attempts` cannot leave a matching proof behind. Zero attempts remain clean.
+  Clean refusals may exceed the cap only while no ambiguity is known. A terminal
+  failure keeps its real attempt number and a far-future due time, preventing
+  older workers from reviving it below their cap. `deferTenant` moves only due,
+  unclaimed ordinary waiting rows sharing that workspace route after an
+  applied account-scoped refusal, even on the refusing message's final attempt.
+  Route waiting is separate from that message's retry eligibility. Each sibling
+  keeps its own deadline from stored kind and creation time, sharing an exhaustive
+  domain age registry with `emailDeadline`; expired rows stay due for termination.
+  Invalid payloads with known ordinary stored kinds may be deferred several times,
+  but never beyond their useful-age deadline. They become non-deferrable by that
+  deadline at the latest; their next claim rejects them without sending.
+  Deferral is one set-based `UPDATE` using `id = ANY(ARRAY(<subquery>))` and a
+  `FOR UPDATE SKIP LOCKED` ID subquery, without loading payloads or waiting on
+  another workspace's locked sibling. The locking subquery is materialized once,
+  including with stale statistics (tested with 300,000 older foreign rows and
+  10,000 new due rows), not rerun per waiting row. Statement count is one;
+  database cost depends on scanned/updated rows, indexes and plan choice, with
+  array memory proportional to selected IDs, not constant work. Skipped
+  rows keep their due time and remain eligible after release; a later refused
+  claim persists their own wait, so they cannot lose eligibility permanently.
+  Missing required integration matches only required
+  rows; exhausted lifetime starter-pool admission matches only pool-eligible
+  rows; workspace-provider refusal matches both ordinary kinds. Message-scoped
+  refusals never group siblings. SMTP 4xx at `MAIL FROM` and authentication
+  commands, including `AUTH PLAIN`, and `STARTTLS` are account-scoped; `RCPT TO` remains
+  message-scoped. A documented daily customer relay limit is account quota even
+  with a 550/5.7.1 response. Unknown SES 403 client faults wait as message-scoped
+  `blocked`: a repairable permission denial is not a permanent content rejection
+  or proof that every send is affected. SES `RequestExpired` clock skew at HTTP
+  400 waits as account-scoped `blocked` for clock repair; marketing is unchanged.
+  Unreachable SMTP hosts/networks are clean
+  only with `syscall = connect`; nodemailer's `CONN` label also occurs after DATA
+  and is not sufficient. Deferral does not increment attempts or restore erased
+  rows. Both this update and the
+  same-pass claim exclusion exempt auth-bearing kinds from the shared routing
+  classification: those messages always use the platform transport and bypass
+  pool admission. Pool refusal is a clean `blocked` result without provider
+  submission; pool limits and accounting stay unchanged. Pending lookups exclude
+  terminal failures identified by the far-future due time, including those
+  below the cap; lists retain their `failed` status. Erasure still cancels and
+  scrubs failed owned sends, including legacy failures, so raising a cap cannot
+  restore an erased message. Claims end uncertain queued rows already at or
+  above a lowered cap without another send or attempt increment. Blocked-history
+  metadata retains only a validated non-personal failure kind and retryable
+  flag after erasure, allowing first-block logging without retaining an address.
+  Failure logs contain only row IDs and codes for all rows, not just redacted
+  ones; scheduler errors retain codes rather than personal provider text. Before
+  rethrowing infrastructure failures, the dispatcher logs the operation and only
+  an allow-listed diagnostic found through `serializeErrorChain`, including nested
+  database causes (generic for unknown text), so opportunistic coalesced runs leave
+  evidence without personal data. Scheduler start/finalize failures have their own
+  `run-start`/`run-finalize` operation names; initial rendering is labeled `render`. The
+  layered sender rechecks the worker deadline after transport selection or
+  pool reservation, directly before provider submission; expiry makes no send
+  and releases any acquired reservation through unsuccessful settlement.
+  See [Provider-aware dispatch](deliverability.md#transactional-provider-failures).
 - Hosted document drafts: `TenantDocumentRepository.saveDraft` and
   `TenantDocumentRepository.publishDraft` lock the document row before they
   read or change its versions, so a save and a publication of one document
@@ -1439,6 +1550,19 @@ payment settlement lock first, and `MarketingDeliveryTransaction.run` and
 `FOR NO KEY UPDATE` first. `markSent` and `markFailed` read
 the outbox row's tenant with a plain `SELECT` first, which takes no row lock.
 
+Staff single-subscription cancellation is a separate short `READ COMMITTED`
+history transaction: member `FOR NO KEY UPDATE`, then subscription `FOR UPDATE`,
+then typed request or result append. It takes neither the settlement nor erasure
+advisory lock after those rows. The weaker member lock allows a webhook holding
+the subscription row to insert its member-event foreign key (`KEY SHARE`) and
+commit instead of deadlocking. Request admission rechecks current authorization,
+local confirmation, immutable same-key identity, ordered request/result revision
+and the less-than-two-minute missing-result guard. Provider reads/writes happen
+outside every transaction and row lock, only after acknowledged request commit.
+Result append changes no subscription, grant or member projection. PostgreSQL
+barrier tests exercise both webhook and erasure lock orders. See
+[staff cancellation](staff-subscription-cancellation.md).
+
 The narrower locks that follow have no common order. `pseudonymize` locks the
 member row and then the account row with `SELECT ... FOR UPDATE`, and only
 later the advisory locks of the import batches that hold the address (seed `3`,
@@ -1711,11 +1835,67 @@ new purchase and is fulfilled normally.
 ## Checkout continuations and repeated free requests
 
 The checkout Pay button and the continuation after a parcel-locker lookup use
-one readiness predicate on each page. The held continuation is invalidated in a
-layout effect when the committed request, delivery selection or readiness
-changes, and on unmount, before passive effects run. This prevents a stale
-lookup from starting payment after the offer sells out or while a payment-mode
-change is pending. It is a browser guard, not server-side request deduplication.
+one readiness predicate on each page. Readiness requires successful payment
+configuration and product data. Each present cart line uses its initial
+per-product offer query, or the catalogue query for a suggestion added later.
+Adding a line whose source is absent from the current cart refetches every
+distinct source of the next cart. Pay waits for those requests to settle, and
+also waits during a background refresh of any present source. An offer refresh
+is shown as loading, not as a payment redirect. Present sources must all have
+the highest successful `contentVersion` observed by this mounted cart, including
+its catalogue and removed-line queries. The page retains that revision and its
+tenant/legal data even if the source is removed or later returns an older
+revision. Unequal or older present revisions disable Pay and offer Retry for
+all distinct present sources. Removed-line failures do not themselves block the
+cart or enter Retry; a higher successful revision they disclosed still sets
+the minimum revision for payment. Product, price, currency, shipping and
+marketing-consent eligibility come only from present lines.
+
+The cart compares the current query-cache states and the represented offer
+snapshot immediately before a submit or held continuation starts a session.
+Both continuation keys include that offer snapshot, so a revision or legal-data
+change invalidates a hold even when prices and submitted fields are unchanged.
+Matching content revisions are a browser consistency check, not a transactional
+server snapshot or a quote locked until payment. A change not yet observed by
+the browser can still happen after its last read; the server prepares checkout
+from its own current data. Once a cart session starts, the cart retains the
+submitted lines' stock and quantity caps while identifying that pending session
+or displaying its inline card form. A stock refresh caused by that checkout's
+own reservation therefore does not reduce its submitted quantity, show it as
+sold out or discard its provider response. Prices and the highest observed offer
+revision remain live. A buyer edit, a changed price or a changed revision still
+invalidates the session; a failed session or return from hosted payment releases
+the retained stock view.
+
+The API client has no global application-level request timeout. Cart activation
+refreshes and explicit Retry batches, including Retry in the revision warning,
+have a 10-second deadline. At that deadline the cart cancels the exact affected
+queries, leaves the form and shows the existing error/Retry view. Editing and
+Pay return only after a successful Retry; a late response from a cancelled
+batch cannot replace the retry's data.
+
+Automatic background refreshes, including focus refresh and a stock-refusal
+refresh, do not use that batch deadline. While one is pending, the cached cart
+remains visible and Pay is disabled with the loading label. If no session or
+locker/confirmation hold is pending, the other form controls and Remove remain
+available; a revision-warning Retry is disabled while fetching. A request that
+never settles produces no timeout error or active Retry by itself. Removing
+the affected source, where another cart line remains, or reloading the document
+can leave that state. Other API calls retain their existing cancellation and
+timeout behavior.
+
+The page's other visible-form loading, price, delivery and payment conditions
+still apply. A failed refresh with cached data is not ready. The held
+continuation is invalidated in a layout effect when the page's committed request
+key or selected pickup-point code changes, readiness becomes false, or the
+component unmounts, before passive effects run. The single
+checkout uses its full purchase key, including the resolved return URL; the cart
+key includes its submitted request and return URL. Request keys compare their
+represented values, including the single checkout's normalized buyer address,
+not every raw input spelling. `pagehide` also ends the hold when the component
+survives in the back-forward cache. A new press after return may start checkout;
+the old lookup alone cannot. These are browser continuation guards, not
+server-side request deduplication or cancellation of a session already started.
 
 A persisted browser return releases the paid hosted checkout submission guard.
 A free checkout accepted with `free: true` instead keeps its original status

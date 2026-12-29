@@ -94,6 +94,7 @@ import { shipxSendingMethodOptions, shipxSendingMethodsPatch, shipxSettingsLines
 import { registerBuyerNoteCommand, registerBuyerTimelineCommand } from './buyer-timeline-commands.js';
 import { registerOrderChangeCommands } from './order-change-commands.js';
 import { registerOrderRefundCommands } from './order-refund-commands.js';
+import { registerSubscriptionCancellationCommands } from './subscription-cancellation-commands.js';
 import { registerTeamCommands } from './team-commands.js';
 import { registerOrganizationCommands } from './organization-commands.js';
 import { emailSourceChangeText, withEmailSourceReason, workspaceEmailSourceText } from './email-source-output.js';
@@ -1650,10 +1651,12 @@ domain
       routing.tenantHost,
       ...routing.customDomains.flatMap((entry) => [
         `${entry.domain}\t${entry.status}`,
+        ...(entry.heldUntil == null ? [] : [`Held until: ${entry.heldUntil}`]),
         ...entry.records.map((record) =>
           `${record.type}\t${record.name}\t${record.value}\t${record.status}`,
         ),
       ]),
+      ...(routing.expiredCustomDomains ?? []).map((name) => `Expired: ${name} — ownership was not verified; add it again for a new check.`),
     ].join('\n'));
   }));
 
@@ -2676,7 +2679,8 @@ couponsCommand
     }),
   );
 
-const subscriptions = program.command('subscriptions').description('Adopt and inspect existing Stripe subscriptions');
+const subscriptions = program.command('subscriptions').description('Adopt, inspect and cancel individual Stripe subscriptions');
+registerSubscriptionCancellationCommands(subscriptions, cliCtx);
 
 subscriptions.command('adopt')
   .requiredOption('--subscription <id>')

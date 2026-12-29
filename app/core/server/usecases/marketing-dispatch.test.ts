@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { capabilitiesForPrincipal, err, ok, type Campaign, type Result, type SesSendFailure, type TenantSesSettings } from '#core/domain/index.js';
 import { marketingOutboxUnresolved } from '#core/domain/marketing-outbox.js';
@@ -181,6 +181,8 @@ const singleSend = async (input: { result: () => Promise<Result<{ messageId: str
   const dispatch = (deadlineInMs = 30_000, errorThreshold = 3) => dispatchMarketingOutbox(ctx, { workerId: 'worker', deadlineAt: new Date(now + deadlineInMs).toISOString(), maxSends: 10, errorThreshold, policy }, deps);
   return {
     dispatch,
+    claim: vi.spyOn(delivery.marketingOutbox, 'claim'),
+    now: () => now,
     calls: () => calls,
     advance: (milliseconds: number) => { now += milliseconds; },
     row: () => delivery.marketingOutbox.rows[0],
@@ -190,6 +192,35 @@ const singleSend = async (input: { result: () => Promise<Result<{ messageId: str
 };
 
 describe('marketing dispatch outcomes', () => {
+  it('keeps daily quota refusals pending beyond eight attempts and sends once when capacity returns', async () => {
+    let refusals = 0;
+    const run = await singleSend({ result: async () => ++refusals <= 9
+      ? err({ kind: 'throttled', scope: 'daily_quota', detail: 'Daily message quota exceeded.' })
+      : ok({ messageId: 'ses-after-quota' }) });
+    const campaign = await run.campaign();
+    for (let attempt = 1; attempt <= 9; attempt += 1) {
+      const retryAt = run.now() + 3_600_000;
+      run.claim.mockClear();
+      expect(await run.dispatch()).toEqual(ok({ sent: 0, skipped: 0, failed: 0, uncertain: 0 }));
+      expect(run.claim).toHaveBeenCalledTimes(1);
+      expect(run.calls()).toBe(attempt);
+      expect(run.row()).toMatchObject({ status: 'retry', attempts: attempt, transientFailures: 0, nextAttemptAt: new Date(retryAt).toISOString() });
+      expect(await run.send()).toMatchObject({ status: 'pending', sesMessageId: null, sentAt: null });
+      expect(await run.campaign()).toEqual(campaign);
+      run.advance(3_599_999);
+      expect(await run.dispatch()).toEqual(ok({ sent: 0, skipped: 0, failed: 0, uncertain: 0 }));
+      expect(run.calls()).toBe(attempt);
+      run.advance(1);
+    }
+    expect(await run.dispatch()).toEqual(ok({ sent: 1, skipped: 0, failed: 0, uncertain: 0 }));
+    expect(run.calls()).toBe(10);
+    expect(run.row()).toMatchObject({ status: 'sent', attempts: 10, transientFailures: 0, sesMessageId: 'ses-after-quota' });
+    expect(await run.send()).toMatchObject({ status: 'sent', sesMessageId: 'ses-after-quota' });
+    expect(await run.campaign()).toMatchObject({ status: 'running', sent: 1, failed: 0, skipped: 0, errorCount: 0 });
+    await run.dispatch();
+    expect(run.calls()).toBe(10);
+  });
+
   it('keeps the send pending and pauses the campaign with a typed reason when SES access is blocked', async () => {
     const run = await singleSend({ result: async () => err({ kind: 'blocked', cause: 'account_paused', detail: 'AccountSendingPausedException' }) });
 

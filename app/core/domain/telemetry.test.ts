@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { cancellationExampleAttempt } from './subscription-cancellation.fixture.js';
 import { emailEventSchema } from './email-event.js';
 import { memberEventSchema } from './member-event.js';
 import { normalizeEmailTelemetry, normalizeMemberTelemetry, telemetryEventSchema } from './telemetry.js';
@@ -23,6 +24,14 @@ describe('telemetry allowlist', () => {
   it('excludes operational and transactional email events', () => {
     expect(normalizeEmailTelemetry(email('queued'), correlation)).toBeNull();
     expect(normalizeEmailTelemetry({ ...email('opened'), mailKind: 'transactional' }, correlation)).toBeNull();
+  });
+  it('never exports staff cancellation requests or results', () => {
+    const attempt = cancellationExampleAttempt();
+    const base = { tenantId: 'tenant', memberId: 'member', occurredAt: at };
+    for (const event of [
+      memberEventSchema.parse({ ...base, id: attempt.id, type: 'subscription-cancellation-requested', payload: attempt.request }),
+      memberEventSchema.parse({ ...base, id: `${attempt.id}:result`, type: 'subscription-cancellation-result', payload: attempt.result }),
+    ]) expect(normalizeMemberTelemetry(event, { contactId: 'contact', ingestedAt: at, trackingPolicyVersion: '1' })).toBe(null);
   });
   it('only retains purchase identity, without financial or descriptive payload', () => {
     const event = memberEventSchema.parse({ id: 'purchase', tenantId: 'tenant', memberId: 'member', type: 'purchase', occurredAt: at,

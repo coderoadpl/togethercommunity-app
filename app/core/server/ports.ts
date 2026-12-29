@@ -1,3 +1,6 @@
+import type { CancellationProviderOutcome, CancellationTiming } from '../domain/subscription-cancellation.js';
+import type { SubscriptionCancellationProvider } from './subscription-cancellation-ports.js';
+import type { EmailSendError, EmailSendFailure } from '../domain/email-send-failure.js';
 import type { ErasureBackfillCursor, ErasureBackfillEventPosition } from '../domain/erasure-backfill.js';
 import type { MarketingSesCorrelation } from '../domain/marketing-sns-erasure.js';
 import type { SesSendFailure } from '../domain/marketing-ses-outcome.js';
@@ -1652,6 +1655,7 @@ export interface StripeTermsCollection {
 }
 
 export interface PaymentProvider {
+  readSubscriptionForCancellation?: SubscriptionCancellationProvider['readSubscriptionForCancellation'];
   probeOrganizationStripePermissions?(input: {
     organizationId: string;
     restrictedKey: string;
@@ -1775,7 +1779,8 @@ export interface PaymentProvider {
     tenantId: string;
     providerSubscriptionId: string;
     idempotencyKey: string;
-  }, credential?: { restrictedKey: string }): Promise<Result<{ canceled: true; alreadySettled: boolean }, AppError>>;
+    timing?: CancellationTiming;
+  }, credential?: { restrictedKey: string }): Promise<Result<{ canceled: boolean; alreadySettled: boolean; outcome?: CancellationProviderOutcome }, AppError>>;
   createRefund?(input: {
     mode: 'live' | 'test';
     tenantId: string;
@@ -2404,6 +2409,7 @@ export interface OrderRepository {
   completeTestCheckout(tenantId: string, order: Order): Promise<Order | null>;
   create(tenantId: string, order: Order): Promise<void>;
   list(tenantId: string, query: OrderListQuery): Promise<{ orders: OrderListItem[]; total: number; sources?: string[] }>;
+  listAll?(tenantId: string, query: Omit<OrderListQuery, 'page' | 'pageSize'>): Promise<OrderListItem[]>;
   listForMember?(tenantId: string, memberId: string): Promise<Array<Order & Pick<OrderListItem, 'billingCorrection'>>>;
   listBillingForMember?(
     tenantId: string,
@@ -2543,7 +2549,7 @@ export interface PurchaseRepository {
 }
 
 export interface EmailPort {
-  send(message: { to: string; headers?: Record<string, string>; messageId?: string } & EmailMessage): Promise<Result<{ messageId: string }, AppError>>;
+  send(message: { to: string; headers?: Record<string, string>; messageId?: string; disableProviderRetries?: boolean } & EmailMessage): Promise<Result<{ messageId: string }, EmailSendError>>;
   healthcheck(): Promise<Result<{ healthy: true }, AppError>>;
   test(): Promise<Result<ProviderDiagnostic, AppError>>;
 }
@@ -2555,10 +2561,12 @@ export interface TransactionalEmailSender {
     headers?: Record<string, string>;
     messageId?: string;
     tenantTransportRequired?: boolean;
+    disableProviderRetries?: boolean;
     forcePlatformTransport?: boolean;
+    canSubmit?: () => boolean;
     /** Sign-in mail must keep working after the lifetime starter pool is spent, so it is never charged to it. */
     unmeteredPlatformSend?: boolean;
-  } & EmailMessage): Promise<Result<{ messageId: string; transport: TransactionalEmailTransport }, AppError>>;
+  } & EmailMessage): Promise<Result<{ messageId: string; transport: TransactionalEmailTransport }, EmailSendError>>;
 }
 
 export interface TransactionalEmailTransportResolver {
@@ -2605,6 +2613,8 @@ export interface EmailSendRepository {
 }
 
 export interface EmailOutboxItem {
+  createdAt?: string;
+  cleanThroughAttempt?: number | null;
   id: string;
   tenantId: string | null;
   to: string;
@@ -2635,11 +2645,17 @@ export interface EmailOutboxEnqueueInput {
   onConflict?: 'keep-existing';
 }
 
+export interface EmailOutboxDeferral {
+  tenantId: string;
+  tenantTransportRequired?: boolean;
+}
+
 export interface EmailOutboxRepository {
+  deferTenant(tenantId: string, input: { now: string; nextAttemptAt: string; attemptsCap: number; tenantTransportRequired?: boolean }): Promise<void>;
   enqueue(input: EmailOutboxEnqueueInput): Promise<Result<{ id: string }, AppError>>;
-  claimBatch(input: { now: string; limit: number; attemptsCap: number; runId: string }): Promise<Result<EmailOutboxItem[], AppError>>;
-  markSent(input: { id: string; sentAt: string; sesMessageId: string; transport: TransactionalEmailTransport; runId: string }): Promise<Result<void, AppError>>;
-  markFailed(input: { id: string; attempts: number; nextAttemptAt: string; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string }): Promise<Result<{ redacted: boolean }, AppError>>;
+  claimBatch(input: { now: string; limit: number; attemptsCap: number; runId: string; excludedRoutes?: EmailOutboxDeferral[]; excludedIds?: string[]; onTerminal?: (row: { id: string; attempts: number }) => void }): Promise<Result<EmailOutboxItem[], AppError>>;
+  markSent(input: { id: string; sentAt: string; sesMessageId: string; transport: TransactionalEmailTransport; runId: string; claimedAttempts?: number; cleanThroughAttempt?: number | null }): Promise<Result<void, AppError>>;
+  markFailed(input: { id: string; attempts: number; nextAttemptAt: string; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string; retryable?: boolean; cleanThroughAttempt?: number | null; failureKind?: EmailSendFailure['kind'] }): Promise<Result<{ applied: boolean; redacted: boolean; firstBlocked?: boolean }, AppError>>;
   correlateBySesMessageId?(tenantId: string, sesMessageId: string, hmac?: EmailHmac): Promise<(EmailOutboxItem & { redacted?: boolean }) | null>;
   markDelivery?(input: {
     tenantId: string;
@@ -2783,11 +2799,15 @@ interface DnsPendingDomain {
 }
 
 export interface TenantDomainRepository {
+  withHostLock<T>(domain: string, operation: (repository: TenantDomainRepository, events: TenantDomainEventRepository) => Promise<T>, commit?: (result: T) => boolean): Promise<T>;
   findByDomain(domain: string): Promise<TenantDomain | null>;
   findAnyByDomain(domain: string): Promise<TenantDomain | null>;
   listVerifiedDomains(): Promise<TenantDomain[]>;
   listByTenant(tenantId: string): Promise<TenantDomain[]>;
-  insert(tenantId: string, domain: TenantDomain): Promise<TenantDomain | null>;
+  insert(tenantId: string, domain: TenantDomain, expiry?: { at: string; eventId: string }): Promise<TenantDomain | null>;
+  expirePending(tenantId: string, id: string, change: { at: string; eventId: string }): Promise<boolean>;
+  listExpiredPending(at: string, limit: number): Promise<TenantDomain[]>;
+  listExpiredDomains(tenantId: string, limit: number): Promise<string[]>;
   patch(
     tenantId: string,
     id: string,
@@ -2829,7 +2849,7 @@ export interface TenantDomainRepository {
     change?: { id: string; actorUserId: string | null; at: string },
   ): Promise<boolean>;
   /** One row per tenant per pass keeps a tenant with three pending domains from starving the rest. */
-  listOldestPendingPerTenant(limit: number, providers?: TenantDomainProvider[]): Promise<TenantDomain[]>;
+  listOldestPendingPerTenant(limit: number, providers?: TenantDomainProvider[], at?: string): Promise<TenantDomain[]>;
 }
 
 export interface TenantDomainEventInput {
@@ -2872,8 +2892,8 @@ export interface DomainProvisioner {
   readonly provider: TenantDomainProvider;
   add(
     domain: string,
-    options?: DomainProvisionerCall & { gitBranch?: string },
-  ): Promise<Result<{ verification: DnsRecord[]; records: DomainDnsRecord[]; verified: boolean; ownershipToken?: string }, AppError>>;
+    options?: DomainProvisionerCall & { gitBranch?: string; reuseExpiredAttachment?: boolean },
+  ): Promise<Result<{ verification: DnsRecord[]; records: DomainDnsRecord[]; verified: boolean; ownershipToken?: string; attachmentCreated?: boolean }, AppError>>;
   status(
     domain: string,
     options?: DomainProvisionerCall,
@@ -2886,9 +2906,19 @@ export interface DomainProvisioner {
   readonly reaches?: (domain: string, options?: Pick<DomainProvisionerCall, 'signal'>) => Promise<Result<boolean, AppError>>;
 }
 
+export interface OnboardingWorkspaceSignals {
+  hasCourse: boolean;
+  hasLesson: boolean;
+  hasPublishedProduct: boolean;
+  hasProductWithActivePrice: boolean;
+  hasMember: boolean;
+  dismissedAt: string | null;
+}
+
 /** The only persisted onboarding state; every checklist step is recomputed on read. */
 export interface OnboardingStateRepository {
   findDismissedAt(tenantId: string): Promise<string | null>;
+  findSignals?(tenantId: string): Promise<OnboardingWorkspaceSignals>;
   dismiss(tenantId: string, dismissedAt: string): Promise<void>;
 }
 

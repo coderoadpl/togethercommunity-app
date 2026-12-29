@@ -2198,6 +2198,119 @@ A Stripe status code of 403, `permission_denied` code, or message containing
 failures are `error`, with Stripe's message. `allOk` is true only when every row is
 `ok`. Listing Webhook Endpoints alone does not prove create/delete access.
 
+## Cancelling one subscription
+
+There is no standalone staff cancellation action in Studio, the CLI or the API.
+Staff cancel one subscription in the Stripe Dashboard. Removing a member also
+attempts to cancel subscriptions but erases personal data, so it is not an
+alternative to this action. A full refund cancels a subscription only under the
+existing refund-webhook conditions; revoking a grant does not stop provider billing.
+
+The [single-subscription cancellation proposal](staff-subscription-cancellation.md)
+puts a small form without a migration first. A short transaction locks member
+**FOR NO KEY UPDATE**, then subscription **FOR UPDATE**, and commits a typed
+`member_events` request. The weaker member lock permits a webhook's member-event
+foreign-key check instead of deadlocking with its subscription update. Provider
+I/O runs outside every database transaction/lock, with a 10-second timeout and no
+SDK retries; a second short transaction in the same compatible lock order
+appends the immutable result. An operation table is only a later option. Neither
+form is implemented here.
+
+Read-only preview GET is separate from POST. After current authorization and
+tenant-scoped target validation, a same-key POST resolves immutable input and
+returns its stored result/progress/aged-out uncertainty **before freshness or
+provider I/O**, with zero provider reads and writes. Recheck identity under the
+admission locks for concurrent arrivals. The order is **identity, then the active
+missing-result guard for a different key, then confirmation freshness**. A young
+unfinished request therefore returns **Another attempt is in progress** even if
+its insertion also made a concurrent caller's preview revision stale. A new
+confirmation binds workspace, member, local/provider subscription ids, mode,
+action kind, timing, source kind/owner/credential and configuration revision,
+local/provider/access state, and a decision revision covering the latest request
+and result sequences. Once the guard permits admission, compare the full binding
+under lock before appending a request; differences require `state_changed` and
+fresh confirmation, including a recorded schedule-confirm-resume cycle whose
+visible fields returned to their old values. Read sequence directly from the
+database, not timestamp-first generic history.
+
+A missing result younger than two minutes refuses another request for that
+subscription with **Another attempt is in progress**. At **exactly 120 seconds**
+it blocks neither timing and shows **Not confirmed, try again**. An explicit
+unconfirmed result also releases the guard. Use database time at admission after
+locking, not preview time; another subscription of the same member has its own
+guard. There is no automatic retry. A deliberate repeat needs fresh preview,
+confirmation and request event/key. Only a later provider-confirmed decision can
+supersede an earlier request; `now` always beats `period_end`.
+
+A terminal unconfirmed result is never overwritten. Observation requires a valid
+prior attempt: explicitly select preview `kind=observe` with that prior reference
+and no timing parameter to obtain `expected.kind: observe`, timing null. That
+preview can confirm an ended object **or a supported ordinary schedule**, including
+its current changed date after an earlier `provider_state_mismatch`. An ended
+object without a prior attempt is informational only, with no confirmation or
+copyable observation command. Staff explicitly submit an **observation-only
+POST** with a new key and linked request/result pair, `writeAttempted: false`.
+It records independent `already_ended`/`already_scheduled` evidence without
+claiming who caused the change or rewriting the earlier mismatch/uncertainty.
+Observation never converts to mutation. Once identity and the guard permit
+admission, binding/revision/ownership conflicts still refuse; after valid
+admission, independently observed termination can complete without a write
+despite ordinary state drift. GET never writes audit evidence.
+
+A matching existing schedule completes only `cancel/period_end` or `observe`
+without a provider write. Freshly confirmed **`cancel/now` still performs immediate
+DELETE** on an eligible running subscription even if it is already scheduled to
+end later: one provider read and one DELETE, not `already_scheduled`. A valid new
+POST otherwise uses one provider read and at most one write; observation uses
+one read and zero writes. The legacy adapter accepts `resource_missing`, 404 or
+matching already-canceled message text as settled, but none proves termination
+for the staff workflow; it needs a usable provider-object answer.
+
+The proposal reuses `order:refund` for provider preview and cancellation or
+observation POST, and `member:commerce:read` for local sanitized history, with
+separate cancellation rate limits and no new role. Validate Stripe row/id/mode,
+source identity and workspace ownership before exposing provider details and
+again before mutation. A matching credential digest or readable object alone
+is not ownership proof. Retained exact subscription bindings can support adopted
+or erased members without tenant metadata; contradictory metadata, foreign
+subscription/order evidence or ambiguity refuses. Shared customer ownership
+alone must not reject an already-bound subscription. Locally canceled rows stay
+visible: a still-running provider mismatch permits fresh confirmed cancellation,
+without restoring erased data or silently repairing access. Staff references are
+opaque; raw cancellation events/keys are excluded from general timeline/export
+and telemetry, with only the dedicated authorized history exposing a safe view.
+
+Confirm provider period/effective cancellation date, `cancel_at`, flag and
+schedule state, not just `cancel_at_period_end`. Refuse custom, attached,
+ambiguous or unsupported schedules instead of replacing them. Compare the
+mutation response against the confirmed provider date separately from the
+displayed access bound. If renewal caused a later date, retain and display both
+dates, the mismatch and possible renewal, without automatic correction. Stripe
+POST idempotency keys can replay stored responses/errors; they have no effect
+on immediate DELETE cancellation, whose handler deduplication uses the local
+ledger. Warn that cancellation can stop automatic collection of **other finalized
+invoices for the customer**, without exposing unrelated invoice details. For
+`period_end`, also warn that **until the provider cancellation date Stripe may
+still collect an unpaid invoice**, under existing invoice/retry settings.
+Scheduling an end does not pause collection. The command does not separately
+update invoice `auto_advance` or retry settings; normal Stripe cancellation
+effects still apply when the subscription actually ends. Neither timing forgives
+invoices, refunds them or resumes collection automatically.
+
+The confirmation shows the earlier stored/provider **access bound**, separately
+from the provider cancellation date and actual grant, in **Europe/Warsaw** with
+zone and UTC offset. Access **may end immediately when the update is applied**
+if that bound is past; a received older non-deletion update can be consumed
+without applying anything. Now can end access within minutes when applied, but
+without an earlier provider end it can last to the recorded bound. Show latest
+attempt, effective confirmed billing decision and actual product grant
+separately. Product access is shared with other purchases; cancellation can
+shorten or lengthen other dated access, including an upcoming grant's expiry,
+even to before its start. Lifetime access stays, expired access is not revived,
+and missing access is not created. Use separate active/upcoming/lifetime/expired/
+absent copy and show the invoice warning for every state. Provider acceptance
+alone never proves access loss. No access-computation change is proposed.
+
 ## Staff refunds
 
 Owners and admins refund a paid order from Studio or `order refund` with the

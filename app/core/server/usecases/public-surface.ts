@@ -12,7 +12,7 @@ import {
   validation,
   type AppError,
   type Course,
-  type CourseLesson,
+  type CourseLessonOutline,
   type CourseStructureWithAccess,
   type Discussion,
   type PublicNavigation,
@@ -59,7 +59,7 @@ export interface PublicCourseStructureDeps {
   tenants: Pick<TenantRepository, 'findSettings'>;
   courses: Pick<CourseRepository, 'findById'>;
   modules: Pick<CourseModuleRepository, 'list'>;
-  lessons: Pick<CourseLessonRepository, 'list'>;
+  lessons: Pick<CourseLessonRepository, 'listOutlines'>;
   products: Pick<ProductRepository, 'listPublishedByTenant'>;
 }
 
@@ -153,7 +153,7 @@ export const getPublicNavigation = async (
   });
 };
 
-const previewOnlyLookup = (lessons: CourseLesson[]): AccessLookup => ({
+const previewOnlyLookup = (lessons: readonly CourseLessonOutline[]): AccessLookup => ({
   excludedModulesByWholeCourse: new Map<string, Set<string>>(),
   moduleIds: new Set<string>(),
   lessonIds: new Set(lessons.filter((lesson) => lesson.isPreview).map((lesson) => lesson.id)),
@@ -175,27 +175,38 @@ export const getPublicCourseStructure = async (
   tenant: Tenant,
   courseId: string,
   deps: PublicCourseStructureDeps,
+  prefetchedCourse?: Course,
 ): Promise<Result<CourseStructureWithAccess, AppError>> => {
-  const found = await findPublicCourse(tenant, courseId, deps);
-  if (!found.ok) return found;
-  const course = found.value;
-  const [modules, lessons, publishedProducts] = await Promise.all([
+  const course = prefetchedCourse !== undefined
+    && prefetchedCourse.id === courseId
+    && prefetchedCourse.tenantId === tenant.id
+    && prefetchedCourse.publiclyVisible
+    && !prefetchedCourse.archivedAt
+    ? prefetchedCourse
+    : null;
+  let resolvedCourse: Course;
+  if (course !== null) {
+    resolvedCourse = course;
+  } else {
+    const found = await findPublicCourse(tenant, courseId, deps);
+    if (!found.ok) return found;
+    resolvedCourse = found.value;
+  }
+  const [modules, lessons, publishedProducts, settings] = await Promise.all([
     deps.modules.list(tenant.id),
-    deps.lessons.list(tenant.id),
+    deps.lessons.listOutlines(tenant.id),
     deps.products.listPublishedByTenant(tenant.id),
+    deps.tenants.findSettings(tenant.id),
   ]);
   const products = publishedProducts.filter(isCatalogueListed);
   const product = products
     .filter((entry) => entry.published && entry.accessItems.some((item) => item.courseId === courseId))
     .sort((a, b) => a.priceCents - b.priceCents || a.id.localeCompare(b.id))[0];
-  const [prices, settings] = await Promise.all([
-    product === undefined ? Promise.resolve([]) : deps.prices.listActiveByProducts(tenant.id, [product.id]),
-    deps.tenants.findSettings(tenant.id),
-  ]);
+  const prices = product === undefined ? [] : await deps.prices.listActiveByProducts(tenant.id, [product.id]);
   const price = prices[0];
   return ok({
     ...buildCourseStructure(
-      course,
+      resolvedCourse,
       modules,
       new Map(lessons.map((lesson) => [lesson.id, lesson])),
       previewOnlyLookup(lessons),
@@ -203,9 +214,9 @@ export const getPublicCourseStructure = async (
       products,
     ),
     offer: {
-      description: course.description,
-      imageUrl: course.imageUrl,
-      salesUrl: course.salesUrl ?? null,
+      description: resolvedCourse.description,
+      imageUrl: resolvedCourse.imageUrl,
+      salesUrl: resolvedCourse.salesUrl ?? null,
       supportUrl: settings?.supportUrl ?? null,
       product: product === undefined ? null : {
         id: product.id,

@@ -11,6 +11,7 @@ export const WEB_BUNDLE_BUDGET: BundleBudget = {
     member: 65_000,
     'panel-marketing': 37_000,
     checkout: 35_000,
+    pl: 115_000,
   },
   otherLazyChunkGzipBytes: 20_000,
 };

@@ -49,6 +49,7 @@ import { createChangeProposalOwnerNotifier, createChangeProposalPeopleReader } f
 import { createChangeProposalTransaction } from './change-proposal-transaction.js';
 import { createChangeProposalEventRepository, createChangeProposalRepository, createChangeProposalTargetLabelReader } from './change-proposals.js';
 import { createKeyDownloadAttachRepository, createKeyDownloadFileRepository } from './key-download-files.js';
+import { createLockWaitWatch, PATIENT_BOUNDS } from './lock-wait-test-helpers.js';
 import { createProductDownloadAssetRepository, createTenantSecretRepository } from './repositories.js';
 import {
   changeProposalDownloadDeletions,
@@ -113,15 +114,7 @@ const LONGER_PDF = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55, 10, 42, 42, 4
 
 const sha256 = (bytes: Uint8Array): string => createContentHash().sha256(bytes);
 
-const lockWaiters = async (observer: pg.Client): Promise<number> => (await observer.query<{ count: number }>(
-  "select count(*)::int as count from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
-)).rows[0]?.count ?? 0;
-
-const untilWaiting = async (observer: pg.Client, what: string, waiters: number): Promise<void> => {
-  for (const deadline = Date.now() + 10_000; await lockWaiters(observer) < waiters;) {
-    if (Date.now() > deadline) throw new Error(`${what} never waited`);
-  }
-};
+const { untilLockWaiters } = createLockWaitWatch(beforeEach);
 
 const gate = () => {
   let open: () => void = () => undefined;
@@ -175,17 +168,17 @@ const harness = () => {
   let ids = 0;
   const deps = {
     changeProposalTransaction: createChangeProposalTransaction(database.db, logger, (connection) =>
-      createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto)),
-    changeProposals: createChangeProposalRepository(database.db),
+      createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto), PATIENT_BOUNDS),
+    changeProposals: createChangeProposalRepository(database.db, PATIENT_BOUNDS),
     changeProposalEvents: createChangeProposalEventRepository(database.db),
-    changeProposalGroups: createChangeProposalGroupRepository(database.db),
+    changeProposalGroups: createChangeProposalGroupRepository(database.db, PATIENT_BOUNDS),
     shopManagementKeys: createShopManagementKeyRepository(database.db),
     changeProposalTargetLabels: createChangeProposalTargetLabelReader(database.db),
     changeProposalPeople: createChangeProposalPeopleReader(database.db),
-    changeProposalOwnerNotifier: createChangeProposalOwnerNotifier(database.db),
+    changeProposalOwnerNotifier: createChangeProposalOwnerNotifier(database.db, PATIENT_BOUNDS),
     realtimeBus: { publish: () => undefined },
-    quarantinedImages: createQuarantinedImageRepository(database.db),
-    keyDownloadFiles: createKeyDownloadFileRepository(database.db),
+    quarantinedImages: createQuarantinedImageRepository(database.db, PATIENT_BOUNDS),
+    keyDownloadFiles: createKeyDownloadFileRepository(database.db, PATIENT_BOUNDS),
     keyDownloadAttach: createKeyDownloadAttachRepository(database.db),
     downloadAssets: createProductDownloadAssetRepository(database.db),
     storage: objects.storage,
@@ -878,7 +871,7 @@ describe('lock order of an approval that attaches a file', () => {
       await reached.opened;
       const attached = attachStagedProductDownload(keyCtx(DIRECT, 'direct'), { productId: WORKBOOK, stagedFileId: live.id }, h.deps);
       const adjusted = createStockRepository(database.db).adjust(TENANT, { productId: WORKBOOK, delta: 1, reason: 'restock', actorUserId: null, now: NOW });
-      await untilWaiting(observer, 'The live attach and the stock adjustment', 2);
+      await untilLockWaiters(observer, 2);
       resume.open();
       expect(await approval).toMatchObject({ ok: true, value: { status: 'applied' } });
       expect(await attached).toMatchObject({ ok: true });

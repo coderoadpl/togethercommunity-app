@@ -53,7 +53,7 @@ export const createNotificationFanoutJobRepository = (
         .where(inArray(notificationFanoutJobs.id, due.map((row) => row.id)))
         .returning();
       return rows.map(parseJob);
-    }),
+    }, { isolationLevel: 'read committed' }),
   save: async (tenantId, input) => {
     await db
       .update(notificationFanoutJobs)

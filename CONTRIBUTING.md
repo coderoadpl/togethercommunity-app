@@ -13,15 +13,16 @@ Thank you for helping improve Together.
 4. Prepare the local database before running any gate: start Docker, then run
    `pnpm run db:up && pnpm run db:migrate && pnpm run db:seed` from `app/`.
    The gates expect a migrated and seeded database and fail without one.
+   Then run `export DATABASE_URL=postgres://together:together@localhost:48912/together` in the shell that runs the gates: the PostgreSQL suites in `check` refuse to start without it, and Vitest does not load `.env`.
 5. Make the change, add or update tests and documentation, and keep commits
    focused.
 6. Run the static gate `pnpm run check` and the runtime gate `pnpm run smoke`
    from `app/`; both must be green.
 7. Open a pull request into `staging` that explains the problem, the solution,
-   and how it was verified. Every pull request gets its own preview deployment;
-   merged changes deploy to the staging environment whose links the
-   `staging-links` workflow pins on the promotion pull request. Production
-   promotion is a separate owner-approved pull request from `staging` to the
+   and how it was verified. A merge into `staging` builds an image that an
+   operator rolls out to the [staging environment](app/docs/staging.md) by hand;
+   the `staging-links` workflow pins its links on the promotion pull request.
+   Production promotion is a separate owner-approved pull request from `staging` to the
    default branch, `main`.
 8. Address review feedback and keep the branch current until all required
    checks pass.

@@ -44,14 +44,20 @@ export const isTenantScopedOrigin = async (
   return domain !== null && domain.kind === 'custom' && domain.verified;
 };
 
+const allowedOrigin = async (
+  header: string | undefined,
+  deps: TenantCorsDeps,
+): Promise<string | null> =>
+  header !== undefined && await isTenantScopedOrigin(header, deps) ? new URL(header).origin : null;
+
 export const registerTenantScopedCors = <E extends HonoEnv>(
   app: Hono<E>,
   path: string,
   deps: TenantCorsDeps,
 ): void => {
   app.options(path, async (c) => {
-    const origin = c.req.header('origin') ?? null;
-    if (origin === null || !(await isTenantScopedOrigin(origin, deps))) {
+    const origin = await allowedOrigin(c.req.header('origin'), deps);
+    if (origin === null) {
       return new Response(null, { status: 403, headers: { vary: 'Origin' } });
     }
     return new Response(null, {
@@ -68,8 +74,8 @@ export const registerTenantScopedCors = <E extends HonoEnv>(
   app.use(path, async (c, next) => {
     await next();
     c.res.headers.append('vary', 'Origin');
-    const origin = c.req.header('origin') ?? null;
-    if (origin === null || !(await isTenantScopedOrigin(origin, deps))) return;
+    const origin = await allowedOrigin(c.req.header('origin'), deps);
+    if (origin === null) return;
     c.res.headers.set('access-control-allow-origin', origin);
   });
 };

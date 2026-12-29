@@ -88,6 +88,13 @@ const recordCreated = (group: GroupItemContext | null, resourceId: string | null
 
 const NOTHING_HELD: LessonPlacementIds = { courseIds: [], moduleIds: [] };
 
+const SETTINGS_ROW = { kind: 'settings', id: null } as const;
+
+const writesSettingsRow = ({ target, mayBumpContentVersion }: PreparedChangeProposalOperation): boolean =>
+  target.kind === 'settings' || mayBumpContentVersion;
+
+const targetsProductOrPrice = ({ target }: PreparedChangeProposalOperation): boolean => target.kind === 'product' || target.kind === 'price';
+
 // A course the group's ordered pass did not find can exist again when its item runs, so in a group this course lock
 // can come after a lesson; only a lock timeout or deadlock there answers busy, a wait that ends in time applies.
 const lockTarget = async (
@@ -102,20 +109,47 @@ const lockTarget = async (
   const held = operation.placementHeld === null || lessonId === null
     ? NOTHING_HELD
     : groupHeld ?? await targets.lockLessonPlacement(tenantId, await scope.repositories.structure.lessonPlacement(tenantId, lessonId));
+  if (groupHeld === null && targetsProductOrPrice(operation) && writesSettingsRow(operation)) await targets.lock(tenantId, SETTINGS_ROW);
   return { found: await targets.lock(tenantId, operation.target, operation.lockPurpose), held };
 };
 
 const placementHeld = (operation: PreparedChangeProposalOperation, before: ChangeProposalInput, held: LessonPlacementIds): boolean =>
   operation.placementHeld === null || operation.placementHeld(before, held);
 
-const coursesLockedBy = (item: Pick<ChangeProposal, 'operation' | 'input' | 'target'>): readonly string[] => {
+type LockedGroupItem = Pick<ChangeProposal, 'operation' | 'input' | 'target'>;
+
+const preparedGroupItem = (item: LockedGroupItem): PreparedChangeProposalOperation | null => {
   const known = registeredChangeProposalOperation(item.operation);
-  if (known === null || !changeProposalApplicable(item)) return [];
+  if (known === null || !changeProposalApplicable(item)) return null;
   const prepared = CHANGE_PROPOSAL_OPERATIONS[known].prepare(item.input);
-  return prepared.ok ? prepared.value.lockedCourseIds.filter((id) => !isChangeProposalReference(id)) : [];
+  return prepared.ok ? prepared.value : null;
 };
 
-type LockedGroupItem = Pick<ChangeProposal, 'operation' | 'input' | 'target'>;
+const liveIdsInOrder = (ids: ReadonlyArray<string | null>): string[] =>
+  [...new Set(ids.flatMap((id) => id === null || isChangeProposalReference(id) ? [] : [id]))].sort();
+
+// A payment may hold the workspace's settings row before it waits for a stock row or the sales-link lock, so the
+// settings row comes first. A sales-link save takes the sales-link lock before the products it names, and the importer
+// takes products in id order, so both follow in that order.
+const lockGroupProducts = async (
+  tenantId: string,
+  operations: readonly PreparedChangeProposalOperation[],
+  scope: ChangeProposalTransactionScope,
+): Promise<void> => {
+  const { targets } = scope.repositories;
+  const targetIds = (kind: 'product' | 'price', among = operations) =>
+    liveIdsInOrder(among.flatMap(({ target }) => target.kind === kind ? [target.id] : []));
+  const products = {
+    salesLinks: operations.some(({ target }) => target.kind === 'sales-link'),
+    changedProductIds: targetIds('product'),
+    exclusiveProductIds: targetIds('product', operations.filter(({ lockPurpose }) => lockPurpose !== 'change')),
+    linkedProductIds: liveIdsInOrder(operations.flatMap(({ namedProductIds }) => namedProductIds)),
+    priceIds: targetIds('price'),
+  };
+  if (operations.some(writesSettingsRow)) await targets.lock(tenantId, SETTINGS_ROW);
+  const namesProducts = [products.changedProductIds, products.linkedProductIds, products.priceIds].some((ids) => ids.length > 0);
+  if (products.salesLinks || namesProducts) await targets.lockGroupProducts(tenantId, products);
+};
 
 const lockedLessonOrModule = (item: LockedGroupItem): { kind: 'lesson' | 'module'; id: string } | null => {
   if (!changeProposalApplicable(item)) return null;
@@ -154,7 +188,8 @@ export const lockGroupRows = async <T extends LockedGroupItem>(
   const placements: LessonPlacementIds[] = [];
   for (const lessonId of previewLessons) placements.push(await scope.repositories.structure.lessonPlacement(tenantId, lessonId));
   const placingCourses = [...new Set(placements.flatMap((placement) => placement.courseIds))].sort();
-  const courseIds = [...new Set([...items.flatMap(coursesLockedBy), ...placingCourses])].sort();
+  const operations = items.flatMap((item) => preparedGroupItem(item) ?? []);
+  const courseIds = [...new Set([...liveIdsInOrder(operations.flatMap(({ lockedCourseIds }) => lockedCourseIds)), ...placingCourses])].sort();
   const lockedCourses = new Set(courseIds.length === 0 ? [] : await targets.lockCourses(tenantId, courseIds));
   const heldCourses = placingCourses.filter((id) => lockedCourses.has(id));
   const renamedModules = new Set(renameTargetsOf(items, 'module'));
@@ -169,6 +204,7 @@ export const lockGroupRows = async <T extends LockedGroupItem>(
   for (const id of renameTargetsOf(items, 'lesson')) {
     if (!(await targets.lock(tenantId, { kind: 'lesson', id }))) return { missing: items.find((item) => lockedRenameTarget(item, 'lesson') === id) ?? null, held: held() };
   }
+  await lockGroupProducts(tenantId, operations, scope);
   return { missing: null, held: held() };
 };
 

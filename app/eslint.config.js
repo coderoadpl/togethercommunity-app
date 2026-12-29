@@ -18,6 +18,67 @@ const sxLayoutBaseline = JSON.parse(
   ),
 );
 
+const BROWSER_SHARED_FILES = [
+  'core/{domain,contract,client}/**/*.ts',
+  'adapters/auth/client-adapter.ts',
+  'adapters/auth/two-factor-challenge.ts',
+  'apps/server/src/direct-sales-link-money.ts',
+  'apps/server/src/storefront-cart-client.ts',
+  'apps/server/src/storefront-live-copy.ts',
+  'apps/server/src/storefront-live-stock-client.ts',
+  'apps/server/src/storefront-markup.ts',
+  'apps/server/src/storefront-offer-read.ts',
+];
+const BROWSER_FILES = ['apps/web/src/**/*.{ts,tsx}', ...BROWSER_SHARED_FILES];
+const BROWSER_IGNORES = ['**/*.test.*', '**/*.stories.*', '**/*.fixture.*', 'apps/web/src/test/**', 'apps/web/src/stories/**'];
+const BROWSER_TARGET_MESSAGE = 'This API is unavailable in Chrome 107, Edge 107, Firefox 104 or Safari 16. Use an established API without mutating shared data.';
+const BROWSER_STATIC_APIS = [
+  { object: 'URL', property: 'canParse' },
+  { object: 'URL', property: 'parse' },
+  { object: 'Array', property: 'fromAsync' },
+  { object: 'Promise', property: 'withResolvers' },
+  { object: 'Object', property: 'groupBy' },
+  { object: 'Map', property: 'groupBy' },
+  { object: 'Promise', property: 'try' },
+  { object: 'RegExp', property: 'escape' },
+  { object: 'Math', property: 'sumPrecise' },
+  { object: 'Intl', property: 'Segmenter' },
+  { object: 'Intl', property: 'DurationFormat' },
+  { object: 'AbortSignal', property: 'any' },
+  { object: 'Uint8Array', property: 'fromBase64' },
+  { object: 'Uint8Array', property: 'fromHex' },
+];
+const BROWSER_API_BANS = [
+  ...BROWSER_STATIC_APIS,
+  ...['toSorted', 'toReversed', 'toSpliced', 'toWellFormed', 'isWellFormed', 'toBase64', 'setFromBase64', 'toHex', 'setFromHex', 'getSetCookie'].map((property) => ({ property })),
+].map((restriction) => ({ ...restriction, message: BROWSER_TARGET_MESSAGE }));
+const SERVER_ONLY_BROWSER_EXPORTS = [
+  { file: 'core/domain/network.ts', name: 'secureApiBaseUrl', property: 'canParse' },
+  { file: 'core/domain/surface-domain.ts', name: 'canonicalTenantDomain', property: 'toSorted' },
+  { file: 'adapters/auth/client-adapter.ts', name: 'readTwoFactorChallengeCookie', property: 'getSetCookie' },
+];
+const staticPropertySelector = (name, field = 'property', owner = '') => {
+  const prefix = owner === '' ? '' : `${owner}.`;
+  const key = `${prefix}${field}`;
+  return `:matches([${prefix}computed=false][${key}.type="Identifier"][${key}.name="${name}"], [${key}.type="Literal"][${key}.value="${name}"], [${key}.type="TemplateLiteral"][${key}.expressions.length=0][${key}.quasis.0.value.cooked="${name}"])`;
+};
+const browserStaticSyntaxBans = (exception) => BROWSER_STATIC_APIS.map(({ object, property }) => {
+  const globals = '/^(window|globalThis|self)$/';
+  const objectKey = staticPropertySelector(object, 'key');
+  const propertyKey = staticPropertySelector(property, 'key');
+  const propertyAccess = staticPropertySelector(property);
+  const qualified = (value) => `[${value}.object.name=${globals}]${staticPropertySelector(object, 'property', value)}`;
+  const selectors = [
+    `MemberExpression[object.name="${object}"]${propertyAccess}`,
+    `MemberExpression${qualified('object')}${propertyAccess}`,
+    `VariableDeclarator${qualified('init')} > ObjectPattern > Property${propertyKey}`,
+    `AssignmentExpression${qualified('right')} > ObjectPattern > Property${propertyKey}`,
+    `:matches(VariableDeclarator[init.name=${globals}], AssignmentExpression[right.name=${globals}]) > ObjectPattern > Property${objectKey} > ObjectPattern > Property${propertyKey}`,
+  ];
+  const outsideException = exception?.property === property ? `:not(VariableDeclarator[id.name="${exception.name}"] *)` : '';
+  return { selector: `:matches(${selectors.join(', ')})${outsideException}`, message: BROWSER_TARGET_MESSAGE };
+});
+
 const AS_BAN = {
   selector: 'TSAsExpression:not([typeAnnotation.typeName.name="const"])',
   message: 'Type assertions (`as`) are forbidden; parse or narrow instead. `as const` is allowed.',
@@ -96,9 +157,21 @@ const HTTP_IMPORT_BANS = ['axios', 'ky', 'got'].map((name) => ({ name, message: 
 const CLIENT_CONSTRUCTION_BANS = [
   {
     name: '#core/client/index.js',
-    importNames: ['createApiClient'],
+    importNames: ['createApiClient', 'request'],
     message:
-      'createApiClient is bound once in apps/web/src/api.ts: import bound actions from api.ts, never construct a client.',
+      'createApiClient and request are bound once in apps/web/src/api.ts: import bound actions from api.ts, never construct a client.',
+  },
+  {
+    name: '#core/client/http.js',
+    importNames: ['createApiClient', 'request'],
+    message:
+      'createApiClient and request are bound once in apps/web/src/api.ts: import bound actions from api.ts, never construct a client.',
+  },
+  {
+    name: '#core/client/sign-in-clients.js',
+    importNames: ['createSignInClientApi'],
+    message:
+      'createSignInClientApi is bound once in apps/web/src/api.ts: import bound actions from api.ts, never construct a client.',
   },
   {
     name: '#adapters/auth/client-adapter.js',
@@ -143,6 +216,7 @@ const ISLAND_CORE_PORTABILITY_PATTERN = {
   message:
     'Island cores are portable and DOM-free: inject web dependencies outside core instead of using parent-relative imports.',
 };
+const AUTH_ADAPTER_EXTERNALS = ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'jose', 'node:crypto', 'pg', 'zod'];
 
 /**
  * Layer boundaries (PRD §3.2). `boundaries/element-types` denies everything by
@@ -275,10 +349,12 @@ export default tseslint.config(
         { type: 'app-server', pattern: 'apps/server/**', mode: 'full' },
         { type: 'web-story-module-test', pattern: 'apps/web/src/stories/stories.test.tsx', mode: 'full' },
         { type: 'visual-support', pattern: ['scripts/story-clock.ts', 'scripts/visual-request-policy.ts'], mode: 'full' },
+        { type: 'story-play-outcome', pattern: 'scripts/story-play-outcome.ts', mode: 'full' },
         { type: 'web-fixture', pattern: ['apps/web/src/stories/fixture-client.ts', 'apps/web/src/stories/fixture-key.ts'], mode: 'full' },
         { type: 'web-page-decorator', pattern: 'apps/web/src/stories/page-decorators.tsx', mode: 'full' },
         { type: 'web-fixture-api', pattern: 'apps/web/src/stories/api.fixtures.ts', mode: 'full' },
-        { type: 'web-main', pattern: 'apps/web/src/main.tsx', mode: 'full' },
+        { type: 'web-main-test', pattern: ['apps/web/src/app-router.test.tsx', 'apps/web/src/cross-surface-links.test.tsx'], mode: 'full' },
+        { type: 'web-main', pattern: ['apps/web/src/main.tsx', 'apps/web/src/app-router.tsx'], mode: 'full' },
         { type: 'web-api', pattern: 'apps/web/src/api.ts', mode: 'full' },
         { type: 'web-routes', pattern: 'apps/web/src/routes/**', mode: 'full' },
         {
@@ -314,6 +390,7 @@ export default tseslint.config(
         },
         { type: 'web-preferences', pattern: 'apps/web/src/EmailLanguageSwitcher*', mode: 'full' },
         { type: 'web-branding', pattern: 'apps/web/src/branding*', mode: 'full' },
+        { type: 'web-host-surfaces', pattern: 'apps/web/src/host-surfaces*', mode: 'full' },
         { type: 'app-web', pattern: 'apps/web/**', mode: 'full' },
         { type: 'app-cli', pattern: 'apps/cli/**', mode: 'full' },
         { type: 'config', pattern: '*.config.ts', mode: 'full' },
@@ -340,7 +417,7 @@ export default tseslint.config(
           default: 'disallow',
           message: '${file.type} is not allowed to import ${dependency.type} (see PRD §3.2)',
           rules: [
-            { from: ['web-page-decorator'], allow: ['core-contract', 'web-routes', 'visual-support', 'web-fixture', 'web-theme', 'web-i18n', 'web-ui', 'web-notifications', 'web-branding', 'web-features'] },
+            { from: ['web-page-decorator'], allow: ['core-contract', 'web-routes', 'visual-support', 'web-fixture', 'web-theme', 'web-i18n', 'web-ui', 'web-notifications', 'web-branding', 'web-host-surfaces', 'web-features'] },
             { from: ['visual-support'], allow: ['visual-support', 'core-client', 'core-contract'] },
             { from: ['web-fixture'], allow: ['visual-support', 'web-fixture', 'core-client', 'core-contract'] },
             { from: ['web-fixture-api'], allow: ['web-api', 'web-fixture'] },
@@ -451,6 +528,7 @@ export default tseslint.config(
                 'web-notifications',
                 'web-preferences',
                 'web-branding',
+                'web-host-surfaces',
                 'app-web',
                 'core-domain',
                 'core-contract',
@@ -489,6 +567,7 @@ export default tseslint.config(
                 'web-notifications',
                 'web-preferences',
                 'web-branding',
+                'web-host-surfaces',
                 'web-test',
                 'core-domain',
                 'core-contract',
@@ -496,10 +575,19 @@ export default tseslint.config(
               ],
             },
             {
+              from: ['web-main-test'],
+              allow: ['web-main', 'web-host-surfaces', 'web-i18n', 'web-theme', 'web-test', 'core-domain'],
+            },
+            {
+              from: ['web-host-surfaces'],
+              allow: ['web-host-surfaces', 'web-api', 'web-test', 'core-domain', 'core-contract', 'core-client'],
+            },
+            {
               from: ['web-notifications'],
               allow: [
                 'web-notifications',
                 'web-api',
+                'web-host-surfaces',
                 'web-ui',
                 'web-lib',
                 'web-theme',
@@ -579,7 +667,7 @@ export default tseslint.config(
           message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
           rules: [
             { from: ['web-story-module-test'], allow: ['node:fs', 'vite', 'vitest'] },
-            { from: ['web-fixture'], allow: ['zod'] },
+            { from: ['web-fixture', 'story-play-outcome'], allow: ['zod'] },
             { from: ['web-page-decorator'], allow: ['@storybook/react-vite', '@mui/material', '@tanstack/react-query', '@tanstack/react-router', 'react', 'zod'] },
             {
               from: ['core-domain', 'core-contract'],
@@ -599,7 +687,7 @@ export default tseslint.config(
             },
             {
               from: ['adapter-auth'],
-              allow: ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'node:crypto', 'pg', 'zod'],
+              allow: AUTH_ADAPTER_EXTERNALS,
             },
             {
               from: ['adapter-crypto'],
@@ -794,6 +882,14 @@ export default tseslint.config(
               ],
             },
             {
+              from: ['web-main-test'],
+              allow: ['@tanstack/react-router', '@testing-library/react', 'vitest'],
+            },
+            {
+              from: ['web-host-surfaces'],
+              allow: ['@tanstack/react-query', '@tanstack/react-router', '@testing-library/react', 'msw', 'react', 'vitest'],
+            },
+            {
               from: ['web-branding'],
               allow: [
                 '@mui/material',
@@ -865,7 +961,33 @@ export default tseslint.config(
     },
   },
   {
+    files: ['adapters/auth/host-control-dns.ts'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [{ from: ['adapter-auth'], allow: [...AUTH_ADAPTER_EXTERNALS, 'node:dns'] }],
+        },
+      ],
+    },
+  },
+  {
     files: ['adapters/auth/**/*.test.{ts,tsx}'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [{ from: ['adapter-auth'], allow: [...AUTH_ADAPTER_EXTERNALS, 'vitest'] }],
+        },
+      ],
+    },
+  },
+  {
+    files: ['adapters/auth/create-auth.ts'],
     rules: {
       'boundaries/external': [
         'error',
@@ -875,7 +997,7 @@ export default tseslint.config(
           rules: [
             {
               from: ['adapter-auth'],
-              allow: ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'node:crypto', 'pg', 'vitest', 'zod'],
+              allow: ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'node:async_hooks', 'node:crypto', 'pg', 'zod'],
             },
           ],
         },
@@ -1171,6 +1293,24 @@ export default tseslint.config(
     },
   },
   {
+    files: ['apps/web/src/features/checkout/InlineStripePayment.tsx'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [
+            {
+              from: ['web-features'],
+              allow: ['@mui/material', '@stripe/react-stripe-js', '@stripe/stripe-js', 'react'],
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ['apps/web/src/theme-mode.tsx'],
     rules: {
       'no-restricted-globals': ['error', ...HTTP_GLOBALS],
@@ -1273,6 +1413,59 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    files: BROWSER_FILES,
+    ignores: BROWSER_IGNORES,
+    rules: {
+      'no-restricted-properties': ['error', ...BROWSER_API_BANS],
+    },
+  },
+  {
+    files: BROWSER_SHARED_FILES,
+    ignores: BROWSER_IGNORES,
+    rules: {
+      'no-restricted-syntax': ['error', AS_BAN, AUTH_API_LITERAL_BAN, ...browserStaticSyntaxBans()],
+    },
+  },
+  {
+    files: ['apps/web/src/**/*.{ts,tsx}'],
+    ignores: BROWSER_IGNORES,
+    rules: {
+      'no-restricted-syntax': [
+        'error', AS_BAN, AUTH_API_LITERAL_BAN, ...REACT_API_BANS, ...QUERY_HOOK_BANS,
+        NEW_QUERY_CLIENT_BAN, QUERY_KEY_BAN, ...browserStaticSyntaxBans(),
+      ],
+    },
+  },
+  {
+    files: ['apps/web/src/query-client.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error', AS_BAN, AUTH_API_LITERAL_BAN, ...REACT_API_BANS, ...QUERY_HOOK_BANS,
+        QUERY_KEY_BAN, ...browserStaticSyntaxBans(),
+      ],
+    },
+  },
+  {
+    files: ['adapters/auth/{client-adapter,two-factor-challenge}.ts'],
+    rules: {
+      'no-restricted-syntax': ['error', AS_BAN, ...browserStaticSyntaxBans()],
+    },
+  },
+  ...SERVER_ONLY_BROWSER_EXPORTS.map((exception) => ({
+    files: [exception.file],
+    rules: {
+      'no-restricted-properties': ['error', ...BROWSER_API_BANS.filter((ban) => ban.property !== exception.property)],
+      'no-restricted-syntax': [
+        'error', AS_BAN, ...(exception.file.startsWith('adapters/auth/') ? [] : [AUTH_API_LITERAL_BAN]),
+        ...browserStaticSyntaxBans(exception),
+        {
+          selector: `:matches(MemberExpression${staticPropertySelector(exception.property)}, ObjectPattern > Property${staticPropertySelector(exception.property, 'key')}):not(VariableDeclarator[id.name="${exception.name}"] *)`,
+          message: BROWSER_TARGET_MESSAGE,
+        },
+      ],
+    },
+  })),
   {
     // The wide event is the log: no step-logging in the server request path.
     files: ['apps/server/**/*.ts'],

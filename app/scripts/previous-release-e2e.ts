@@ -194,6 +194,7 @@ const writeFixtures = async (api: Api) => {
     productId: product.id, email: buyer, termsAccepted: true,
     shipping: { rateId: 'locker', pickupPoint: { provider: 'inpost', code: locker }, phone: lockerPhone },
   } });
+  if (url === undefined) throw new Error('Expected a hosted checkout URL');
   const sessionId = new URL(url).pathname.slice(1);
   assert(sessionId.startsWith('cs_fake_'), 'Checkout did not return a fake Stripe session');
   const paymentIntentId = `pi_${randomUUID()}`;

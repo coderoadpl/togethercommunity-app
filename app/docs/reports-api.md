@@ -73,3 +73,6 @@ without `report:read` return 403. Invalid query parameters return 400. Reports
 share the existing API-key minute/day rate policy and PostgreSQL bucket storage
 (`M2M_TRANSACTIONAL_EMAIL_RATE_PER_MINUTE` and
 `M2M_TRANSACTIONAL_EMAIL_RATE_PER_DAY`); exhaustion returns 429 with `Retry-After`.
+A report that PostgreSQL ended because of a concurrent change returns 503
+`unavailable` with `Retry-After`; repeat the request
+([Answers to lock errors](data-atomicity.md#answers-to-lock-errors)).

@@ -3,12 +3,14 @@ import { Alert, Button } from '@mui/material';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import { actions } from '../../../api.js';
+import { useSurfaceLink } from '../../../host-surfaces.js';
 import { localizeError, useTranslations } from '../../../i18n/index.js';
 import { navigateFresh } from '../../../lib/navigation.js';
 import { useImpersonation } from '../viewer.js';
 
 export const ImpersonationBanner = ({ panelUrl = '/panel/members' }: { panelUrl?: string }) => {
   const t = useTranslations();
+  const panel = useSurfaceLink()(panelUrl) ?? panelUrl;
   const impersonation = useImpersonation();
   const wasActive = useRef(false);
   const banner = useRef<HTMLDivElement>(null);
@@ -32,7 +34,7 @@ export const ImpersonationBanner = ({ panelUrl = '/panel/members' }: { panelUrl?
   }, [expiresAt, queryClient]);
   const stop = useMutation({
     ...actions.stopImpersonation,
-    onSuccess: () => navigateFresh(panelUrl),
+    onSuccess: () => navigateFresh(panel),
   });
 
   if (impersonation === null) {
@@ -42,7 +44,7 @@ export const ImpersonationBanner = ({ panelUrl = '/panel/members' }: { panelUrl?
         severity="info"
         role="status"
         data-testid="impersonation-expired"
-        action={<Button color="inherit" size="small" href={panelUrl}>{t.shell.impersonationExit}</Button>}
+        action={<Button color="inherit" size="small" href={panel}>{t.shell.impersonationExit}</Button>}
       >
         {t.shell.impersonationExpired}
       </Alert>

@@ -123,6 +123,7 @@ export const runFurgonetkaSmoke = async ({ url, databaseUrl, productId, productC
     '--shipping-phone', phone, '--pickup-point-provider', 'furgonetka', '--pickup-point'];
   cliError(await cli([...pointCheckout, FAKE_FURGONETKA_POINT.code.toUpperCase()], 'buyer'), 'validation', 'wrong-case point');
   const checkout = cliOk(checkoutSessionOutputSchema, await cli([...pointCheckout, FAKE_FURGONETKA_POINT.code], 'buyer'), 'point checkout');
+  if (checkout.url === undefined) throw new Error('Expected a hosted checkout URL');
   const sessionUrl = new URL(checkout.url);
   assert(sessionUrl.origin === 'https://fake.checkout.local', 'checkout did not select the fake payment adapter');
   const sessionId = sessionUrl.pathname.slice(1);

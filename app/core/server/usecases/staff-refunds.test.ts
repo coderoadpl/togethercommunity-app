@@ -37,7 +37,14 @@ const staffRefunds: Pick<OrderStaffRefundRepository, 'platformCommittedCents' | 
   listByOrder: async () => [],
 };
 
-const preview = async (order: OrderListItem, input: { latest?: Order | null; current?: MemberSubscription | null; listed?: ProviderRefund[] } = {}) => {
+const laterOrder = recurringOrder({ id: 'order-3' });
+
+type PreviewInput = { latest?: Order | null; current?: MemberSubscription | null; listed?: ProviderRefund[]; missingReader?: 'orders' | 'subscriptions' | 'both' };
+
+const previewWithLookups = async (order: OrderListItem, input: PreviewInput = {}) => {
+  const lookups: [string, string][] = [];
+  const latest = input.latest === undefined ? order : input.latest;
+  const current = input.current === undefined ? subscription() : input.current;
   const result = await previewStaffRefund(owner, order.id, {
     orderDetails: { findById: async (tenantId, orderId) => (tenantId === order.tenantId && orderId === order.id ? order : null) },
     staffRefunds: {
@@ -50,12 +57,28 @@ const preview = async (order: OrderListItem, input: { latest?: Order | null; cur
       shipAnyway: async () => { throw new Error('Not used'); },
     },
     payment: { listRefunds: async () => ok(input.listed ?? []) },
-    subscriptionOrders: { findLatestSubscriptionOrder: async () => (input.latest === undefined ? order : input.latest) },
-    subscriptions: { findByProviderSubscriptionId: async () => (input.current === undefined ? subscription() : input.current) },
+    ...(input.missingReader === 'orders' || input.missingReader === 'both' ? {} : {
+      subscriptionOrders: {
+        findLatestSubscriptionOrder: async (tenantId: string, providerSubscriptionId: string) => {
+          lookups.push([tenantId, providerSubscriptionId]);
+          return latest?.tenantId === tenantId ? latest : null;
+        },
+      },
+    }),
+    ...(input.missingReader === 'subscriptions' || input.missingReader === 'both' ? {} : {
+      subscriptions: {
+        findByProviderSubscriptionId: async (tenantId: string, providerSubscriptionId: string) => {
+          lookups.push([tenantId, providerSubscriptionId]);
+          return current?.tenantId === tenantId ? current : null;
+        },
+      },
+    }),
   });
   if (!result.ok) throw new Error(result.error.message);
-  return result.value;
+  return { value: result.value, lookups };
 };
+
+const preview = async (order: OrderListItem, input: PreviewInput = {}) => (await previewWithLookups(order, input)).value;
 
 it('keeps the fixed EUR order currency and minor-unit remainder in a refund preview', async () => {
   expect(await preview(recurringOrder({ kind: 'one_time', currency: 'EUR', amountCents: 1500 }), {
@@ -65,17 +88,99 @@ it('keeps the fixed EUR order currency and minor-unit remainder in a refund prev
 
 describe('staff refund preview', () => {
   it('says a full refund of the latest invoice of a running subscription also cancels the subscription, as the refund webhook does', async () => {
-    expect(await preview(recurringOrder())).toMatchObject({ refundable: true, cancelsSubscription: true });
+    expect(await preview(recurringOrder())).toMatchObject({ refundable: true, cancelsSubscription: true, leavesSubscriptionRunning: false });
+  });
+
+  it.each([
+    ['an earlier invoice of an active subscription', recurringOrder(), { latest: laterOrder }],
+    ['an earlier invoice of a past due subscription', recurringOrder(), { latest: laterOrder, current: subscription({ status: 'past_due' }) }],
+    ['an order without an invoice id, which the refund webhook never cancels for', recurringOrder({ providerObjectIds: { paymentIntent: 'pi_2', subscription: 'sub_1' } }), {}],
+    ['no latest order', recurringOrder(), { latest: null }],
+    ['a failed latest payment', recurringOrder(), { latest: recurringOrder({ id: 'order-3', status: 'failed' }), current: subscription({ status: 'past_due' }) }],
+    ['an already refunded latest payment', recurringOrder(), { latest: recurringOrder({ id: 'order-3', status: 'refunded' }) }],
+    ['a latest payment without an invoice id', recurringOrder(), { latest: recurringOrder({ id: 'order-3', providerObjectIds: { subscription: 'sub_1' } }) }],
+    ['a past due subscription set to cancel at period end', recurringOrder(), { latest: laterOrder, current: subscription({ status: 'past_due', cancelAtPeriodEnd: true }) }],
+  ] as const)('says a full refund leaves the subscription running for %s', async (_name, order, input) => {
+    expect(await preview(order, input)).toMatchObject({ refundable: true, cancelsSubscription: false, leavesSubscriptionRunning: true, subscriptionUnverified: false });
+  });
+
+  it('still says a full refund of the latest invoice cancels a subscription set to end at its period end', async () => {
+    expect(await preview(recurringOrder(), { current: subscription({ cancelAtPeriodEnd: true }) })).toMatchObject({ cancelsSubscription: true, leavesSubscriptionRunning: false });
+  });
+
+  it('never reads or reports the subscription of another workspace', async () => {
+    const foreignTenants = { latest: recurringOrder({ id: 'order-3', tenantId: 'tenant-b' }), current: subscription({ tenantId: 'tenant-b' }) };
+    const { lookups, value } = await previewWithLookups(recurringOrder(), foreignTenants);
+    expect(value).toMatchObject({ cancelsSubscription: false, leavesSubscriptionRunning: false, subscriptionUnverified: true, orderStatusUnverified: true });
+    expect(lookups).toStrictEqual([['tenant-a', 'sub_1'], ['tenant-a', 'sub_1']]);
   });
 
   it.each([
     ['a one-time order', recurringOrder({ kind: 'one_time' }), {}],
-    ['an earlier invoice of the subscription', recurringOrder(), { latest: recurringOrder({ id: 'order-3' }) }],
+    ['a one-time order that is not the latest', recurringOrder({ kind: 'one_time' }), { latest: laterOrder }],
+    ['a recurring order without a subscription id', recurringOrder({ providerObjectIds: { paymentIntent: 'pi_2', invoice: 'in_2' } }), { latest: laterOrder }],
     ['a subscription already canceled', recurringOrder(), { current: subscription({ status: 'canceled' }) }],
-    ['a subscription the platform does not know', recurringOrder(), { current: null }],
-    ['a subscription of the other payment mode', recurringOrder(), { current: subscription({ mode: 'test' }) }],
+    ['an earlier invoice of a canceled subscription', recurringOrder(), { latest: laterOrder, current: subscription({ status: 'canceled' }) }],
+    ['an earlier invoice of a subscription that ends at its period end', recurringOrder(), { latest: laterOrder, current: subscription({ cancelAtPeriodEnd: true }) }],
   ] as const)('says nothing about the subscription for %s', async (_name, order, input) => {
-    expect(await preview(order, input)).toMatchObject({ cancelsSubscription: false });
+    expect(await preview(order, input)).toMatchObject({ cancelsSubscription: false, leavesSubscriptionRunning: false, subscriptionUnverified: false });
+  });
+
+  it.each([
+    ['an unknown subscription', { current: null }],
+    ['a subscription stored in the other mode', { current: subscription({ mode: 'test' }) }],
+    ['an earlier invoice of a subscription stored in the other mode', { latest: laterOrder, current: subscription({ mode: 'test' }) }],
+    ['a missing order reader', { missingReader: 'orders' }],
+    ['a missing subscription reader', { missingReader: 'subscriptions' }],
+    ['both missing readers', { missingReader: 'both' }],
+  ] as const)('reports an unchecked subscription, never a known running one, for %s', async (_name, input) => {
+    expect(await preview(recurringOrder(), input)).toMatchObject({ cancelsSubscription: false, leavesSubscriptionRunning: false, subscriptionUnverified: true, orderStatusUnverified: true });
+  });
+
+  it.each([
+    { status: 'active', cancelAtPeriodEnd: false },
+    { status: 'active', cancelAtPeriodEnd: true },
+    { status: 'past_due', cancelAtPeriodEnd: false },
+    { status: 'past_due', cancelAtPeriodEnd: true },
+  ] as const)('preserves the legacy running warning with an other-mode latest order for $status / period-end $cancelAtPeriodEnd', async ({ status, cancelAtPeriodEnd }) => {
+    const { cancelsSubscription, leavesSubscriptionRunning, subscriptionUnverified, orderStatusUnverified } = await preview(recurringOrder(), {
+      current: subscription({ status, cancelAtPeriodEnd }), latest: recurringOrder({ id: 'order-3', mode: 'test' }),
+    });
+    expect({ cancelsSubscription, leavesSubscriptionRunning, subscriptionUnverified, orderStatusUnverified }).toStrictEqual({
+      cancelsSubscription: false, leavesSubscriptionRunning: !cancelAtPeriodEnd, subscriptionUnverified: true, orderStatusUnverified: true,
+    });
+  });
+
+  it('never loses a legacy warning or adds a cancellation promise across preview branches', async () => {
+    const orders = [recurringOrder(), recurringOrder({ kind: 'one_time' }), recurringOrder({ providerObjectIds: { paymentIntent: 'pi_2' } }),
+      recurringOrder({ providerObjectIds: { paymentIntent: 'pi_2', subscription: 'sub_1' } }), recurringOrder({ mode: 'test' })];
+    const currents = [null, ...(['active', 'past_due', 'canceled'] as const).flatMap((status) =>
+      (['live', 'test'] as const).flatMap((mode) => [false, true].map((cancelAtPeriodEnd) => subscription({ status, mode, cancelAtPeriodEnd }))))];
+    const readers = [undefined, 'orders', 'subscriptions', 'both'] as const;
+    let checked = 0;
+    for (const order of orders) {
+      for (const latest of [null, order, laterOrder, recurringOrder({ id: 'order-3', mode: 'test' })]) {
+        for (const current of currents) {
+          for (const missingReader of readers) {
+            const knowsSubscription = order.kind === 'recurring' && order.providerObjectIds['subscription'] !== undefined && missingReader === undefined
+              && current !== null && current.mode === order.mode && current.status !== 'canceled';
+            const legacyCancels = knowsSubscription && order.providerObjectIds['invoice'] !== undefined && latest?.id === order.id;
+            const legacyWarns = knowsSubscription && !legacyCancels && current?.cancelAtPeriodEnd === false;
+            const actual = await preview(order, { latest, current, ...(missingReader === undefined ? {} : { missingReader }) });
+            expect(actual.cancelsSubscription && !legacyCancels).toBe(false);
+            expect(legacyWarns && !actual.leavesSubscriptionRunning).toBe(false);
+            checked += 1;
+          }
+        }
+      }
+    }
+    expect(checked).toBe(1040);
+  });
+
+  it('keeps a known canceled subscription separate from an unchecked order status when the latest order has another mode', async () => {
+    expect(await preview(recurringOrder(), { current: subscription({ status: 'canceled' }), latest: recurringOrder({ mode: 'test' }) })).toMatchObject({
+      cancelsSubscription: false, leavesSubscriptionRunning: false, subscriptionUnverified: false, orderStatusUnverified: true,
+    });
   });
 
   it.each([

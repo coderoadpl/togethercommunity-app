@@ -33,6 +33,8 @@ const twoFactorEnrollmentSchema = z.object({
 
 const backupCodesSchema = z.object({ backupCodes: z.array(z.string()) });
 
+const passkeyUsabilitySchema = z.object({ usable: z.boolean().catch(true) });
+
 const authSessionSchema = z.object({
   token: z.string().nullable().optional(),
   twoFactorRedirect: z.boolean().optional(),
@@ -273,12 +275,17 @@ export const createBetterAuthClientAdapter = (baseUrl: string, headers?: Record<
     plugins: [magicLinkClient(), passkeyClient(), twoFactorClient()],
   });
 
-  const verifyPasskeyPassword = async (password: string) => {
-    const response = await client.$fetch('/verify-password', {
-      method: 'POST',
-      body: { password },
-    });
-    return toResult(undefined, response.error);
+  const verifyPassword = async (password: string) => {
+    try {
+      const response = await client.$fetch('/verify-password', {
+        method: 'POST',
+        body: { password },
+        redirect: 'error',
+      });
+      return toResult(undefined, response.error);
+    } catch (cause) {
+      return err(appError('internal', `Network error verifying password: ${String(cause)}`));
+    }
   };
 
   return {
@@ -325,9 +332,10 @@ export const createBetterAuthClientAdapter = (baseUrl: string, headers?: Record<
       toResult(readAuthSession(null), (await client.resetPassword({ newPassword, token })).error),
     changePassword: async (input) =>
       toResult(undefined, (await client.changePassword(input)).error),
+    verifyPassword,
     signOut: async () => toResult(undefined, (await client.signOut()).error),
     registerPasskey: async ({ name, password }) => {
-      const verified = await verifyPasskeyPassword(password);
+      const verified = await verifyPassword(password);
       if (!verified.ok) return verified;
       return toResult(undefined, (await client.passkey.addPasskey({ name })).error);
     },
@@ -338,10 +346,11 @@ export const createBetterAuthClientAdapter = (baseUrl: string, headers?: Record<
         id: row.id,
         name: row.name ?? '',
         createdAt: new Date(row.createdAt).toISOString(),
+        usable: passkeyUsabilitySchema.parse(row).usable,
       })));
     },
     removePasskey: async ({ id, password }) => {
-      const verified = await verifyPasskeyPassword(password);
+      const verified = await verifyPassword(password);
       if (!verified.ok) return verified;
       return toResult(undefined, (await client.passkey.deletePasskey({ id })).error);
     },
@@ -638,6 +647,7 @@ export const createCliAuthAdapter = (
     requestPasswordReset: (input) => postCliPasswordReset(endpoint, input),
     resetPassword: (input) => postCliResetPassword(endpoint, input),
     changePassword: (input) => postCliChangePassword(endpoint, input, token(), onToken),
+    verifyPassword: async () => err(notSupportedInCli),
     signOut: async () => {
       const currentToken = token();
       return currentToken === null ? ok(undefined) : postCliSignOut(endpoint, currentToken);

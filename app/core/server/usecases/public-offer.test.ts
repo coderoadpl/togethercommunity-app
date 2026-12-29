@@ -581,8 +581,7 @@ describe('getPublicOffer', () => {
         updatedAt: '2026-07-01T00:00:00.000Z',
       }),
       list: async () => [],
-      update: async () => null,
-      appendVersion: async () => undefined,
+      update: async () => { throw new Error('Unexpected consent definition update'); },
       listVersions: async () => [
         {
           id: 'version-1',
@@ -650,8 +649,7 @@ describe('getPublicOffer', () => {
       }),
       list: async () => [],
       create: async () => undefined,
-      update: async () => null,
-      appendVersion: async () => undefined,
+      update: async () => { throw new Error('Unexpected consent definition update'); },
       listVersions: async () => [{
         id: 'definition-version-hosted',
         tenantId: 't-acme',
@@ -753,8 +751,7 @@ describe('a product sold only through sales links', () => {
       createdAt: '2026-07-01T00:00:00.000Z', updatedAt: '2026-07-01T00:00:00.000Z',
     }),
     list: async () => [],
-    update: async () => null,
-    appendVersion: async () => undefined,
+    update: async () => { throw new Error('Unexpected consent definition update'); },
     listVersions: async () => [{
       id: 'version-1', tenantId: tenant.id, definitionId: 'definition-news', version: 1, label: 'News from the workshop',
       documentVersionRef: { mode: 'url', url: 'https://acme.test/news-v1' }, createdAt: '2026-07-01T00:00:00.000Z', createdBy: null,
@@ -794,5 +791,275 @@ describe('a product sold only through sales links', () => {
     const hidden = { ...linkOnly('private'), checkoutConsentDefinitionIds: ['definition-news'] };
     const result = await getPublicOffer(tenant, offerDeps([hidden]), hidden.id, 'sales_link');
     expect(result).toMatchObject({ ok: true, value: { products: [{ id: hidden.id, marketingConsents: [{ definitionId: 'definition-news', label: 'News from the workshop' }] }] } });
+  });
+
+  it('deduplicates checkout consent and hosted document lookups across products', async () => {
+    let definitionReads = 0;
+    let versionReads = 0;
+    let documentReads = 0;
+    const hostedDefinitions: ConsentDefinitionRepository = {
+      ...consentDefinitions,
+      findById: async (_tenantId, id) => {
+        definitionReads += 1;
+        return {
+          id, tenantId: tenant.id, key: id, kind: 'optional_marketing', channel: 'email', doubleOptIn: false,
+          documentRef: { mode: 'hosted', documentId: 'doc-1' }, status: 'active',
+          createdAt: '2026-07-01T00:00:00.000Z', updatedAt: '2026-07-01T00:00:00.000Z',
+        };
+      },
+      listVersions: async (_tenantId, definitionId) => {
+        versionReads += 1;
+        return [{
+          id: `v-${definitionId}`, tenantId: tenant.id, definitionId, version: 1, label: `Label ${definitionId}`,
+          documentVersionRef: { mode: 'hosted', documentVersionId: 'doc-v1' }, createdAt: '2026-07-01T00:00:00.000Z', createdBy: null,
+        }];
+      },
+    };
+    const products = ['p1', 'p2', 'p3', 'p4'].map((id) => ({
+      ...product(id, tenant.id, true),
+      checkoutConsentDefinitionIds: ['def-a', 'def-b'],
+    }));
+    const result = await getPublicOffer(tenant, {
+      ...offerDeps(products),
+      definitions: hostedDefinitions,
+      documents: {
+        findPublishedVersionById: async () => {
+          documentReads += 1;
+          return {
+            document: { id: 'doc-1', tenantId: tenant.id, slug: 'privacy', title: 'Privacy', status: 'published', createdAt: '2026-07-01T00:00:00.000Z', updatedAt: '2026-07-01T00:00:00.000Z' },
+            version: { id: 'doc-v1', tenantId: tenant.id, documentId: 'doc-1', version: 2, content: 'text', publishedAt: '2026-07-01T00:00:00.000Z', createdAt: '2026-07-01T00:00:00.000Z', createdBy: null },
+          };
+        },
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect(definitionReads).toBe(2);
+    expect(versionReads).toBe(2);
+    expect(documentReads).toBe(1);
+    if (result.ok) {
+      expect(result.value.products).toHaveLength(4);
+      for (const entry of result.value.products) {
+        expect(entry.marketingConsents).toEqual([
+          { definitionId: 'def-a', label: 'Label def-a', doubleOptIn: false, documentUrl: '/legal/privacy/v/2' },
+          { definitionId: 'def-b', label: 'Label def-b', doubleOptIn: false, documentUrl: '/legal/privacy/v/2' },
+        ]);
+      }
+    }
+  });
+
+  it('skips preview lesson and course queries when includePreviewLessons is false', async () => {
+    let previewReads = 0;
+    let courseReads = 0;
+    const result = await getPublicOffer(
+      tenant,
+      {
+        ...offerDeps([product('p1', tenant.id, true)]),
+        courses: { list: async () => { courseReads += 1; return []; } },
+        lessons: { listPreviews: async () => { previewReads += 1; return []; } },
+      },
+      undefined,
+      'standalone',
+      { includePreviewLessons: false },
+    );
+    expect(result.ok).toBe(true);
+    expect(previewReads).toBe(0);
+    expect(courseReads).toBe(0);
+  });
+});
+
+describe('checkout consents resolved once per offer', () => {
+  const other: Tenant = { ...tenant, id: 't-globex', slug: 'globex', name: 'Globex' };
+  const at = '2026-07-01T00:00:00.000Z';
+  const stored = [
+    { tenantId: tenant.id, id: 'def-url', status: 'active' as const, kind: 'optional_marketing' as const, doubleOptIn: false },
+    { tenantId: tenant.id, id: 'def-hosted', status: 'active' as const, kind: 'optional_marketing' as const, doubleOptIn: true },
+    { tenantId: tenant.id, id: 'def-unpublished', status: 'active' as const, kind: 'optional_marketing' as const, doubleOptIn: false },
+    { tenantId: tenant.id, id: 'def-archived', status: 'archived' as const, kind: 'optional_marketing' as const, doubleOptIn: false },
+    { tenantId: tenant.id, id: 'def-terms', status: 'active' as const, kind: 'required_terms' as const, doubleOptIn: false },
+    { tenantId: other.id, id: 'def-foreign', status: 'active' as const, kind: 'optional_marketing' as const, doubleOptIn: false },
+  ];
+  const tenantsRead = new Set<string>();
+  const definitions: ConsentDefinitionRepository = {
+    create: async () => undefined,
+    list: async () => [],
+    update: async () => { throw new Error('Unexpected consent definition update'); },
+    findById: async (tenantId, id) => {
+      tenantsRead.add(tenantId);
+      const found = stored.find((entry) => entry.tenantId === tenantId && entry.id === id);
+      return found === undefined ? null : {
+        ...found, key: found.id, channel: 'email', documentRef: { mode: 'url', url: `https://acme.test/${found.id}` }, createdAt: at, updatedAt: at,
+      };
+    },
+    listVersions: async (tenantId, definitionId) => {
+      tenantsRead.add(tenantId);
+      return [1, 2].map((version) => ({
+        id: `${definitionId}-v${String(version)}`, tenantId, definitionId, version, label: `${definitionId} wording ${String(version)}`,
+        documentVersionRef: definitionId === 'def-hosted'
+          ? { mode: 'hosted' as const, documentVersionId: 'doc-v1' }
+          : definitionId === 'def-unpublished'
+            ? { mode: 'hosted' as const, documentVersionId: 'doc-draft' }
+            : { mode: 'url' as const, url: `https://acme.test/${definitionId}/v${String(version)}` },
+        createdAt: at, createdBy: null,
+      }));
+    },
+  };
+  const documents = {
+    findPublishedVersionById: async (tenantId: string, versionId: string) => {
+      tenantsRead.add(tenantId);
+      return tenantId === tenant.id && versionId === 'doc-v1' ? {
+        document: { id: 'doc-1', tenantId, slug: 'privacy policy', title: 'Privacy', status: 'published' as const, createdAt: at, updatedAt: at },
+        version: { id: 'doc-v1', tenantId, documentId: 'doc-1', version: 4, content: 'text', publishedAt: at, createdAt: at, createdBy: null },
+      } : null;
+    },
+  };
+  const catalogue: Product[] = [
+    { ...product('first', tenant.id, true), checkoutConsentDefinitionIds: ['def-url', 'def-hosted', 'def-url'] },
+    { ...product('second', tenant.id, true), checkoutConsentDefinitionIds: ['def-unpublished', 'def-archived', 'def-terms', 'def-missing', 'def-foreign', 'def-hosted'] },
+    { ...product('third', tenant.id, true) },
+    { ...product('theirs', other.id, true), checkoutConsentDefinitionIds: ['def-foreign', 'def-url'] },
+  ];
+  const offerDeps = () => ({
+    products: fakeProducts(catalogue), prices: noPrices, lessons: noLessons, courses: noCourses, tenants: fakeTenants(), definitions, documents,
+  });
+
+  it('keeps each product own order, repeats, latest wording and document address', async () => {
+    const result = await getPublicOffer(tenant, offerDeps());
+    if (!result.ok) throw new Error('offer failed');
+    expect(result.value.products.map((entry) => [entry.id, entry.marketingConsents])).toEqual([
+      ['first', [
+        { definitionId: 'def-url', label: 'def-url wording 2', doubleOptIn: false, documentUrl: 'https://acme.test/def-url/v2' },
+        { definitionId: 'def-hosted', label: 'def-hosted wording 2', doubleOptIn: true, documentUrl: '/legal/privacy%20policy/v/4' },
+        { definitionId: 'def-url', label: 'def-url wording 2', doubleOptIn: false, documentUrl: 'https://acme.test/def-url/v2' },
+      ]],
+      ['second', [
+        { definitionId: 'def-unpublished', label: 'def-unpublished wording 2', doubleOptIn: false, documentUrl: null },
+        { definitionId: 'def-hosted', label: 'def-hosted wording 2', doubleOptIn: true, documentUrl: '/legal/privacy%20policy/v/4' },
+      ]],
+      ['third', []],
+    ]);
+  });
+
+  it('reads only the requested workspace and never resolves another workspace definition', async () => {
+    tenantsRead.clear();
+    const own = await getPublicOffer(tenant, offerDeps(), ['first', 'second', 'theirs'], 'sales_link');
+    expect([...tenantsRead]).toEqual([tenant.id]);
+    expect(own.ok && own.value.products.map((entry) => entry.id)).toEqual(['first', 'second']);
+    expect(JSON.stringify(own)).not.toContain('def-foreign');
+    tenantsRead.clear();
+    const theirs = await getPublicOffer(other, offerDeps());
+    expect([...tenantsRead]).toEqual([other.id]);
+    expect(theirs.ok && theirs.value.products.map((entry) => [entry.id, entry.marketingConsents.map((consent) => consent.definitionId)])).toEqual([['theirs', ['def-foreign']]]);
+  });
+
+  it('resolves many consents a few at a time, in product order and only in the requested workspace', async () => {
+    const count = 12;
+    const ids = Array.from({ length: count }, (_value, index) => `def-${String(index)}`);
+    const readsByKind = { definition: 0, version: 0, document: 0 };
+    const workspaces = new Set<string>();
+    let inFlight = 0;
+    let peak = 0;
+    const delayed = async <T>(kind: keyof typeof readsByKind, tenantId: string, id: string, value: T): Promise<T> => {
+      readsByKind[kind] += 1;
+      workspaces.add(tenantId);
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, count - Number(id.split('-').at(-1))));
+      inFlight -= 1;
+      return value;
+    };
+    const slowDefinitions: ConsentDefinitionRepository = {
+      ...definitions,
+      findById: (tenantId, id) => delayed('definition', tenantId, id, {
+        id, tenantId, key: id, kind: 'optional_marketing', channel: 'email', doubleOptIn: false, status: 'active',
+        documentRef: { mode: 'hosted', documentId: `doc-${id}` }, createdAt: at, updatedAt: at,
+      }),
+      listVersions: (tenantId, definitionId) => delayed('version', tenantId, definitionId, [{
+        id: `${definitionId}-v1`, tenantId, definitionId, version: 1, label: `Wording ${definitionId}`,
+        documentVersionRef: { mode: 'hosted', documentVersionId: `version-${definitionId}` }, createdAt: at, createdBy: null,
+      }]),
+    };
+    const slowDocuments = {
+      findPublishedVersionById: (tenantId: string, versionId: string) => delayed('document', tenantId, versionId, {
+        document: { id: `doc-${versionId}`, tenantId, slug: versionId, title: 'Privacy', status: 'published' as const, createdAt: at, updatedAt: at },
+        version: { id: versionId, tenantId, documentId: `doc-${versionId}`, version: 1, content: 'text', publishedAt: at, createdAt: at, createdBy: null },
+      }),
+    };
+    const result = await getPublicOffer(tenant, {
+      ...offerDeps(), definitions: slowDefinitions, documents: slowDocuments,
+      products: fakeProducts([{ ...product('many', tenant.id, true), checkoutConsentDefinitionIds: ids }]),
+    });
+    expect(result.ok && result.value.products[0]?.marketingConsents.map((consent) => [consent.definitionId, consent.documentUrl])).toEqual(
+      ids.map((id) => [id, `/legal/version-${id}/v/1`]),
+    );
+    expect(readsByKind).toEqual({ definition: count, version: count, document: count });
+    expect([...workspaces]).toEqual([tenant.id]);
+    expect(peak).toBeLessThanOrEqual(2);
+  });
+
+  it('returns no consents without the marketing module', async () => {
+    const { products, prices, lessons, courses, tenants } = offerDeps();
+    const result = await getPublicOffer(tenant, { products, prices, lessons, courses, tenants });
+    expect(result.ok && result.value.products.map((entry) => entry.marketingConsents)).toEqual([[], [], []]);
+  });
+});
+
+describe('offer read with products and stock handed over by the route', () => {
+  const variant = (id: string, label: string, over: Partial<Product> = {}): Product => ({
+    ...product(id, tenant.id, true, 'physical'), variantGroup: 'stand', variantLabel: label, ...over,
+  });
+  const catalogue = [
+    variant('black', 'Black'), variant('green', 'Green'), variant('white', 'White', { salesChannel: 'sales_links_only' }),
+    product('plain', tenant.id, true, 'physical'), { ...product('unlisted', tenant.id, true, 'physical'), visibility: 'unlisted' as const },
+  ];
+  const world = () => {
+    const stock = createStockRepositoryFake();
+    stock.track(tenant.id, 'black', 0);
+    stock.track(tenant.id, 'green', 2);
+    stock.track(tenant.id, 'white', 7);
+    stock.track(tenant.id, 'plain', 3);
+    return { stock, deps: { products: fakeProducts(catalogue), prices: noPrices, lessons: noLessons, courses: noCourses, tenants: fakeTenants(), stock: stock.repository } };
+  };
+
+  it.each([undefined, 'black', 'physical-green', 'plain', 'unlisted', 'white', 'unknown'])('answers reference %s exactly like its own read', async (ref) => {
+    const expected = await getPublicOffer(tenant, world().deps, ref);
+    const { stock, deps } = world();
+    const publishedProducts = await deps.products.listPublishedByTenant(tenant.id);
+    for (const stockIds of [['black', 'green', 'plain', 'unlisted'], ['black', 'green', 'plain', 'unlisted', 'white']]) {
+      const handed = await getPublicOffer(tenant, deps, ref, 'standalone', {
+        prefetched: { tenantId: tenant.id, publishedProducts, stockLevels: await stock.repository.listByProducts(tenant.id, stockIds), stockProductIds: new Set(stockIds) },
+      });
+      expect(handed).toEqual(expected);
+    }
+    const notCovering = await getPublicOffer(tenant, deps, ref, 'standalone', {
+      prefetched: { tenantId: tenant.id, publishedProducts, stockLevels: [], stockProductIds: new Set(['white']) },
+    });
+    expect(notCovering).toEqual(expected);
+  });
+
+  it('ignores products and stock handed over for another workspace', async () => {
+    const { deps } = world();
+    const expected = await getPublicOffer(tenant, deps);
+    const handed = await getPublicOffer(tenant, deps, undefined, 'standalone', {
+      prefetched: {
+        tenantId: 't-other',
+        publishedProducts: [product('theirs', 't-other', true, 'physical')],
+        stockLevels: [],
+        stockProductIds: new Set(['theirs', 'black', 'green', 'plain']),
+      },
+    });
+    expect(handed).toEqual(expected);
+  });
+
+  it('without preview lessons changes only the preview list', async () => {
+    const withPreviews = {
+      ...world().deps,
+      courses: fakeCourses([course('c-open', true)]),
+      lessons: { listPreviews: async () => [{ id: 'l1', name: 'Free lesson', courseId: 'c-open' }] },
+    };
+    const full = await getPublicOffer(tenant, withPreviews);
+    const trimmed = await getPublicOffer(tenant, withPreviews, undefined, 'standalone', { includePreviewLessons: false });
+    if (!full.ok || !trimmed.ok) throw new Error('offer failed');
+    expect(full.value.previewLessons).toEqual([{ id: 'l1', name: 'Free lesson', courseId: 'c-open' }]);
+    expect(trimmed.value).toEqual({ ...full.value, previewLessons: [] });
   });
 });

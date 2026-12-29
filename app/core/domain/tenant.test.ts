@@ -6,6 +6,7 @@ import {
   isMemberTombstone,
   isReservedTenantSlug,
   memberTombstone,
+  mergeSignInNotice,
   resolveInvoiceVat,
   resolveTenantLogo,
   resolveTenantSocial,
@@ -136,6 +137,25 @@ describe('updateTenantSettingsInputSchema', () => {
     expect(updateTenantSettingsInputSchema.safeParse({ bunnyStreamCdnHostname: 'vz-demo.b-cdn.net' }).success).toBe(true);
     expect(updateTenantSettingsInputSchema.safeParse({ bunnyStreamCdnHostname: 'https://vz-demo.b-cdn.net' }).success).toBe(false);
     expect(updateTenantSettingsInputSchema.safeParse({ bunnyStreamCdnHostname: 'vz-demo.b-cdn.net/path' }).success).toBe(false);
+  });
+
+  it('leaves missing cross-border VAT fields missing and refuses an edit without a known field', () => {
+    const complete = { enabled: true, destinationTaxationChosen: false, ossRegistered: false, courseSupplyClassification: 'electronic_service', vatUeRegistered: true };
+    const parsed = (crossBorderVat: unknown) => updateTenantSettingsInputSchema.safeParse({ crossBorderVat });
+    expect(parsed({ vatUeRegistered: true })).toEqual({ success: true, data: { crossBorderVat: { vatUeRegistered: true } } });
+    expect(parsed({ ...complete, note: 'ignored' })).toEqual({ success: true, data: { crossBorderVat: complete } });
+    expect(parsed(null)).toEqual({ success: true, data: { crossBorderVat: null } });
+    const refusal = (crossBorderVat: unknown) => parsed(crossBorderVat).error?.flatten().fieldErrors.crossBorderVat;
+    for (const edit of [{}, { ossRegistered: undefined }, { ossRegistered: null }, { ossRegistered: 'yes' }]) {
+      expect(refusal(edit)).toEqual([expect.stringContaining('Send at least one valid field')]);
+    }
+    expect(refusal({ enabled: true, ossRegistred: true })).toEqual([expect.stringContaining("'ossRegistred'")]);
+  });
+
+  it('leaves missing seller fields missing', () => {
+    for (const edit of [{ invoiceSellerAddress: 'Example Street 2' }, { invoiceVatMode: 'exempt' }, { billingPortalUrl: null }]) {
+      expect(updateTenantSettingsInputSchema.parse(edit)).toStrictEqual(edit);
+    }
   });
 
   it('accepts supported domestic VAT rates and rejects arbitrary rates', () => {
@@ -363,6 +383,21 @@ describe('sign-in notice settings', () => {
     expect(updateTenantSettingsInputSchema.parse({ signInNotice: { enabled: true, text: '  First line\nSecond line  ' } }).signInNotice)
       .toEqual({ enabled: true, text: 'First line\nSecond line' });
     expect(updateTenantSettingsInputSchema.safeParse({ signInNotice: { enabled: true, text: 'a'.repeat(601) } }).success).toBe(false);
+  });
+  it('leaves a missing field missing and refuses an edit without a known field', () => {
+    const parsed = (signInNotice: unknown) => updateTenantSettingsInputSchema.safeParse({ signInNotice });
+    expect(parsed({ text: ' Welcome ' })).toEqual({ success: true, data: { signInNotice: { text: 'Welcome' } } });
+    expect(parsed({ enabled: true, text: 'Welcome', note: 'ignored' })).toEqual({ success: true, data: { signInNotice: { enabled: true, text: 'Welcome' } } });
+    for (const edit of [null, {}, { enabled: undefined }, { enabled: 'yes' }]) {
+      expect(parsed(edit).error?.flatten().fieldErrors.signInNotice).toEqual(['Send at least one valid field of: enabled, text']);
+    }
+    expect(parsed({ enabled: true, txt: 'Welcome' }).error?.flatten().fieldErrors.signInNotice).toEqual([expect.stringContaining("'txt'")]);
+  });
+  it('keeps the stored value of a field missing from the edit', () => {
+    const stored = { enabled: true, text: 'Welcome' };
+    expect(mergeSignInNotice(stored, { enabled: false })).toEqual({ enabled: false, text: 'Welcome' });
+    expect(mergeSignInNotice(stored, { text: '' })).toEqual({ enabled: true, text: '' });
+    expect(mergeSignInNotice(stored, { enabled: false, text: 'Closed' })).toEqual({ enabled: false, text: 'Closed' });
   });
 });
 

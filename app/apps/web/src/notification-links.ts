@@ -1,7 +1,8 @@
-import { useNavigate } from '@tanstack/react-router';
+import { defaultStringifySearch } from '@tanstack/react-router';
 
 import { changeProposalNotificationFacts, type Notification } from '#core/domain/index.js';
 
+import { useSurfaceNavigate } from './host-surfaces.js';
 import { translateDeletedContent } from './i18n/deleted-content.js';
 import type { Messages } from './i18n/index.js';
 
@@ -119,36 +120,25 @@ export const notificationTitleParts = (
   return { before: sentence.slice(0, slot), subject, after: sentence.slice(slot + 1) };
 };
 
+const segment = encodeURIComponent;
+
+const notificationPath = (target: NotificationTarget): string | null => {
+  if (target.kind === 'space-thread') return `/community/${segment(target.spaceId)}/posts/${segment(target.postId)}`;
+  if (target.kind === 'lesson-thread') {
+    return `/my/courses/${segment(target.courseId)}/lessons/${segment(target.lessonId)}${defaultStringifySearch({ thread: target.rootPostId })}`;
+  }
+  if (target.kind === 'dm-conversation') return `/messages/${segment(target.conversationId)}`;
+  if (target.kind === 'dm-reports') return '/panel/reports';
+  if (target.kind === 'change-proposals') return '/panel/proposals';
+  if (target.kind === 'tenant-domains') return '/panel/settings#addresses';
+  if (target.kind === 'space-event') return `/community/${segment(target.spaceId)}/events/${segment(target.eventId)}`;
+  return null;
+};
+
 export const useNotificationNavigation = () => {
-  const navigate = useNavigate();
+  const surfaceNavigate = useSurfaceNavigate();
   return (target: NotificationTarget) => {
-    if (target.kind === 'space-thread') {
-      void navigate({
-        to: '/community/$spaceId/posts/$postId',
-        params: { spaceId: target.spaceId, postId: target.postId },
-      });
-    } else if (target.kind === 'lesson-thread') {
-      void navigate({
-        to: '/my/courses/$courseId/lessons/$lessonId',
-        params: { courseId: target.courseId, lessonId: target.lessonId },
-        search: { thread: target.rootPostId },
-      });
-    } else if (target.kind === 'dm-conversation') {
-      void navigate({
-        to: '/messages/$conversationId',
-        params: { conversationId: target.conversationId },
-      });
-    } else if (target.kind === 'dm-reports') {
-      void navigate({ to: '/panel/reports' });
-    } else if (target.kind === 'change-proposals') {
-      void navigate({ to: '/panel/proposals' });
-    } else if (target.kind === 'tenant-domains') {
-      void navigate({ to: '/panel/settings', hash: 'addresses' });
-    } else if (target.kind === 'space-event') {
-      void navigate({
-        to: '/community/$spaceId/events/$eventId',
-        params: { spaceId: target.spaceId, eventId: target.eventId },
-      });
-    }
+    const path = notificationPath(target);
+    if (path !== null) surfaceNavigate(path);
   };
 };

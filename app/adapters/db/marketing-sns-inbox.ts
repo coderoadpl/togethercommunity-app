@@ -30,7 +30,7 @@ export const createMarketingSnsInboxRepository = (db: Db): MarketingSnsInboxRepo
       if (canonical.success && createContentHash().sha256(JSON.stringify(canonical.data)) === row.bodySha256) return ok(parse(existing));
     }
     return err(appError('conflict', 'SNS message ID has conflicting content'));
-  }),
+  }, { isolationLevel: 'read committed' }),
   claim: async (tenantId, input) => db.transaction(async (tx) => {
     const [row] = await tx.select().from(marketingSnsInbox).where(and(
       eq(marketingSnsInbox.tenantId, tenantId), inArray(marketingSnsInbox.status, ['pending', 'retry', 'processing']),
@@ -40,7 +40,7 @@ export const createMarketingSnsInboxRepository = (db: Db): MarketingSnsInboxRepo
     const [claimed] = await tx.update(marketingSnsInbox).set({ status: 'processing', lockedBy: input.workerId, lockedUntil: input.lockedUntil, claimVersion: row.claimVersion + 1, attempts: row.attempts + 1 })
       .where(and(eq(marketingSnsInbox.tenantId, tenantId), eq(marketingSnsInbox.id, row.id))).returning();
     return claimed === undefined ? null : parse(claimed);
-  }),
+  }, { isolationLevel: 'read committed' }),
   readClaim: async (tenantId, claim) => {
     const [row] = await db.select().from(marketingSnsInbox).where(and(eq(marketingSnsInbox.tenantId, tenantId),
       eq(marketingSnsInbox.id, claim.id), eq(marketingSnsInbox.claimVersion, claim.claimVersion), eq(marketingSnsInbox.status, 'processing'))).for('update');

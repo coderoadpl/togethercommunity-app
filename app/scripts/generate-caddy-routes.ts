@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 
 import { z } from 'zod';
 
+import { OFFER_WEB_APP_QUERIES } from '../apps/server/src/forwarded-paths.js';
+
 const pathPattern = /^\/[a-zA-Z0-9._/-]*$/u;
 const wildcardPath = /^(?<prefix>\/[a-zA-Z0-9_/-]*)\(\.\*\)$/u;
 const excludedPrefixes = /^\/\(\(\?!(?<prefixes>[a-zA-Z0-9_/-]+(?:\|[a-zA-Z0-9_/-]+)*)\)\.\*\)$/u;
@@ -66,13 +68,23 @@ const isCrawlerRewrite = (rule: Rewrite): boolean =>
   rule.destination === '/api/index' && rule.source === '/(.*)' && rule.missing.length === 0
   && rule.has.length === 1 && rule.has[0]?.type === 'header';
 
+const isOfferWebAppQuery = ({ type, key, value }: z.output<typeof condition>): boolean =>
+  type === 'query' && OFFER_WEB_APP_QUERIES.some((query) => query.key === key && query.values.join('|') === value);
+const isOfferDocumentRewrite = (rule: Rewrite): boolean =>
+  rule.destination === '/index.html' && rule.source === '/offer/(.*)' && rule.missing.length === 0
+  && rule.has.length === 1 && rule.has.every(isOfferWebAppQuery);
+
 const isNodeRewrite = (rule: Rewrite): boolean => {
-  if (isCrawlerRewrite(rule)) return true;
+  if (isCrawlerRewrite(rule) || isOfferDocumentRewrite(rule)) return true;
   if (!isUnconditional(rule)) return false;
   if (rule.destination === '/api/index') return rule.source !== '/(.*)' && (pathPattern.test(rule.source) || prefixOf(rule.source) !== undefined);
   return (rule.source === '/api/platform/data-reset' && rule.destination === '/api/platform-reset')
     || (rule.source === '/(.*)' && rule.destination === '/index.html');
 };
+
+// A browser stores the headers of a 304 over those of its cached copy, so a default policy there would replace the
+// copy's own policy and block its nonced scripts. Caddy cannot negate a response status, hence the list.
+const everyFinalStatusExceptNotModified = 'match status 2xx 300 301 302 303 305 306 307 308 4xx 5xx';
 
 const emitMatcher = (name: string, expression: string): string => `@${name} expression \`${expression}\``;
 const headerKeys = (headers: readonly { key: string }[]): string[] => headers.map(({ key }) => key.toLowerCase());
@@ -92,38 +104,29 @@ export const generateCaddyRoutes = (source: unknown): string => {
   if (fallback?.source !== '/(.*)' || fallback.destination !== '/index.html' || !isUnconditional(fallback)) {
     throw new Error('The Node static fallback must be the last Vercel rewrite');
   }
-  const rewriteRules = rewrites.flatMap((rule, index) => {
-    if (isNodeRewrite(rule)) return [];
-    if (rule.destination !== '/index.html' || rule.source !== '/offer/(.*)' || rule.has.length === 0
-      || rule.has.some(({ type }) => type !== 'query') || rule.missing.length !== 0) {
-      throw new Error(`Unsupported Vercel rewrite: ${rule.source} -> ${rule.destination}`);
-    }
-    const earlier = rewrites.slice(0, index).filter((other) => pathsOverlap(other, rule));
-    const expression = and(matchRule(rule), ...earlier.map((other) => not(matchRule(other))));
-    return [{ name: `vercel_rewrite_${index}`, expression, source: rule.source, destination: rule.destination }];
-  });
-  const headerRules = headers.flatMap((rule, index) => {
+  const unsupported = rewrites.find((rule) => !isNodeRewrite(rule));
+  if (unsupported !== undefined) throw new Error(`Unsupported Vercel rewrite: ${unsupported.source} -> ${unsupported.destination}`);
+  const headerRules = headers.map((rule, index) => {
     const keys = headerKeys(rule.headers);
     const later = headers.slice(index + 1).filter((other) => pathsOverlap(other, rule) && headersConflict(keys, headerKeys(other.headers)));
     const expression = and(matchRule(rule), ...later.map((other) => not(matchRule(other))));
-    const headerMatch = parenthesize(expression);
-    const rewritten = rewriteRules.filter((other) => other.source === rule.source)
-      .map((other) => parenthesize(other.expression)).join(' || ');
-    const renderHeaders = (name: string, match: string, overrides: boolean): string => [
-      emitMatcher(name, match),
-      `header @${name} {`,
-      ...rule.headers.map(({ key, value }) => `\t${overrides || !['Cache-Control', 'Content-Security-Policy'].includes(key) ? '>' : '?'}${key} ${JSON.stringify(value)}`),
-      '}',
-    ].join('\n');
     const name = `vercel_header_${index}_0`;
-    if (rewritten === '') return [renderHeaders(name, expression, false)];
-    return [renderHeaders(name, `${headerMatch} && ${not(rewritten)}`, false),
-      renderHeaders(`${name}_rewritten`, `${headerMatch} && ${parenthesize(rewritten)}`, true)];
+    const isDefaultPolicy = ({ key }: { key: string }): boolean => key === 'Content-Security-Policy';
+    const renderBlock = (fields: typeof rule.headers, ...conditions: string[]): string[] => fields.length === 0 ? [] : [
+      `header @${name} {`,
+      ...conditions.map((condition) => `\t${condition}`),
+      ...fields.map(({ key, value }) => `\t${['Cache-Control', 'Content-Security-Policy'].includes(key) ? '?' : '>'}${key} ${JSON.stringify(value)}`),
+      '}',
+    ];
+    return [
+      emitMatcher(name, expression),
+      ...renderBlock(rule.headers.filter(isDefaultPolicy), everyFinalStatusExceptNotModified),
+      ...renderBlock(rule.headers.filter((header) => !isDefaultPolicy(header))),
+    ].join('\n');
   });
   return [
     '# Generated by app/scripts/generate-caddy-routes.ts from app/vercel.json. Regenerate instead of editing.',
     ...headerRules,
-    ...rewriteRules.map(({ name, expression, destination }) => `${emitMatcher(name, expression)}\nrewrite @${name} ${destination}`),
   ].join('\n\n') + '\n';
 };
 

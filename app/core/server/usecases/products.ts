@@ -18,7 +18,9 @@ import {
   type AppError,
   type NewProductInput,
   type Product,
+  type ProductUpdate,
   type Result,
+  type TenantSettings,
   type UpdateProductInput,
 } from '#core/domain/index.js';
 
@@ -27,12 +29,12 @@ import type {
   Clock,
   EntityVersionRecord,
   IdGenerator,
-  ProductDownloadAssetRepository,
+  ProductMetadataDecision,
   ProductMetadataRepository,
   ProductMetadataUpdate,
-  ProductPriceRepository,
+  ProductPublicationRepository,
+  ProductPublicationState,
   ProductRepository,
-  SpaceRepository,
   TenantRepository,
 } from '../ports.js';
 import { authorizeTenant } from '../authorize.js';
@@ -57,10 +59,7 @@ const accessRefusal = (ctx: Ctx, refusal: AppError): AppError =>
   ctx.machineActor === undefined ? refusal : validation(PRODUCT_ACCESS_KEY_REFUSAL);
 
 export interface ProductPublicationDeps {
-  products: ProductRepository;
-  prices: Pick<ProductPriceRepository, 'listActiveByProducts'>;
-  downloadAssets: Pick<ProductDownloadAssetRepository, 'listReadyByProduct'>;
-  spaces: Pick<SpaceRepository, 'list'>;
+  products: Pick<ProductRepository, 'bumpContentVersion'> & ProductPublicationRepository;
 }
 
 export interface ProductUpdateDeps extends ProductDeps {
@@ -180,26 +179,38 @@ export const updateProduct = async (
   const parsed = updateProductInputSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid product update', parsed.error.flatten()));
 
-  const existing = await deps.products.findById(tenant.value, parsed.data.id);
-  if (!existing) return err(notFound(`No product "${parsed.data.id}" in this tenant`));
-  const deliveryMethod = parsed.data.deliveryMethod ?? existing.deliveryMethod;
+  const settings = await deps.tenants?.findSettings(tenant.value) ?? null;
+  const saved = await deps.products.update(tenant.value, parsed.data.id, (existing) =>
+    decideProductUpdate(ctx, parsed.data, existing, settings, deps));
+  if (saved === null) return err(notFound(`No product "${parsed.data.id}" in this tenant`));
+  if (saved.ok && saved.value.published) await deps.products.bumpContentVersion(tenant.value);
+  return saved;
+};
+
+const decideProductUpdate = (
+  ctx: Ctx,
+  changes: ProductUpdate,
+  existing: Product,
+  settings: TenantSettings | null,
+  deps: Pick<ProductUpdateDeps, 'ids' | 'clock'>,
+): Result<ProductMetadataDecision, AppError> => {
+  const deliveryMethod = changes.deliveryMethod ?? existing.deliveryMethod;
   if (!deliveryMethodAllowed(existing.type, deliveryMethod)) {
     return err(validation('Only physical products can be shipped'));
   }
   const { salesChannel: existingSalesChannel, ...unchanged } = existing;
-  if (!salesChannelAllowed(existing.type, parsed.data.salesChannel ?? existingSalesChannel)) {
+  if (!salesChannelAllowed(existing.type, changes.salesChannel ?? existingSalesChannel)) {
     return err(validation(SALES_LINKS_ONLY_MEMBERSHIP_MESSAGE));
   }
-  const personalization = parsed.data.personalization === undefined ? existing.personalization ?? null : parsed.data.personalization;
+  const personalization = changes.personalization === undefined ? existing.personalization ?? null : changes.personalization;
   if (!personalizationAllowed(existing.type, personalization)) {
     return err(validation(PERSONALIZATION_MEMBERSHIP_MESSAGE));
   }
 
   const vatInput = {
-    vatRate: parsed.data.vatRate === undefined ? existing.vatRate : parsed.data.vatRate,
-    vatExemptionBasis: parsed.data.vatExemptionBasis === undefined ? existing.vatExemptionBasis : parsed.data.vatExemptionBasis,
+    vatRate: changes.vatRate === undefined ? existing.vatRate : changes.vatRate,
+    vatExemptionBasis: changes.vatExemptionBasis === undefined ? existing.vatExemptionBasis : changes.vatExemptionBasis,
   };
-  const settings = await deps.tenants?.findSettings(tenant.value) ?? null;
   if (vatInput.vatRate === 'exempt' && resolveProductVat(vatInput, settings) === null) {
     return err(validation('VAT exemption requires a legal basis'));
   }
@@ -208,26 +219,40 @@ export const updateProduct = async (
   if (!snapshot.ok) return snapshot;
   const updated: ProductMetadataUpdate = {
     ...unchanged,
-    ...(parsed.data.salesChannel === undefined ? {} : { salesChannel: parsed.data.salesChannel }),
+    ...(changes.salesChannel === undefined ? {} : { salesChannel: changes.salesChannel }),
     vatRate: vatInput.vatRate ?? null,
     vatExemptionBasis: vatInput.vatRate === 'exempt' && vat?.kind === 'exempt' ? vat.basis : null,
-    visibility: parsed.data.visibility ?? existing.visibility,
+    visibility: changes.visibility ?? existing.visibility,
     deliveryMethod,
-    parcelTemplate: parsed.data.parcelTemplate ?? existing.parcelTemplate,
-    compliance: parsed.data.compliance === undefined ? existing.compliance ?? null : parsed.data.compliance,
+    parcelTemplate: changes.parcelTemplate ?? existing.parcelTemplate,
+    compliance: changes.compliance === undefined ? existing.compliance ?? null : changes.compliance,
     personalization,
-    variantGroup: parsed.data.variantGroup === undefined ? existing.variantGroup ?? null : parsed.data.variantGroup,
-    variantLabel: parsed.data.variantLabel === undefined ? existing.variantLabel ?? null : parsed.data.variantLabel,
-    variantPosition: parsed.data.variantPosition === undefined ? existing.variantPosition ?? null : parsed.data.variantPosition,
-    title: parsed.data.title ?? existing.title,
-    description: parsed.data.description ?? existing.description,
-    coverUrl: parsed.data.coverUrl === undefined ? existing.coverUrl : parsed.data.coverUrl,
-    images: parsed.data.images ?? existing.images ?? [],
+    variantGroup: changes.variantGroup === undefined ? existing.variantGroup ?? null : changes.variantGroup,
+    variantLabel: changes.variantLabel === undefined ? existing.variantLabel ?? null : changes.variantLabel,
+    variantPosition: changes.variantPosition === undefined ? existing.variantPosition ?? null : changes.variantPosition,
+    title: changes.title ?? existing.title,
+    description: changes.description ?? existing.description,
+    coverUrl: changes.coverUrl === undefined ? existing.coverUrl : changes.coverUrl,
+    images: changes.images ?? existing.images ?? [],
   };
-  const saved = await deps.products.update(tenant.value, updated, snapshot.value);
-  if (!saved) return err(notFound(`No product "${parsed.data.id}" in this tenant`));
-  if (saved.published) await deps.products.bumpContentVersion(tenant.value);
-  return ok(saved);
+  return ok({ product: updated, version: snapshot.value });
+};
+
+const decidePublication = (
+  { product, activePrices, readyDownloads, spaces }: ProductPublicationState,
+): Result<'publish' | 'keep', AppError> => {
+  if (product.published) return ok('keep');
+  const hasDelivery = product.accessItems.length > 0
+    || (product.type === 'digital_download' && readyDownloads.length > 0)
+    || spaces.some((space) => space.visibility === 'product' && space.productIds.includes(product.id));
+  if (!hasDelivery && product.type !== 'physical') {
+    return err(validation('Product requires at least one delivery mechanism before publishing'));
+  }
+  if (product.type === 'physical' && !activePrices.some((price) => price.kind === 'one_time')) return err(validation('Physical products require an active one-time price'));
+  if (activePrices.length === 0) {
+    return err(validation('Product requires an active price before publishing'));
+  }
+  return ok('publish');
 };
 
 export const publishProduct = async (
@@ -238,30 +263,11 @@ export const publishProduct = async (
   const tenant = authorizeTenant(ctx, 'product:publish');
   if (!tenant.ok) return tenant;
 
-  const existing = await deps.products.findById(tenant.value, input.id);
-  if (!existing) return err(notFound(`No product "${input.id}" in this tenant`));
-  if (existing.published) return ok(existing);
-  const [activePrices, readyDownloads, spaces] = await Promise.all([
-    deps.prices.listActiveByProducts(tenant.value, [existing.id]),
-    existing.type === 'digital_download'
-      ? deps.downloadAssets.listReadyByProduct(tenant.value, existing.id)
-      : Promise.resolve([]),
-    deps.spaces.list(tenant.value),
-  ]);
-  const hasDelivery = existing.accessItems.length > 0
-    || readyDownloads.length > 0
-    || spaces.some((space) => space.visibility === 'product' && space.productIds.includes(existing.id));
-  if (!hasDelivery && existing.type !== 'physical') {
-    return err(validation('Product requires at least one delivery mechanism before publishing'));
-  }
-  if (existing.type === 'physical' && !activePrices.some((price) => price.kind === 'one_time')) return err(validation('Physical products require an active one-time price'));
-  if (activePrices.length === 0) {
-    return err(validation('Product requires an active price before publishing'));
-  }
-
-  await deps.products.setPublished(tenant.value, input.id, true);
-  await deps.products.bumpContentVersion(tenant.value);
-  return ok({ ...existing, published: true });
+  const written = await deps.products.publish(tenant.value, input.id, decidePublication);
+  if (written === null) return err(notFound(`No product "${input.id}" in this tenant`));
+  if (!written.ok) return written;
+  if (written.value.changed) await deps.products.bumpContentVersion(tenant.value);
+  return ok(written.value.product);
 };
 
 export const unpublishProduct = async (

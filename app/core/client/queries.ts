@@ -4,6 +4,7 @@ import type { StripeProbePermissionsInput } from '#core/domain/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { DOWNLOAD_COPY_PAGE_SIZE } from '#core/domain/index.js';
 import type { AdoptStripeSubscriptionInput } from '#core/domain/index.js';
+import type { SurfaceRole } from '#core/domain/surface-domain.js';
 import { skipToken } from '@tanstack/query-core';
 import type {
   DefaultError,
@@ -28,6 +29,7 @@ import type {
   AuthResolveRequest,
   CheckoutCartSessionRequest,
   CheckoutSessionRequest,
+  CheckoutInlineRetireRequest,
   ContentVersionRestoreInput,
   CouponCartCheckoutValidationRequest,
   CouponCheckoutValidationRequest,
@@ -64,6 +66,7 @@ import type {
   ImpersonationStartRequest,
   TenantAuditEventsQueryInput,
   MemberBanInput,
+  MemberEmailReassignmentInput,
   MemberCreateInput,
   MemberRemoveInput,
   MemberErasureRequestCreateInput,
@@ -255,6 +258,7 @@ const publicOfferScopes = {
 };
 
 const publicSurfaceScopes = {
+  hostSurfaces: () => ['public-surfaces'] as const,
   navigation: () => ['public-navigation'] as const,
   courseStructure: (courseId: string) => ['public-course-structure', courseId] as const,
   spaceFeed: (spaceId: string, limit?: number) =>
@@ -375,6 +379,10 @@ const tenantSettingsScopes = {
 
 const tenantRoutingScopes = {
   all: () => ['tenant-routing'] as const,
+};
+
+const surfaceAssignmentScopes = {
+  all: () => ['surface-assignments'] as const,
 };
 
 const tenantRedirectScopes = {
@@ -660,6 +668,14 @@ export const publicOfferQuery = (api: ApiClient, productRef?: string) =>
 
 export const publicOfferInvalidates = () => ({ queryKey: publicOfferScopes.all() });
 
+export const publicSurfacesQuery = (api: ApiClient) =>
+  defineQuery({
+    queryKey: publicSurfaceScopes.hostSurfaces(),
+    call: ({ signal }) => api.publicSurfaces(signal),
+  });
+
+export const publicSurfacesInvalidates = () => ({ queryKey: publicSurfaceScopes.hostSurfaces() });
+
 export const publicNavigationQuery = (api: ApiClient) =>
   defineQuery({
     queryKey: publicSurfaceScopes.navigation(),
@@ -711,11 +727,15 @@ export const publicCheckoutSessionStatusQuery = (api: ApiClient, sessionId: stri
     call: ({ signal }) => api.publicCheckoutSessionStatus(sessionId, signal, locale),
   });
 
+const PAYMENT_CONFIG_KEY = ['payment-config'] as const;
+
 export const publicPaymentConfigQuery = (api: ApiClient) =>
   defineQuery({
-    queryKey: ['payment-config'] as const,
+    queryKey: PAYMENT_CONFIG_KEY,
     call: ({ signal }) => api.publicPaymentConfig(signal),
   });
+
+export const publicPaymentConfigInvalidates = () => ({ queryKey: PAYMENT_CONFIG_KEY });
 
 export const publicParcelLockerQuery = (api: ApiClient, code: string) =>
   defineQuery({
@@ -735,10 +755,29 @@ export const stripeTestSessionMutation = (api: ApiClient) =>
     call: (input: { enabled: boolean }) => api.setStripeTestSession(input),
   });
 
+export const checkoutTestTokenMintMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['checkout-test-token-mint'] as const,
+    call: (input: { productId: string }) => api.mintCheckoutTestToken(input),
+  });
+
+export const checkoutTestTokenRedeemMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['checkout-test-token-redeem'] as const,
+    call: (input: { token: string }) => api.redeemCheckoutTestToken(input),
+  });
+
 export const createCheckoutSessionMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: ['checkout-session'] as const,
     call: (input: CheckoutSessionRequest) => api.createCheckoutSession(input),
+  });
+
+export const retireInlineCheckoutMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['checkout-session', 'inline-retire'] as const,
+    call: (input: CheckoutInlineRetireRequest) => api.retireInlineCheckout(input),
+    retry: false,
   });
 
 export const lookupCheckoutBillingMutation = (api: ApiClient) =>
@@ -982,6 +1021,19 @@ export const orderQuery = (api: ApiClient, id: string) =>
     call: ({ signal }) => api.getOrder(id, signal),
   });
 
+export const orderVatDecisionQuery = (api: ApiClient, orderId: string) =>
+  defineQuery({
+    queryKey: [...salesScopes.order(orderId), 'vat-decision'],
+    call: ({ signal }) => api.orderVatDecision(orderId, signal),
+  });
+
+export const ossThresholdCounterQuery = (api: ApiClient) =>
+  defineQuery({
+    queryKey: [...salesScopes.all(), 'oss-threshold'],
+    staleTime: 0,
+    call: ({ signal }) => api.ossThresholdCounter(signal),
+  });
+
 export const orderRefundPreviewQuery = (api: ApiClient, orderId: string) =>
   defineQuery({
     queryKey: salesScopes.refundPreview(orderId),
@@ -1218,6 +1270,22 @@ export const memberGrantsQuery = (api: ApiClient, memberId: string) =>
     queryKey: membersScopes.grants(memberId),
     call: ({ signal }) => api.listMemberGrants(memberId, signal),
   });
+
+export const subscriptionCancellationHistoryQuery = (api: ApiClient, subscriptionId: string, before?: string) => defineQuery({
+  queryKey: ['subscription-cancellations', subscriptionId, before] as const,
+  call: ({ signal }) => api.subscriptionCancellations(subscriptionId, before, signal),
+});
+export const subscriptionCancelPreviewQuery = (api: ApiClient, subscriptionId: string, selection: Parameters<ApiClient['subscriptionCancelPreview']>[1]) => defineQuery({
+  queryKey: ['subscription-cancel-preview', subscriptionId, selection] as const,
+  staleTime: 0,
+  retry: false,
+  call: ({ signal }) => api.subscriptionCancelPreview(subscriptionId, selection, signal),
+});
+export const createSubscriptionCancellationMutation = (api: ApiClient) => defineMutation({
+  mutationKey: ['subscription-cancel-write'],
+  retry: false,
+  call: (input: { subscriptionId: string; decision: Parameters<ApiClient['createSubscriptionCancellation']>[1] }) => api.createSubscriptionCancellation(input.subscriptionId, input.decision),
+});
 
 export const memberCommerceQuery = (api: ApiClient, memberId: string) =>
   defineQuery({
@@ -2128,6 +2196,34 @@ export const removeTenantDomainMutation = (api: ApiClient) =>
 
 export const tenantRoutingInvalidates = () => ({ queryKey: tenantRoutingScopes.all() });
 
+export const surfaceAssignmentsQuery = (api: ApiClient) =>
+  defineQuery({
+    queryKey: surfaceAssignmentScopes.all(),
+    call: ({ signal }) => api.getSurfaceAssignments(signal),
+  });
+
+export type SurfaceAssignmentStep = { role: SurfaceRole; domain: string | null };
+
+const applySurfaceAssignmentStep = (api: ApiClient, step: SurfaceAssignmentStep) =>
+  step.domain === null
+    ? api.clearSurfaceAssignment({ role: step.role })
+    : api.setSurfaceAssignment({ role: step.role, domain: step.domain });
+
+export const applySurfaceAssignmentsMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...surfaceAssignmentScopes.all(), 'apply'],
+    call: async ([first, ...rest]: readonly [SurfaceAssignmentStep, ...SurfaceAssignmentStep[]]) => {
+      let result = await applySurfaceAssignmentStep(api, first);
+      for (const step of rest) {
+        if (!result.ok) return result;
+        result = await applySurfaceAssignmentStep(api, step);
+      }
+      return result;
+    },
+  });
+
+export const surfaceAssignmentsInvalidates = () => ({ queryKey: surfaceAssignmentScopes.all() });
+
 export const sendSupportMessageMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: ['support', 'message'],
@@ -2211,6 +2307,18 @@ export const setMemberBannedMutation = (api: ApiClient) =>
     call: (input: MemberBanInput) => api.setMemberBanned(input),
   });
 
+export const changeMemberEmailMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...membersScopes.all(), 'email-change'],
+    call: (input: MemberEmailReassignmentInput) => api.changeMemberEmail(input),
+  });
+
+export const transferMemberAccessMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...membersScopes.all(), 'access-transfer'],
+    call: (input: MemberEmailReassignmentInput) => api.transferMemberAccess(input),
+  });
+
 export const memberGrantsInvalidates = (memberId: string) => ({ queryKey: membersScopes.grants(memberId) });
 
 export const memberLearningSummaryInvalidates = (memberId: string) => ({
@@ -2285,6 +2393,12 @@ export const changePasswordMutation = (
   defineMutation({
     mutationKey: [...authScopes.all(), 'change-password'],
     call: (input) => auth.changePassword(input),
+  });
+
+export const verifyPasswordMutation = (auth: AuthClientPort) =>
+  defineMutation({
+    mutationKey: [...authScopes.all(), 'verify-password'],
+    call: (input: { password: string }) => auth.verifyPassword(input.password),
   });
 
 export const signOutMutation = (auth: AuthClientPort): MutationDescriptor<void, void> =>

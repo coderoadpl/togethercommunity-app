@@ -59,6 +59,8 @@ export const busyAfterRollback = async <T, B>(work: () => Promise<T>, busy: B): 
   }
 };
 
+export const changeProposalTransactionLock = (tenantId: string): string => `change-proposal-transaction:${tenantId}`;
+
 /** Every proposal insert and every quarantined image release of a workspace queues here, so a release never misses a proposal being stored. */
 export const lockWorkspaceProposals = (executor: Db, tenantId: string, bounds: Pick<ChangeProposalBounds, 'lockWaitMs'>): Promise<boolean> =>
   boundedAdvisoryLock(executor, `change-proposals:${tenantId}`, { lockWaitMs: bounds.lockWaitMs, lockWaitAfterMs: bounds.lockWaitMs });

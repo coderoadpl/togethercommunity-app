@@ -463,7 +463,7 @@ describe('lesson duration and preview items in a group', () => {
     expect(h.transaction.courseLocks.slice(courseLocksBefore)[0]).toEqual({ courseIds: ['course-public'], targetLocksBefore: locksBefore });
     const approvalLocks = h.transaction.locks.slice(locksBefore);
     expect(approvalLocks[0]).toEqual({ kind: 'module', id: 'module-public' });
-    expect(approvalLocks.slice(1).every((lock) => lock.kind === 'lesson')).toBe(true);
+    expect(approvalLocks.slice(1).map((lock) => lock.kind)).toEqual(['lesson', 'settings', 'lesson', 'lesson', 'lesson']);
     expect(h.state.entityVersionAuthors).toEqual([OWNER, OWNER, OWNER]);
   });
 
@@ -494,7 +494,7 @@ describe('lesson duration and preview items in a group', () => {
     expect(h.state.lessons).toEqual(before.lessons);
     const approvalLocks = h.transaction.locks.slice(locksBefore);
     const firstLesson = approvalLocks.findIndex((lock) => lock.kind === 'lesson');
-    expect(approvalLocks.slice(firstLesson).every((lock) => lock.kind === 'lesson')).toBe(true);
+    expect(approvalLocks.slice(firstLesson).map((lock) => lock.kind)).toEqual(['lesson', 'settings', 'lesson']);
     expect(h.transaction.courseLocks.slice(courseLocksBefore).every((lock) => lock.targetLocksBefore <= locksBefore + firstLesson)).toBe(true);
     expect(h.transaction.lessonPlacementLocks.slice(placementLocksBefore).every((lock) => lock.targetLocksBefore <= locksBefore + firstLesson)).toBe(true);
     expect(h.store.proposals[0]?.status).toBe('pending');

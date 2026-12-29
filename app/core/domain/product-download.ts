@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { storableText } from './storable-text.js';
+
 export const PRODUCT_DOWNLOAD_MAX_BYTES = 1024 * 1024 * 1024;
 
 const versionNoteSchema = z.string().trim().max(500);
@@ -90,7 +92,7 @@ const downloadCopyCursorSchema = z.string().transform((value, ctx) => {
     return z.NEVER;
   }
   try {
-    return { createdAt: z.string().datetime().parse(createdAt), id: decodeURIComponent(id) };
+    return { createdAt: z.string().datetime().parse(createdAt), id: z.string().refine(storableText).parse(decodeURIComponent(id)) };
   } catch {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Invalid copy cursor' });
     return z.NEVER;

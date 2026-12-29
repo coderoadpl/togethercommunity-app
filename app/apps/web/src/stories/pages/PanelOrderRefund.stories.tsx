@@ -92,6 +92,19 @@ export const Paid: Story = refundStory({
   },
 });
 
+const subscriptionRefundStory = (subscriptionUnverified: boolean): Story => {
+  const story = refundStory({
+    order: { kind: 'recurring', providerObjectIds: { paymentIntent: 'pi_demo_refund', subscription: 'sub_demo_refund', invoice: 'in_demo_refund' } },
+    staffRefunds: [], refunded: 0,
+    preview: { leavesSubscriptionRunning: true, subscriptionUnverified, orderStatusUnverified: subscriptionUnverified },
+    calls: { [`shipmentTrackingHistory:[{"orderId":"${ORDER_ID}"}]`]: { ok: true, value: { events: [] } } },
+  });
+  return { ...story, parameters: { ...story.parameters, locale: 'en' } };
+};
+
+export const RunningSubscription: Story = subscriptionRefundStory(false);
+export const UnverifiedSubscription: Story = subscriptionRefundStory(true);
+
 export const PartiallyRefunded: Story = refundStory({
   order: { status: 'partially_refunded' },
   staffRefunds: [
@@ -165,7 +178,7 @@ export const OrdersToPack: Story = {
         ...fixture.calls,
         'consumerSalesSummary:[{"from":"2026-06-01","to":"2026-06-30"}]': { ok: true, value: {
           from: '2026-06-01', to: '2026-06-30', timezone: 'Europe/Warsaw', currency: 'PLN', rates: [],
-          totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [],
+          totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [], generatedAt: '2026-12-01T10:00:00.000Z', details: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [], crossBorderOrders: [], refundsToReconcile: [], ordersNeedingManualHandling: [],
         } },
         'listProducts:[]': { ok: true, value: { products: [] } },
         'listCouponOptions:[]': { ok: true, value: { coupons: [] } },

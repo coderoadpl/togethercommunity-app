@@ -31,6 +31,32 @@ const offerWithSupport = (url: string | null) =>
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
+it.each([
+  ['cs_test_example', undefined, true],
+  ['cs_live_example', undefined, false],
+  ['cs_test_example', 'live', false],
+  ['cs_live_example', 'test', true],
+] as const)('uses the accepted session %s only when confirmed mode is %s', async (sessionId, mode, testNotice) => {
+  server.use(http.get('/api/public/checkout/session-status', ({ request }) => {
+    expect(new URL(request.url).searchParams.get('session_id')).toBe(sessionId);
+    return HttpResponse.json({ ok: true, data: { status: 'paid', ...(mode === undefined ? {} : { mode }) } });
+  }));
+  await renderReturn(`&session_id=${sessionId}&test_purchase=${testNotice ? '0' : '1'}`);
+  expect(screen.getByRole('heading', { name: en.checkout.successTitle })).toBeVisible();
+  if (testNotice) {
+    expect(screen.getByText(en.checkout.testPurchaseBody)).toBeVisible();
+    expect(screen.queryByText(en.checkout.successBody)).toBeNull();
+  } else {
+    expect(screen.getByText(en.checkout.successBody)).toBeVisible();
+    expect(screen.queryByText(en.checkout.testPurchaseBody)).toBeNull();
+  }
+});
+
+it('does not claim that a missing-session order was sent', async () => {
+  await renderReturn('');
+  expect(screen.getByRole('heading', { name: 'We could not confirm your order' })).toBeVisible();
+});
+
 it('shows the pending card before the first status response', async () => {
   let resolveResponse: (response: Response) => void = () => undefined;
   const response = new Promise<Response>((resolve) => { resolveResponse = resolve; });
@@ -111,9 +137,8 @@ it('gives the timed-out card its own title and a check-again action that restart
   expect(requests).toBe(requestsAtTimeout + 1);
   expect(screen.getByRole('heading', { name: en.checkout.successTitle })).toBeVisible();
   expect(screen.getByRole('heading', { name: en.checkout.successTitle })).toHaveFocus();
-  for (const line of [en.checkout.successBody, `${en.checkout.successWhere} ${en.checkout.successShipping}`, en.checkout.successSpam]) {
-    expect(screen.getByText(line)).toBeVisible();
-  }
+  expect(screen.getByText(en.checkout.testPurchaseBody)).toBeVisible();
+  expect(screen.queryByText(en.checkout.successBody)).toBeNull();
 });
 
 it('keeps polling after a check again and times out again three minutes later', async () => {
@@ -231,27 +256,64 @@ it('keeps the sold-out card without a contact link when the workspace has no sup
 });
 
 it.each([
-  ['confirms the order without claiming a payment and without polling when session_id is absent', '&purchase_kind=one_time'],
-  ['does not poll for an empty session_id and confirms the order', '&purchase_kind=one_time&session_id='],
-])('%s', async (_name, query) => {
+  ['BLIK', '&purchase_kind=one_time'],
+  ['P24', '&purchase_kind=one_time&session_id='],
+  ['3DS', '&purchase_kind=subscription'],
+])('does not confirm an unverifiable %s return', async (_name, query) => {
   const statusRequest = vi.fn(() => HttpResponse.json({ ok: true, data: { status: 'paid' } }));
-  server.use(http.get('/api/public/checkout/session-status', statusRequest));
+  server.use(offerWithSupport(null), http.get('/api/public/checkout/session-status', statusRequest));
   await renderReturn(query);
-  expect(screen.getByRole('heading', { name: en.checkout.successTitle })).toBeVisible();
-  expect(screen.getByText(en.checkout.successConfirmedEyebrow)).toBeVisible();
+  expect(screen.getByRole('heading', { name: en.checkout.orderSentTitle })).toBeVisible();
+  expect(screen.getByText(en.checkout.orderSentBody)).toBeVisible();
+  expect(screen.getByText(en.checkout.successPendingContact)).toBeVisible();
+  expect(screen.queryByTestId('checkout-return-error')).toBeNull();
+  expect(screen.getByRole('link', { name: en.checkout.goToLogin })).toBeVisible();
+  expect(screen.queryByText(en.checkout.successConfirmedEyebrow)).toBeNull();
   expect(screen.queryByText(en.checkout.successPaidEyebrow)).toBeNull();
-  expect(screen.getByText(en.checkout.successBody)).toBeVisible();
-  expect(screen.getByRole('link', { name: en.checkout.goToLogin })).toHaveClass('MuiButton-contained');
+  expect(screen.queryByText(en.checkout.successBody)).toBeNull();
   expect(screen.queryByRole('progressbar')).toBeNull();
   expect(statusRequest).not.toHaveBeenCalled();
-  await act(() => vi.advanceTimersByTimeAsync(210_000));
-  expect(statusRequest).not.toHaveBeenCalled();
-  expect(screen.getByText(en.checkout.successBody)).toBeVisible();
-  expect(screen.queryByText(en.checkout.successPendingBody)).toBeNull();
-  expect(screen.queryByText(en.checkout.successPendingTimeout)).toBeNull();
 });
 
-it('keeps the no-email guidance throughout a staff test purchase, including timeout', async () => {
+it('shows neutral guidance for a free session rejected by an older server and can check again', async () => {
+  let oldServer = true;
+  server.use(offerWithSupport('mailto:help@example.test'), http.get('/api/public/checkout/session-status', () => oldServer
+    ? HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Invalid checkout session id' } }, { status: 400 })
+    : HttpResponse.json({ ok: true, data: { status: 'paid' } })));
+  await renderReturn('&session_id=free_order-1');
+  await act(() => vi.advanceTimersByTimeAsync(1001));
+  expect(screen.getByRole('heading', { name: en.checkout.orderSentTitle })).toBeVisible();
+  expect(screen.getByText(en.checkout.orderSentBody)).toBeVisible();
+  expect(screen.queryByTestId('checkout-return-error')).toBeNull();
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  expect(screen.queryByText(en.checkout.successPaidEyebrow)).toBeNull();
+  expect(screen.queryByText(en.checkout.successBody)).toBeNull();
+  expect(screen.getByRole('link', { name: en.checkout.contactSeller })).toHaveAttribute('href', 'mailto:help@example.test');
+  oldServer = false;
+  await act(async () => {
+    screen.getByRole('button', { name: en.checkout.checkAgain }).click();
+    await vi.advanceTimersByTimeAsync(50);
+  });
+  expect(screen.getByRole('heading', { name: en.checkout.successTitle })).toBeVisible();
+});
+
+it.each([
+  ['free_', 'validation', 'Invalid checkout session id'],
+  ['free_invalid!', 'validation', 'Invalid checkout session id'],
+  ['cs_live_example', 'validation', 'Invalid checkout session id'],
+  ['free_order-1', 'validation', 'Status unavailable'],
+  ['free_order-1', 'internal', 'Invalid checkout session id'],
+  ['free_order-1', 'not_found', 'Invalid checkout session id'],
+])('preserves a failed status check for %s with %s', async (sessionId, code, message) => {
+  server.use(http.get('/api/public/checkout/session-status', () => HttpResponse.json({ ok: false, error: { code, message } }, { status: 400 })));
+  await renderReturn(`&session_id=${encodeURIComponent(sessionId)}`);
+  await act(() => vi.advanceTimersByTimeAsync(1001));
+  expect(screen.getByRole('heading', { name: en.checkout.statusErrorTitle })).toBeVisible();
+  expect(screen.getByTestId('checkout-return-error')).toBeVisible();
+  expect(screen.queryByText(en.checkout.orderSentBody)).toBeNull();
+});
+
+it('keeps the no-email guidance while a staff test purchase waits and offers a re-check once it times out', async () => {
   let paid = false;
   server.use(
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
@@ -259,15 +321,16 @@ it('keeps the no-email guidance throughout a staff test purchase, including time
       canTest: true, testConfigured: true, testEnabled: false,
     } })),
     http.get('/api/public/checkout/session-status', () =>
-      HttpResponse.json({ ok: true, data: { status: paid ? 'paid' : 'pending' } }),
+      HttpResponse.json({ ok: true, data: paid ? { status: 'paid', mode: 'test', purchaseKind: 'one_time' } : { status: 'pending' } }),
     ),
   );
   const rendered = await renderReturn('&session_id=cs_test_example&test_purchase=1');
   expect(screen.getByText(en.checkout.testPurchaseBody)).toBeVisible();
   expect(screen.queryByText(en.checkout.successPendingBody)).toBeNull();
   await act(() => vi.advanceTimersByTimeAsync(180_000));
-  expect(screen.getByText(en.checkout.testPurchaseBody)).toBeVisible();
-  expect(screen.queryByText(en.checkout.successPendingTimeout)).toBeNull();
+  expect(screen.getByText(en.checkout.successPendingTimeout)).toBeVisible();
+  expect(screen.queryByText(en.checkout.testPurchaseBody)).toBeNull();
+  expect(screen.getByRole('button', { name: en.checkout.checkAgain })).toBeEnabled();
   rendered.unmount();
 
   paid = true;
@@ -301,4 +364,19 @@ it('shows no way back to the shop for a paid session without a return address', 
   expect(screen.getByRole('heading', { name: en.checkout.successTitle })).toBeVisible();
   expect(screen.queryByRole('link', { name: en.checkout.backToShop })).toBeNull();
   expect(screen.getByRole('link', { name: en.checkout.goToLogin })).toHaveClass('MuiButton-contained');
+});
+
+it.each(['BLIK', 'P24', '3DS'])('keeps an unverified %s redirect pending on a failed status check', async (method) => {
+  const sessionId = `cs_test_${method}`;
+  const seen: (string | null)[] = [];
+  server.use(offerWithSupport(null), http.get('/api/public/checkout/session-status', ({ request }) => {
+    seen.push(new URL(request.url).searchParams.get('session_id'));
+    return seen.length === 1 ? HttpResponse.json({ ok: true, data: { status: 'pending' } }) : HttpResponse.error();
+  }));
+  await renderReturn(`&session_id=${sessionId}&test_purchase=1&redirect_status=failed`);
+  expect(screen.getByText(en.checkout.successPendingEyebrow)).toBeVisible();
+  await act(() => vi.advanceTimersByTimeAsync(4500));
+  expect(seen).toEqual([sessionId, sessionId, sessionId]);
+  expect(screen.getByRole('heading', { name: en.checkout.statusErrorTitle })).toBeVisible();
+  expect(screen.queryByText(en.checkout.successPaidEyebrow)).toBeNull();
 });

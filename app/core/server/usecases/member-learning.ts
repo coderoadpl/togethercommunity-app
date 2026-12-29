@@ -93,7 +93,7 @@ export const getMemberLearningSummary = async (
     resolveMemberAccessLookup({ tenantId: tenant.value, memberId }, deps),
     deps.courses.list(tenant.value),
     deps.modules.list(tenant.value),
-    deps.lessons.list(tenant.value),
+    deps.lessons.listOutlines(tenant.value),
     deps.progress.listByMember(tenant.value, memberId),
   ]);
 

@@ -62,7 +62,9 @@ export type FurgonetkaSettingsDeps = Pick<TenantSecretDeps, 'clock' | 'ids' | 's
   organizationMembers?: Pick<OrganizationMemberRepository, 'find'>;
   appBaseUrl?: string;
   provider: FurgonetkaProvider;
-  origin(tenantId: string): Promise<string>;
+  studioOrigin(tenantId: string): Promise<string>;
+  checkoutOrigin(tenantId: string): Promise<string>;
+  mainOrigin(tenantId: string): Promise<string>;
   randomState(): string;
   hashState(state: string): string;
   wait(ms: number): Promise<void>;
@@ -242,7 +244,28 @@ const mapMatchesCompany = (
   return companyId !== null && map.companyId === companyId;
 };
 
-const slotView = async (tenantId: string, slot: FurgonetkaSlot, origin: string, deps: FurgonetkaSettingsDeps): Promise<{
+type SlotOrigins = { studio: string; checkout: string };
+
+const mapViewOf = (map: FurgonetkaConnection['map'], checkoutOrigin: string, deps: FurgonetkaSettingsDeps): FurgonetkaSlotView['map'] => {
+  if (map == null) return null;
+  const managed = map.uuid !== null;
+  if (map.origin !== checkoutOrigin) return { origin: map.origin, status: 'origin_changed', managed };
+  const readable = map.envelope != null && deps.secretCrypto.decrypt(map.envelope).ok;
+  return { origin: map.origin, status: readable ? 'configured' : 'recovery_required', managed };
+};
+
+const registrationOf = async (
+  tenantId: string,
+  connection: FurgonetkaConnection | null,
+  studioOrigin: string,
+  deps: FurgonetkaSettingsDeps,
+): Promise<NonNullable<FurgonetkaSlotView['registration']>> => {
+  if (connection === null || tokens(connection.grant, deps) === null) return 'current';
+  const registered = connection.redirectUri ?? `${await deps.mainOrigin(tenantId)}${FURGONETKA_CALLBACK_PATH}`;
+  return registered === `${studioOrigin}${FURGONETKA_CALLBACK_PATH}` ? 'current' : 'renew_required';
+};
+
+const slotView = async (tenantId: string, slot: FurgonetkaSlot, origins: SlotOrigins | null, deps: FurgonetkaSettingsDeps): Promise<{
   source: 'workspace' | 'organization';
   organizationStatus?: 'active' | 'suspended';
   view: FurgonetkaSlotView;
@@ -253,49 +276,39 @@ const slotView = async (tenantId: string, slot: FurgonetkaSlot, origin: string, 
       return { source: 'organization', organizationStatus: 'suspended', view: suspendedSlotView() };
     }
     const base = organizationSlotViewOf(effective.connection, effective.credentials, slot, deps);
-    const map = effective.workspaceMap !== null
-      && effective.workspaceMap.origin === origin
-      && mapMatchesCompany(effective.workspaceMap, 'organization', effective.connection?.companyId ?? null)
-      ? effective.workspaceMap
+    const map = origins !== null && mapMatchesCompany(effective.workspaceMap, 'organization', effective.connection?.companyId ?? null)
+      ? mapViewOf(effective.workspaceMap, origins.checkout, deps)
       : null;
-    const readableMap = map?.envelope != null && deps.secretCrypto.decrypt(map.envelope).ok;
-    return {
-      source: 'organization',
-      organizationStatus: 'active',
-      view: {
-        ...base,
-        map: map === null ? null : { origin: map.origin, status: readableMap ? 'configured' : 'recovery_required', managed: map.uuid !== null },
-      },
-    };
+    return { source: 'organization', organizationStatus: 'active', view: { ...base, map } };
   }
   const base = organizationSlotViewOf(effective.connection, effective.credentials, slot, deps);
-  const map = effective.connection?.map?.origin === origin
-    && mapMatchesCompany(effective.connection.map, 'workspace', effective.connection.companyId)
-    ? effective.connection.map
+  if (origins === null) return { source: 'workspace', view: { ...base, map: null } };
+  const map = mapMatchesCompany(effective.connection?.map ?? null, 'workspace', effective.connection?.companyId ?? null)
+    ? mapViewOf(effective.connection?.map ?? null, origins.checkout, deps)
     : null;
-  const readableMap = map?.envelope != null && deps.secretCrypto.decrypt(map.envelope).ok;
-  return {
-    source: 'workspace',
-    view: {
-      ...base,
-      map: map === null ? null : { origin: map.origin, status: readableMap ? 'configured' : 'recovery_required', managed: map.uuid !== null },
-    },
-  };
+  const registration = await registrationOf(tenantId, effective.connection, origins.studio, deps);
+  return { source: 'workspace', view: { ...base, registration, map } };
 };
+
+const slotOrigins = async (tenantId: string, deps: FurgonetkaSettingsDeps): Promise<SlotOrigins> => ({
+  studio: await deps.studioOrigin(tenantId),
+  checkout: await deps.checkoutOrigin(tenantId),
+});
 
 export const getFurgonetkaSettings = async (ctx: Ctx, deps: FurgonetkaSettingsDeps): Promise<Result<FurgonetkaSettingsView, AppError>> => {
   const tenant = authorizeTenant(ctx, 'tenant:secret:read');
   if (!tenant.ok) return tenant;
-  const origin = await deps.origin(tenant.value);
+  const origins = await slotOrigins(tenant.value, deps);
   const [sandbox, production] = await Promise.all([
-    slotView(tenant.value, 'sandbox', origin, deps), slotView(tenant.value, 'production', origin, deps),
+    slotView(tenant.value, 'sandbox', origins, deps), slotView(tenant.value, 'production', origins, deps),
   ]);
   const source = production.source;
   const organizationStatus = production.organizationStatus;
   return ok({
     source,
     ...(organizationStatus === undefined ? {} : { organizationStatus }),
-    redirectUri: `${origin}${FURGONETKA_CALLBACK_PATH}`,
+    redirectUri: `${origins.studio}${FURGONETKA_CALLBACK_PATH}`,
+    checkoutOrigin: origins.checkout,
     slots: { sandbox: sandbox.view, production: production.view },
   });
 };
@@ -307,10 +320,10 @@ export const configureFurgonetka = async (ctx: Ctx, input: unknown, deps: Furgon
   const parsed = configureFurgonetkaSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid Furgonetka configuration'));
   const { slot, app, defaults, map } = parsed.data;
-  const origin = await deps.origin(tenant.value);
-  if (map !== undefined && map.origin !== origin) return err(validation('The map origin must match the verified checkout origin.'));
+  const origins = await slotOrigins(tenant.value, deps);
+  if (map !== undefined && map.origin !== origins.checkout) return err(validation('The map origin must match the verified checkout origin.'));
   if (app === undefined && defaults === undefined && map === undefined) {
-    return ok((await slotView(tenant.value, slot, origin, deps)).view);
+    return ok((await slotView(tenant.value, slot, origins, deps)).view);
   }
   if (app === undefined && defaults === undefined && map !== undefined && deps.store.changeMap !== undefined) {
     const savedMap = await deps.store.changeMap(tenant.value, slot, (connection, effective) => {
@@ -332,7 +345,7 @@ export const configureFurgonetka = async (ctx: Ctx, input: unknown, deps: Furgon
       };
       return ok({ value: null });
     });
-    return savedMap.ok ? ok((await slotView(tenant.value, slot, origin, deps)).view) : savedMap;
+    return savedMap.ok ? ok((await slotView(tenant.value, slot, origins, deps)).view) : savedMap;
   }
   const saved = await deps.store.change(tenant.value, slot, (connection, credentials) => {
     const previous = appPair(credentials, slot, deps)?.app;
@@ -357,7 +370,7 @@ export const configureFurgonetka = async (ctx: Ctx, input: unknown, deps: Furgon
     };
     return ok({ value: null, state: null, credentials: [secret(keys.clientId, app.clientId), secret(keys.clientSecret, app.clientSecret)] });
   });
-  return saved.ok ? ok((await slotView(tenant.value, slot, origin, deps)).view) : saved;
+  return saved.ok ? ok((await slotView(tenant.value, slot, origins, deps)).view) : saved;
 };
 
 export const startFurgonetkaOAuth = async (ctx: Ctx, browser: FurgonetkaBrowser, slot: FurgonetkaSlot, replaceCompany: boolean, deps: FurgonetkaSettingsDeps) => {
@@ -404,7 +417,7 @@ export const finishFurgonetkaOAuth = async (ctx: Ctx, browser: FurgonetkaBrowser
   if (!grant.ok) return err(providerError(grant.error));
   const company = await deps.provider.company(slot, grant.value.accessToken);
   if (!company.ok) return err(providerError(company.error));
-  if (await deps.origin(tenantId) !== target.value.origin) return err(conflict());
+  if (await deps.studioOrigin(tenantId) !== target.value.origin) return err(conflict());
   return deps.store.change(tenantId, slot, (connection) => {
     if (connection.generation !== consumed.value.state.generation || connection.attempt !== hash) return err(conflict());
     if (connection.companyId !== null && connection.companyId !== company.value) {
@@ -415,6 +428,7 @@ export const finishFurgonetkaOAuth = async (ctx: Ctx, browser: FurgonetkaBrowser
     invalidate(connection, deps);
     connection.companyId = company.value;
     saveGrant(connection, grant.value, issuedAt, deps);
+    connection.redirectUri = redirectUri;
     return ok({ value: { status: 'connected' } });
   });
 };
@@ -647,7 +661,7 @@ const POINTS_UNAVAILABLE: FurgonetkaPointLookup = { kind: 'unavailable' };
 
 export const createFurgonetkaCheckoutDirectory = (deps: FurgonetkaSettingsDeps, budget: PublicRateLimitDeps, mapEnabled = false): FurgonetkaCheckoutDirectory => ({
   ...(mapEnabled ? { map: async (tenantId: string, origin: string) => {
-    if (!origin.startsWith('https://') || await deps.origin(tenantId) !== origin) return null;
+    if (!origin.startsWith('https://') || await deps.checkoutOrigin(tenantId) !== origin) return null;
     const effective = await readEffectiveFurgonetkaSlot(tenantId, 'production', deps);
     if (effective.source === 'organization') {
       if (effective.organizationStatus !== 'active' || effective.connection === null || effective.connection.reconnectRequired
@@ -669,7 +683,7 @@ export const createFurgonetkaCheckoutDirectory = (deps: FurgonetkaSettingsDeps, 
     return parsed?.success === true ? parsed.data : null;
   } } : {}),
   company: async (tenantId, slot) => {
-    const result = await slotView(tenantId, slot, '', deps);
+    const result = await slotView(tenantId, slot, null, deps);
     return result.view.status === 'connected' ? result.view.companyId : null;
   },
   service: async (tenantId, slot, bindings) => {
@@ -694,7 +708,8 @@ export const createFurgonetkaCheckoutDirectory = (deps: FurgonetkaSettingsDeps, 
 export const createFurgonetkaMapClient = async (ctx: Ctx, browser: FurgonetkaBrowser, slot: FurgonetkaSlot, deps: FurgonetkaSettingsDeps): Promise<Result<FurgonetkaSlotView, AppError>> => {
   const target = await verifyFurgonetkaOwner(ctx, browser, deps, authorizeTenant(ctx, 'tenant:secret:write'));
   if (!target.ok) return target;
-  const { tenantId, origin } = target.value;
+  const { tenantId } = target.value;
+  const origin = await deps.checkoutOrigin(tenantId);
   if (!origin.startsWith('https://')) return err(validation('The verified checkout origin must use HTTPS.'));
   const orgAccess = await verifyInheritedFurgonetkaOrganizationAccess(ctx, tenantId, deps);
   if (!orgAccess.ok) return orgAccess;
@@ -713,7 +728,7 @@ export const createFurgonetkaMapClient = async (ctx: Ctx, browser: FurgonetkaBro
   const host = new URL(origin).host;
   const forOrigin = (client: (typeof clients.value)[number]) => client.status === 'active' && client.urls.some((url) => url === origin || url === host);
   const match = clients.value.filter(forOrigin);
-  if (await deps.origin(tenantId) !== origin) return err(conflict());
+  if (await deps.checkoutOrigin(tenantId) !== origin) return err(conflict());
   const claimUntil = now(deps) + 30_000;
   const runMapChange = <T>(
     fn: (connection: FurgonetkaConnection) => Result<{ value: T }, AppError>,
@@ -776,7 +791,7 @@ export const createFurgonetkaMapClient = async (ctx: Ctx, browser: FurgonetkaBro
     if (!saved.ok) return saved;
     if (!created.ok) return err(mapRecovery());
   }
-  return ok((await slotView(tenantId, slot, origin, deps)).view);
+  return ok((await slotView(tenantId, slot, await slotOrigins(tenantId, deps), deps)).view);
 };
 
 export const withFurgonetkaReadAccount = async <T>(

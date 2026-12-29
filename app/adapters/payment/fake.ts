@@ -113,6 +113,8 @@ const fakeRefunds = (resolver: TenantSecretResolver, options: FakePaymentProvide
  */
 export const createFakePaymentProvider = (resolver: TenantSecretResolver, options: FakePaymentProviderOptions = {}): PaymentProvider => {
   const { refundMethods, noteCharge } = fakeRefunds(resolver, options);
+  const idempotentSessions = new Map<string, { sessionId: string; clientSecret?: string; url?: string }>();
+  const openAttemptSessions = new Map<string, { tenantId: string; inlineAttemptId: string; generation: number }>();
   return {
     ...refundMethods,
     configureWebhook: async () => ok({
@@ -137,15 +139,32 @@ export const createFakePaymentProvider = (resolver: TenantSecretResolver, option
         ? await resolver.resolve(input.tenantId, input.mode === 'test' ? 'stripe.testRestrictedKey' : 'stripe.restrictedKey')
         : ok(credential.restrictedKey);
       if (!key.ok) return key;
+      const replayKey = input.idempotencyKey === undefined ? undefined : JSON.stringify([input.tenantId, input.idempotencyKey]);
+      const replayed = replayKey === undefined ? undefined : idempotentSessions.get(replayKey);
+      if (replayed !== undefined) return ok(replayed);
       const sessionId = `${credential === undefined ? 'cs_fake' : 'cs_test_fake'}_${randomUUID()}`;
-      return ok({ url: `https://fake.checkout.local/${sessionId}`, sessionId });
+      const session = input.inline === true
+        ? { sessionId, clientSecret: `${sessionId}_secret_${randomUUID()}` }
+        : { sessionId, url: `https://fake.checkout.local/${sessionId}` };
+      if (replayKey !== undefined) idempotentSessions.set(replayKey, session);
+      if (input.inlineAttempt !== undefined) {
+        openAttemptSessions.set(sessionId, { tenantId: input.tenantId, inlineAttemptId: input.inlineAttempt.id, generation: input.inlineAttempt.generation });
+      }
+      return ok(session);
     },
     expireCheckoutSession: async (input, credential) => {
       const key = credential === undefined
         ? await resolver.resolve(input.tenantId, input.mode === 'test' ? 'stripe.testRestrictedKey' : 'stripe.restrictedKey')
         : ok(credential.restrictedKey);
       if (!key.ok) return key;
+      openAttemptSessions.delete(input.sessionId);
       return ok({ expired: true });
+    },
+    expireOpenInlineSessions: async (input) => {
+      const matching = [...openAttemptSessions].filter(([, session]) =>
+        session.tenantId === input.tenantId && session.inlineAttemptId === input.inlineAttemptId && session.generation < input.beforeGeneration);
+      for (const [sessionId] of matching) openAttemptSessions.delete(sessionId);
+      return ok({ expired: matching.length });
     },
     cancelSubscription: async () => ok({ canceled: true, alreadySettled: false }),
     verifyWebhookEvent: async (input) => {

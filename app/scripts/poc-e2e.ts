@@ -1014,6 +1014,7 @@ const driveCli = async (port: number, homes: string[]): Promise<number> => {
     'free personalised sales link checkout',
     checkoutSessionOutputSchema,
   );
+  if (freeCheckout.url === undefined) throw new Error('Expected a hosted checkout URL');
   assert(new URL(freeCheckout.url).searchParams.get('status') === 'success', `free checkout should succeed: ${freeCheckout.url}`);
   const dedicationOrders = expectOk(
     await cli(['--tenant', 'alfa', 'orders', 'list', '--search', 'dedication@together.dev'], alfaHome),

@@ -24,6 +24,21 @@ describe('checkout session answer', () => {
     expect(envelopeSchema(checkoutSessionOutputSchema).parse({ ok: true, data: free })).toEqual({ ok: true, data: free });
   });
 
+  it('accepts a secret only as an alternative to a redirect on a paid checkout', () => {
+    const clientSecret = 'cs_test_mock_secret';
+    expect(checkoutSessionOutputSchema.parse({ clientSecret, inlineGeneration: 1 })).toEqual({ clientSecret, inlineGeneration: 1 });
+    for (const invalid of [
+      {},
+      { clientSecret: '' },
+      { clientSecret },
+      { clientSecret, inlineGeneration: 1, free: true },
+      { clientSecret, inlineGeneration: 1, url: 'https://payments.example.test' },
+      { url: 'https://payments.example.test', inlineGeneration: 1 },
+    ]) {
+      expect(checkoutSessionOutputSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
   it('still parses an answer that goes to payment', () => {
     const paid = { url: 'https://payments.example.test/session/1', free: false };
     expect(checkoutSessionOutputSchema.parse(paid)).toEqual(paid);

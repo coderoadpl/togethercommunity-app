@@ -165,6 +165,18 @@ const externalReaders = [...ses, ...documentedNames(documentedSection(conditiona
 const example = new Set(Array.from(read(app, '.env.example').matchAll(/^#?\s*([A-Z_][A-Z0-9_]*)=/gmu), (match) => variable.parse(match[1])));
 
 describe('K3s application environment', () => {
+  it('carries no OIDC signing-key wiring in a dormant deployment', () => {
+    const deployment = appContainer(parse(read(k8s, 'base/together/app/deployment.yaml')));
+    expect((deployment.env ?? []).filter(({ name }) => name === 'OIDC_SIGNING_KEYS')).toEqual([]);
+    const bindings = podEnvironment();
+    expect(bindings.has('OIDC_SIGNING_KEYS')).toBe(false);
+    expect(envSchema.parse(Object.fromEntries(bindings)).OIDC_PROVIDER).toBe('disabled');
+    expect(example.has('OIDC_SIGNING_KEYS')).toBe(true);
+    for (const file of [baseSecrets, 'base/together/app/deployment.yaml', 'base/together/app/cron-jobs.yaml', 'overlays/prod/migrate/kustomization.yaml']) {
+      expect(read(k8s, file), file).not.toMatch(/OIDC_SIGNING_KEYS/u);
+    }
+  });
+
   it('supplies the documented production, SES and TLS admission variables and satisfies server boot validation', () => {
     const bindings = podEnvironment();
     expect(required).toContain('DATABASE_URL');

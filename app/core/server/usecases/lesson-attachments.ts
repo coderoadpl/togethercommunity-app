@@ -4,6 +4,7 @@ import {
   lessonAttachmentUploadInputSchema,
   notFound,
   ok,
+  storageFailureIsDefinite,
   validation,
   type AppError,
   type LessonAttachment,
@@ -211,24 +212,28 @@ export const deleteLessonAttachment = async (
     deps.logger.error(`[lesson-attachment] tenant "${tenant.value}" could not delete storage object "${attachment.storageKey}": ${configuration.error.message}`);
     return configuration;
   }
+  const deleted = await deps.attachments.delete(tenant.value, attachmentId);
+  if (!deleted) return err(notFound(`No attachment "${attachmentId}" on this lesson`));
   const deletedObject = await deps.storage.delete({
     url: deps.storage.objectUrl(configuration.value, attachment.storageKey).toString(),
     accessKeyId: configuration.value.accessKeyId,
     secretAccessKey: configuration.value.secretAccessKey,
     region: configuration.value.region,
   });
-  if (!deletedObject.ok) {
-    deps.logger.error(`[lesson-attachment] tenant "${tenant.value}" could not delete storage object "${attachment.storageKey}": ${deletedObject.error.message}`);
+  if (deletedObject.ok) return ok({ deleted: true });
+  if (storageDidNotConfirm(deletedObject.error)) {
+    deps.logger.error(`[lesson-attachment] tenant "${tenant.value}" deleted attachment "${attachmentId}" of lesson "${lessonId}" but its stored file may remain: the storage did not confirm the deletion`);
+    return ok({ deleted: true });
   }
-  const deleted = await deps.attachments.delete(tenant.value, attachmentId);
-  if (!deleted) return err(notFound(`No attachment "${attachmentId}" on this lesson`));
-  return deletedObject.ok
-    ? ok({ deleted: true })
-    : err({
-        ...deletedObject.error,
-        message: `Attachment detached, but storage object "${attachment.storageKey}" could not be deleted: ${deletedObject.error.message}`,
-    });
+  deps.logger.error(`[lesson-attachment] tenant "${tenant.value}" could not delete storage object "${attachment.storageKey}": ${deletedObject.error.message}`);
+  return err({
+    ...deletedObject.error,
+    message: `Attachment detached, but storage object "${attachment.storageKey}" could not be deleted: ${deletedObject.error.message}`,
+  });
 };
+
+const storageDidNotConfirm = (error: AppError): boolean =>
+  error.code === 'integration_unavailable' && !storageFailureIsDefinite(error);
 
 export const deleteLessonAttachmentObjects = async (
   ctx: Ctx,

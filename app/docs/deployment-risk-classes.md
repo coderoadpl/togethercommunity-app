@@ -49,11 +49,18 @@ weaken Together's target production wall.
    through staging and production. After each deployment, the owner must run
    `smoke:remote` with `EXPECTED_SHA` set to the approved Git SHA and retain the
    result. The command permits the variable to be omitted, so this is a manual
-   post-deployment attestation step, not an automated acceptance gate. On
-   Kubernetes, the supported `prod-smoke` trigger is manual `workflow_dispatch`
-   with the full 40-character `expected_sha` (its `deployment_status` trigger
-   runs only if an external delivery step publishes a GitHub `Production`
-   deployment status). The `staging-smoke` workflow invokes
+   post-deployment attestation step, not an automated acceptance gate. Today's
+   Kubernetes path is manual `workflow_dispatch` with the full 40-character
+   `expected_sha` until `PROD_SMOKE_DELIVERY` is switched to `cluster` under the
+   [switching prerequisites](observability.md#prod_smoke_delivery). With
+   `PROD_SMOKE_DELIVERY=cluster`, `prod-smoke` polls verified served commits
+   every ten minutes until a current pass marker exists; manual dispatch on
+   `main` with the full `expected_sha` remains the repeat path. Unset or
+   `hosting` preserves successful `Production` deployment-status and manual
+   triggers, with scheduled ticks skipped before credentials. Neither release
+   publication nor rollback approval deploys or starts smoke. See
+   [trigger semantics and limits](observability.md#post-deploy-remote-smoke).
+   The `staging-smoke` workflow invokes
    `smoke:staging` on staging pushes, a daily schedule, and manual dispatch.
    These are post-deployment monitors: they do not block a deployment and do
    not replace the owner's retained attestation or approval; see
@@ -71,7 +78,15 @@ dismissal, last-push approval, and resolved review threads; staging requires
 zero approvals. A repeat reading on 2026-11-13 returned the same values; neither
 reading included the rulesets' bypass lists.
 
-Both branches must require up-to-date status checks and resolved review threads.
+`staging-next` is an integration branch without a ruleset: its checks are
+evidence, not an enforced gate. The delivery procedure requires that nothing reaches
+`staging` except through a pull request that passes the `staging` ruleset on its
+own head; checks on a `staging-next` head do not satisfy that requirement.
+Review metadata therefore keeps PRs merged into `staging-next` in
+`ungated_integration_prs`, including their `base_ref`, separate
+from the `merged_prs` list of PRs merged into `staging`.
+
+`main` and `staging` must both require up-to-date status checks and resolved review threads.
 The live settings remain weaker in two places, which are open gaps rather than
 waived requirements: `main-protection` has
 `strict_required_status_checks_policy=false`, so `main` does not require

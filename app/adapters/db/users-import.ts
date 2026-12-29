@@ -164,6 +164,7 @@ const commitGrant = async (
           startsAt: grant.startsAt,
           expiresAt: grant.expiresAt,
           legacyId: grant.legacyId,
+          transferredFromMemberId: null,
         })
         .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.mode, 'live'), eq(productGrants.id, grant.id)))
         .returning({ id: productGrants.id });

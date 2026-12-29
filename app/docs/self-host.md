@@ -96,7 +96,10 @@ local Compose setup keeps its usual HTTP behavior.
 Owners can press **Check now** as soon as their records are published. To run
 automatic checks, configure one scheduler to call `/api/internal/domain-check`
 every 15 minutes using `CRON_SECRET`; Compose does not schedule this endpoint
-itself. The check processes pending domains, not already active ones.
+itself. The check processes pending domains and, among the active ones, only the
+hosts that hold a Studio override; without the scheduler
+[Studio recovery](custom-domains.md#recover-studio-when-its-address-breaks) does
+not start by itself.
 
 ## Clone-to-panel budget
 

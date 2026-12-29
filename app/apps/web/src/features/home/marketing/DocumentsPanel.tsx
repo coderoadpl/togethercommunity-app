@@ -154,7 +154,7 @@ const DocumentForm = ({ document, versions = [] }: { document?: TenantDocument |
             <Typography variant="body2">
               {t.marketing.latestUrl}: <MuiLink component={Link} to={`/legal/${encodeURIComponent(document.slug)}`} target="_blank" rel="noreferrer">{`${origin}/legal/${document.slug}`}</MuiLink>
             </Typography>
-            {published.toSorted((a, b) => b.version - a.version).map((version) => (
+            {[...published].sort((a, b) => b.version - a.version).map((version) => (
               <Typography key={version.id} variant="body2">
                 {t.marketing.immutableUrl({ version: version.version })}: <MuiLink component={Link} to={`/legal/${encodeURIComponent(document.slug)}/v/${version.version}`} target="_blank" rel="noreferrer">{`${origin}/legal/${document.slug}/v/${version.version}`}</MuiLink>
               </Typography>
@@ -165,7 +165,7 @@ const DocumentForm = ({ document, versions = [] }: { document?: TenantDocument |
       {document === undefined ? null : (
         <SectionCard title={t.marketing.versions}>
           <Stack spacing="0.75rem">
-            {versions.toSorted((a, b) => b.version - a.version).map((version) => (
+            {[...versions].sort((a, b) => b.version - a.version).map((version) => (
               <DocumentVersionRow key={version.id} version={version} />
             ))}
           </Stack>

@@ -1,15 +1,17 @@
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, memberTombstone, type PushDevice } from '#core/domain/index.js';
 
 import { createEmailHmac } from '../crypto/email-hmac.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import { createPushDeviceRepository } from './push-devices.js';
 import { createMemberErasureRepository } from './repositories.js';
 import { members, pushDevices, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 
 const tokenOf = (seed: number): string => seed.toString(16).padStart(64, '0');
 
@@ -66,6 +68,18 @@ describe('push device repository', () => {
       expect.objectContaining({ userId: 'user-1', tenantId: 'workspace', lastSeenAt: deviceFor('user-1', 'workspace', seed).lastSeenAt }),
     ]);
     expect((await repository.listForTenant('other')).map((device) => device.token)).not.toContain(tokenOf(seed));
+  });
+
+  it.each([
+    ['refreshes', 'user-1', 700, 'registered'],
+    ['refuses', 'user-3', 701, 'held_by_another_person'],
+  ] as const)('%s a token first registered during the wait when the session default is repeatable read', async (_label, userId, seed, outcome) => {
+    expect(await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => createPushDeviceRepository(tx).register('workspace', deviceFor('user-1', 'workspace', seed), 20),
+      take: (session) => createPushDeviceRepository(session).register('workspace', deviceFor(userId, 'workspace', seed, 1), 20),
+    })).toBe(outcome);
   });
 
   it('keeps only the most recently seen devices of a user in a workspace', async () => {

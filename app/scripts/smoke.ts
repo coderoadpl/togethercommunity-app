@@ -21,6 +21,7 @@ import {
   envelopeSchema,
   m2mImportBatchOutputSchema,
   EXIT_CODE_BY_ERROR_CODE,
+  surfaceAssignmentsOutputSchema,
   TENANT_HEADER,
 } from '#core/contract/index.js';
 import { SMOKE_TENANT_CREATOR_EMAIL } from '#core/domain/index.js';
@@ -2236,6 +2237,89 @@ const driveSurveyFlow = async (port: number, homes: string[]): Promise<void> => 
   expectError(await cli(['survey', 'show', surveyId]), 'surveys: deleted survey', EXIT_CODE_BY_ERROR_CODE.not_found, 'not_found');
 };
 
+const SURFACE_FIXTURE_DOMAINS = [
+  { id: 'smoke-surface-shop', tenantId: 'tenant-acme', domain: 'shop.surfaces-smoke.example.net', verified: true },
+  { id: 'smoke-surface-pending', tenantId: 'tenant-acme', domain: 'pending.surfaces-smoke.example.net', verified: false },
+  { id: 'smoke-surface-other', tenantId: 'tenant-studio', domain: 'studio.surfaces-smoke.example.org', verified: true },
+] as const;
+const SURFACE_FIXTURE_ADMIN_ID = 'smoke-surface-admin';
+
+const driveSurfaceAssignments = async (port: number, homes: string[]): Promise<void> => {
+  const url = `http://localhost:${port}`;
+  const ownerHome = mkdtempSync(join(tmpdir(), 'smoke-surfaces-owner-'));
+  const adminHome = mkdtempSync(join(tmpdir(), 'smoke-surfaces-admin-'));
+  homes.push(ownerHome, adminHome);
+  const cli = (args: string[], home: string): Promise<Run> =>
+    run(tsxBin, ['apps/cli/src/main.ts', '--json', '--api-url', url, '--tenant', 'acme', ...args], { HOME: home });
+  const surfacesOf = (result: Run, label: string) => surfaceAssignmentsOutputSchema.parse(expectOk(result, label)).surfaces;
+  const db = new pg.Client({ connectionString: smokeDatabaseUrl });
+  await db.connect();
+  const acmeState = async (): Promise<string> => JSON.stringify([
+    (await db.query('SELECT id, domain, kind, verified FROM tenant_domains WHERE tenant_id = $1 ORDER BY id', ['tenant-acme'])).rows,
+    (await db.query('SELECT user_id, role FROM tenant_admins WHERE tenant_id = $1 ORDER BY user_id', ['tenant-acme'])).rows,
+    (await db.query('SELECT role, domain_id FROM surface_assignments WHERE tenant_id = $1 ORDER BY role', ['tenant-acme'])).rows,
+  ]);
+  const before = await acmeState();
+  try {
+    for (const fixture of SURFACE_FIXTURE_DOMAINS) {
+      await db.query(
+        "INSERT INTO tenant_domains (id, tenant_id, domain, kind, verified, verified_at) VALUES ($1, $2, $3, 'custom', $4, CASE WHEN $4 THEN now() END)",
+        [fixture.id, fixture.tenantId, fixture.domain, fixture.verified],
+      );
+    }
+    const adminUser = z.object({ id: z.string() }).parse((await db.query('SELECT id FROM "user" WHERE email = $1', ['creator@together.dev'])).rows[0]);
+    await db.query("INSERT INTO tenant_admins (id, tenant_id, user_id, role) VALUES ($1, 'tenant-acme', $2, 'admin')", [SURFACE_FIXTURE_ADMIN_ID, adminUser.id]);
+
+    expectOk(await cli(['login', '--email', SMOKE_TENANT_CREATOR_EMAIL, '--password', 'demo-password-15'], ownerHome), 'surfaces: owner login');
+    expectOk(await cli(['login', '--email', 'creator@together.dev', '--password', 'demo-password-15'], adminHome), 'surfaces: admin login');
+
+    const platform = `http://acme.localhost:${port}`;
+    const initial = surfacesOf(await cli(['tenant', 'surfaces', 'show'], ownerHome), 'surfaces: show before');
+    assert(initial.assignments.length === 5 && initial.assignments.every((entry) => entry.domain === null), `surfaces: expected no assignments before, got ${JSON.stringify(initial.assignments)}`);
+    assert(initial.origins.length === 4 && initial.origins.every((entry) => entry.origin === platform), `surfaces: expected every surface on ${platform}, got ${JSON.stringify(initial.origins)}`);
+
+    const [shop, pending, other] = SURFACE_FIXTURE_DOMAINS;
+    const assigned = surfacesOf(await cli(['tenant', 'surfaces', 'set', 'checkout', shop.domain.toUpperCase()], ownerHome), 'surfaces: set checkout');
+    const between = surfacesOf(await cli(['tenant', 'surfaces', 'show'], ownerHome), 'surfaces: show between');
+    assert(JSON.stringify(between) === JSON.stringify(assigned), 'surfaces: show after set differs from the set answer');
+    assert(between.assignments.find((entry) => entry.role === 'checkout')?.domain === shop.domain, `surfaces: checkout not assigned: ${JSON.stringify(between.assignments)}`);
+    assert(between.assignments.filter((entry) => entry.domain !== null).length === 1, 'surfaces: set touched another role');
+    assert(between.origins.find((entry) => entry.surface === 'checkout')?.origin === `https://${shop.domain}`, `surfaces: checkout origin not resolved: ${JSON.stringify(between.origins)}`);
+    assert(between.origins.filter((entry) => entry.surface !== 'checkout').every((entry) => entry.origin === platform), 'surfaces: other surfaces left the platform origin');
+
+    const validationExit = EXIT_CODE_BY_ERROR_CODE.validation;
+    const forbiddenExit = EXIT_CODE_BY_ERROR_CODE.forbidden;
+    expectError(await cli(['tenant', 'surfaces', 'set', 'everything', shop.domain], ownerHome), 'surfaces: set an unknown role', validationExit, 'validation');
+    expectError(await cli(['tenant', 'surfaces', 'clear', 'everything'], ownerHome), 'surfaces: clear an unknown role', validationExit, 'validation');
+    expectError(await cli(['tenant', 'surfaces', 'set', 'storefront', pending.domain], ownerHome), 'surfaces: set an unverified domain', validationExit, 'validation');
+    expectError(await cli(['tenant', 'surfaces', 'set', 'storefront', 'missing.surfaces-smoke.example.net'], ownerHome), 'surfaces: set an unknown domain', validationExit, 'validation');
+    expectError(await cli(['tenant', 'surfaces', 'set', 'storefront', other.domain], ownerHome), 'surfaces: set a domain of another workspace', validationExit, 'validation');
+    expectError(await cli(['tenant', 'surfaces', 'set', 'storefront', 'acme.localhost'], ownerHome), 'surfaces: set the platform subdomain', validationExit, 'validation');
+
+    const adminView = surfacesOf(await cli(['tenant', 'surfaces', 'show'], adminHome), 'surfaces: admin show');
+    assert(JSON.stringify(adminView) === JSON.stringify(between), 'surfaces: admin sees a different map');
+    expectError(await cli(['tenant', 'surfaces', 'set', 'storefront', shop.domain], adminHome), 'surfaces: admin set', forbiddenExit, 'forbidden');
+    expectError(await cli(['tenant', 'surfaces', 'clear', 'checkout'], adminHome), 'surfaces: admin clear', forbiddenExit, 'forbidden');
+    assert(JSON.stringify(surfacesOf(await cli(['tenant', 'surfaces', 'show'], ownerHome), 'surfaces: show after refusals')) === JSON.stringify(between), 'surfaces: a refused command changed the map');
+
+    const cleared = surfacesOf(await cli(['tenant', 'surfaces', 'clear', 'checkout'], ownerHome), 'surfaces: clear checkout');
+    assert(JSON.stringify(cleared) === JSON.stringify(initial), `surfaces: clear did not restore the platform map: ${JSON.stringify(cleared)}`);
+    const unassigned = surfacesOf(await cli(['tenant', 'surfaces', 'clear', 'studio'], ownerHome), 'surfaces: clear a role without an assignment');
+    assert(JSON.stringify(unassigned) === JSON.stringify(initial), 'surfaces: clearing an unassigned role changed the map');
+    const after = surfacesOf(await cli(['tenant', 'surfaces', 'show'], ownerHome), 'surfaces: show after');
+    assert(JSON.stringify(after) === JSON.stringify(initial), `surfaces: show after differs from show before: ${JSON.stringify(after)}`);
+
+    await db.query('DELETE FROM tenant_admins WHERE id = $1', [SURFACE_FIXTURE_ADMIN_ID]);
+    expectError(await cli(['tenant', 'surfaces', 'show'], adminHome), 'surfaces: show outside the workspace', forbiddenExit, 'forbidden');
+  } finally {
+    await db.query('DELETE FROM tenant_admins WHERE id = $1', [SURFACE_FIXTURE_ADMIN_ID]);
+    await db.query('DELETE FROM tenant_domains WHERE id = ANY($1)', [SURFACE_FIXTURE_DOMAINS.map((fixture) => fixture.id)]);
+  }
+  const restored = await acmeState();
+  await db.end();
+  assert(restored === before, `surfaces: the fixture workspace changed.\nbefore: ${before}\nafter: ${restored}`);
+};
+
 const startedAt = Date.now();
 const homes: string[] = [];
 let server: ChildProcess | null = null;
@@ -2287,6 +2371,8 @@ try {
   await driveSurveyFlow(port, homes);
   console.log('smoke: following tenant redirects...');
   await driveTenantRedirects(port, homes);
+  console.log('smoke: setting and clearing a surface assignment...');
+  await driveSurfaceAssignments(port, homes);
   console.log('smoke: proving password rotation with two isolated CLI homes...');
   await proveCliPasswordRotation(port, homes);
   console.log('smoke: proving provider-validated email verification resend...');

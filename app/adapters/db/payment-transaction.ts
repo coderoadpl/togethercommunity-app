@@ -1,3 +1,5 @@
+import { sql } from 'drizzle-orm';
+
 import { internal, type AppError, type Result } from '#core/domain/index.js';
 import { serializeErrorChain } from '#core/server/log-safety.js';
 import type { EnrollmentTransactionPort, PaymentTransactionPort } from '#core/server/index.js';
@@ -11,6 +13,8 @@ import { createOrderRefundJobRepository } from './order-refund-jobs.js';
 import { createOrderStaffRefundRepository } from './order-staff-refunds.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { createStockRepository } from './stock.js';
+import { createFreeCheckoutFulfilmentRepository } from './free-checkout-fulfilments.js';
+import { createSurfaceAssignmentRepository } from './surface-assignment-repository.js';
 import {
   createMemberRepository,
   createCheckoutConsentCaptureRepository,
@@ -33,15 +37,24 @@ import { createPurchaseSmokeRepository } from './purchase-smoke.js';
 export const createStripeWebhookTenantReaders = (db: Db) => ({
   tenants: createTenantRepository(db),
   tenantDomains: createTenantDomainRepository(db),
+  surfaceAssignments: createSurfaceAssignmentRepository(db),
   tenantAccess: createTenantAccessReader(db),
 });
+
+export const lockPaymentSettlement = async (db: Db, tenantId: string): Promise<void> => {
+  // Invoice events read each other's orders (a paid invoice restores access only when no other invoice is still failed).
+  await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`payment-settlement:${tenantId}`}, 0))`);
+};
 
 export const createPaymentTransactionPort = (db: Db): PaymentTransactionPort => ({
   run: async (operation, tenantId) => {
     let rejected: Result<never, AppError> | null = null;
     try {
       return await db.transaction(async (tx) => {
-        if (tenantId !== undefined) await lockEmailEventErasure(tx, tenantId);
+        if (tenantId !== undefined) {
+          await lockPaymentSettlement(tx, tenantId);
+          await lockEmailEventErasure(tx, tenantId);
+        }
         const members = createMemberRepository(tx);
         const grants = createProductGrantRepository(tx);
         const emailOutbox = createEmailOutboxRepository(tx);
@@ -85,6 +98,7 @@ export const createPaymentTransactionPort = (db: Db): PaymentTransactionPort => 
             tenants: createTenantRepository(tx),
             tenantAccess: createTenantAccessReader(tx),
             tenantDomains: createTenantDomainRepository(tx),
+            surfaceAssignments: createSurfaceAssignmentRepository(tx),
           },
           checkoutConsentJobs: createCheckoutConsentJobRepository(tx),
           checkoutSnapshots: createCheckoutSnapshotRepository(tx),
@@ -106,13 +120,14 @@ export const createPaymentTransactionPort = (db: Db): PaymentTransactionPort => 
           purchaseSmoke: createPurchaseSmokeRepository(tx),
           enrollmentTransaction,
           stock: createStockRepository(tx),
+          freeCheckoutFulfilments: createFreeCheckoutFulfilmentRepository(tx),
         });
         if (!result.ok) {
           rejected = result;
           tx.rollback();
         }
         return result;
-      });
+      }, { isolationLevel: 'read committed' });
     } catch (cause) {
       if (rejected !== null) return rejected;
       return {

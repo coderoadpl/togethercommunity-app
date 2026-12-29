@@ -77,6 +77,7 @@ export const shopIntegrationRoutes = (deps: AppDeps): readonly ShopMachineRoute[
         appBaseUrl: deps.appBaseUrl,
         baseDomain: deps.baseDomain,
         singleTenantMode: deps.singleTenantMode,
+        stripeElementsEnabled: deps.stripeElementsEnabled === true,
         payment: deps.payment,
         tenantSecrets: deps.tenantSecrets,
         secretCrypto: deps.secretCrypto,

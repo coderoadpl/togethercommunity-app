@@ -11,7 +11,7 @@ import { readJson } from './read-json.js';
 import { respond } from './respond.js';
 
 type AccountEmailChangeRouteDeps = Pick<AppDeps,
-  | 'accountEmailChange' | 'authPort' | 'rateLimitBuckets' | 'tenants' | 'tenantDomains' | 'dispatchEmail'
+  | 'accountEmailChange' | 'authPort' | 'rateLimitBuckets' | 'tenants' | 'tenantDomains' | 'surfaceOrigins' | 'dispatchEmail'
   | 'ids' | 'clock' | 'appBaseUrl' | 'baseDomain' | 'platformHost' | 'singleTenantMode'>;
 
 const limiterOf = (deps: AccountEmailChangeRouteDeps) => ({ buckets: deps.rateLimitBuckets, clock: deps.clock });
@@ -21,10 +21,7 @@ export const registerAccountEmailChangeRequestRoute = (app: Hono<AppVars>, deps:
     ...deps.accountEmailChange,
     accounts: deps.authPort,
     limiter: limiterOf(deps),
-    tenantDomains: deps.tenantDomains,
-    appBaseUrl: deps.appBaseUrl,
-    baseDomain: deps.baseDomain,
-    singleTenantMode: deps.singleTenantMode,
+    surfaceOrigins: deps.surfaceOrigins,
     ids: deps.ids,
     clock: deps.clock,
   })));

@@ -3,16 +3,18 @@ import { createServer, type Socket } from 'node:net';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { errorChainEntrySchema } from '#core/domain/index.js';
+import { errorChainEntrySchema, type Tenant } from '#core/domain/index.js';
+import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
 
-import { createTrustedOrigins, FAILURE_RETRY_MS } from '../apps/server/src/trusted-origins.js';
+import { createTrustedOrigins } from '../apps/server/src/trusted-origins.js';
 
 import { createDb } from '#adapters/db/client.js';
 import { testPoolOf } from '#adapters/db/test-pool.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const configuredOrigins = ['https://app.example.test'];
-const customOrigin = 'https://members.example.test';
+const customHost = 'members.example.test';
+const workspace: Tenant = { id: 'acme', slug: 'acme', name: 'Acme', status: 'active', plan: 'hosted', contentVersion: 1 };
 
 const isolatedConnectionString = (): string => {
   const url = new URL(baseDatabaseUrl);
@@ -25,7 +27,7 @@ afterEach(() => {
 });
 
 describe('node-postgres connection faults', () => {
-  it('recovers trusted origins after a real connection timeout and the failure backoff', async () => {
+  it('refuses trusted origins on a real connection timeout and recovers on the next request', async () => {
     const sockets = new Set<Socket>();
     const server = createServer((socket) => {
       sockets.add(socket);
@@ -54,31 +56,41 @@ describe('node-postgres connection faults', () => {
         cause: { message: 'Connection terminated unexpectedly' },
       });
       let healthy = false;
-      let now = 0;
-      const logger = { error: vi.fn(), warn: vi.fn() };
-      const loadCustomOrigins = vi.fn(async () => {
+      const listAssignments = vi.fn(async () => {
         await (healthy ? healthyDb : failingDb).execute('select 1');
-        return [customOrigin];
+        return [];
       });
+      const tenantDomains = createInMemoryTenantDomainRepository([
+        tenantDomainFixture({ id: 'members', tenantId: workspace.id, domain: customHost, verified: true }),
+      ]);
       const trustedOrigins = createTrustedOrigins({
         configuredOrigins,
-        loadCustomOrigins,
-        logger,
-        now: () => now,
+        customDomainOrigins: (names) => names.map((name) => `https://${name}`),
+        hosts: {
+          tenantDomains,
+          tenants: {
+            findById: async (id) => (id === workspace.id ? workspace : null),
+            findBySlug: async () => null,
+            findSole: async () => null,
+          },
+          baseDomain: 'example.test',
+          platformHost: null,
+          singleTenantMode: false,
+          surfaceOrigins: {
+            appBaseUrl: configuredOrigins[0] ?? '',
+            baseDomain: 'example.test',
+            singleTenantMode: false,
+            tenantDomains,
+            surfaceAssignments: { listByTenant: listAssignments },
+          },
+        },
       });
+      const request = () => new Request(`https://${customHost}/api/me/profile`, { headers: { host: customHost } });
 
-      expect(await trustedOrigins()).toEqual(configuredOrigins);
-      expect(logger.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Connection terminated due to connection timeout'));
-      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('cold=true'));
+      await expect(trustedOrigins(request())).rejects.toMatchObject({ cause: { message: 'Connection terminated due to connection timeout' } });
       healthy = true;
-      now += FAILURE_RETRY_MS - 1;
-      expect(await trustedOrigins()).toEqual(configuredOrigins);
-      expect(loadCustomOrigins).toHaveBeenCalledTimes(1);
-      now += 1;
-      expect(await trustedOrigins()).toEqual([...configuredOrigins, customOrigin]);
-      expect(loadCustomOrigins).toHaveBeenCalledTimes(2);
-      expect(logger.error).toHaveBeenCalledTimes(1);
-      expect(logger.warn).toHaveBeenCalledExactlyOnceWith('[trusted-origins] Domain lookup recovered after 1 failures');
+      expect(await trustedOrigins(request())).toEqual([...configuredOrigins, `https://${customHost}`]);
+      expect(listAssignments).toHaveBeenCalledTimes(2);
       expect(failingPool.totalCount).toBe(0);
       expect(failingPool.waitingCount).toBe(0);
       expect(healthyPool.waitingCount).toBe(0);

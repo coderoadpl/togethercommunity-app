@@ -10,7 +10,7 @@ export const detectors = [
   'unscanned-content', 'registry-host',
 ] as const;
 export type Detector = typeof detectors[number];
-export type Finding = { path: string; line: number; detector: Detector; evidence: string };
+export type Finding = { path: string; line: number; detector: Detector; evidence: string; label?: boolean };
 export type Policy = {
   binaryExtensions?: string[];
   registryHosts?: string[];
@@ -18,7 +18,7 @@ export type Policy = {
   pathRules: { glob: string; message: string }[];
   allowlist: { path: string; detector: Detector; value?: string; pattern?: string; reason: string }[];
 };
-export type TextLine = { path: string; line: number; text: string; lockfile?: boolean; unscanned?: boolean };
+export type TextLine = { path: string; line: number; text: string; lockfile?: boolean; unscanned?: boolean; label?: boolean };
 export type Patch = { path: string; content: string };
 export type Change = {
   lines: TextLine[]; patches: Patch[]; transient: Patch[]; messages: string; pullRequest: string; skipped: string[]; paths: string[];
@@ -151,14 +151,15 @@ export function scanLines(lines: readonly TextLine[], policy: Policy, privateTer
     if (policy.allowlist.some((entry) => entry.detector === detector && globMatches(source.path, entry.path)
       && (entry.value === value || (entry.pattern !== undefined && new RegExp(`^(?:${entry.pattern})$`, 'u').test(value))))) return;
     const evidence = detector === 'private-term' ? '' : detector === 'credential' ? `${credentialType(value)}:${masked(value)}` : masked(value);
-    const finding = { path: source.path, line: source.line, detector, evidence };
-    if (!findings.some((item) => item.path === finding.path && item.line === finding.line
+    const finding = { path: source.path, line: source.line, detector, evidence, ...(source.label ? { label: true } : {}) };
+    if (!findings.some((item) => item.path === finding.path && item.line === finding.line && item.label === finding.label
       && item.detector === detector && item.evidence === finding.evidence)) findings.push(finding);
   };
   const paths = new Set<string>();
   lines.forEach((source, index) => {
-    if (!paths.has(source.path)) {
-      paths.add(source.path);
+    const location = JSON.stringify([source.path, source.label ?? false]);
+    if (!paths.has(location)) {
+      paths.add(location);
       for (const rule of policy.pathRules) {
         if (globMatches(source.path, rule.glob)) add(source, 'forbidden-path', rule.message);
       }
@@ -215,13 +216,51 @@ export function git(root: string, args: readonly string[], input?: string): Buff
   const result = spawnSync('git', [
     '-c', 'core.hooksPath=/dev/null', '-c', 'diff.external=', '-c', 'protocol.file.allow=never',
     ...args,
-  ], { cwd: root, input, maxBuffer: 512 * 1024 * 1024, env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' } });
+  ], { cwd: root, input, maxBuffer: 512 * 1024 * 1024, env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1' } });
   if (result.error !== undefined || result.status !== 0) throw new Error('Git input could not be read');
   return result.stdout;
 }
 
 export function commit(root: string, ref: string): string {
   return git(root, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]).toString().trim();
+}
+
+const hex = (value: number, width: number) => value.toString(16).padStart(width, '0');
+
+function quotedAscii(units: Iterable<number>, escape: (unit: number) => string): string {
+  let text = '"';
+  for (const unit of units) {
+    if (unit === 0x22 || unit === 0x5c) text += `\\${String.fromCharCode(unit)}`;
+    else if (unit >= 0x20 && unit <= 0x7e && unit !== 0x23) text += String.fromCharCode(unit);
+    else text += escape(unit);
+  }
+  return `${text}"`;
+}
+
+export const logPath = (path: string): string =>
+  quotedAscii(Array.from({ length: path.length }, (_, index) => path.charCodeAt(index)), (unit) => `\\u${hex(unit, 4)}`);
+
+const logBytes = (bytes: Uint8Array): string => quotedAscii(bytes, (unit) => `\\x${hex(unit, 2)}`);
+
+export class InvalidPathError extends Error {}
+
+export const isUtf8 = (bytes: Buffer): boolean => Buffer.from(bytes.toString('utf8'), 'utf8').equals(bytes);
+
+export type LogOrigin = 'file' | 'fixed' | 'fixed-or-file';
+export const logLocation = (path: string, origin: LogOrigin): string =>
+  origin === 'fixed' ? path : origin === 'file' ? logPath(path) : `${path} or ${logPath(path)}`;
+
+const invalidPath = (problem: string, bytes: Buffer) => new InvalidPathError(`OSS hygiene: ${problem}. Path bytes: ${logBytes(bytes)}`);
+
+function nulRecords(data: Buffer): Buffer[] {
+  const records: Buffer[] = [];
+  for (let start = 0; start < data.length;) {
+    const end = data.indexOf(0, start);
+    const stop = end === -1 ? data.length : end;
+    if (stop > start) records.push(data.subarray(start, stop));
+    start = stop + 1;
+  }
+  return records;
 }
 
 export function decodeText(data: Buffer): { text: string; utf16: boolean } | undefined {
@@ -251,19 +290,26 @@ function extractedText(data: Buffer, includeWide = true): string {
   return [...ascii, ...wide].join('\n');
 }
 
-const treeCache = new Map<string, { kind: string | undefined; oid: string; path: string }[]>();
-function treeEntries(root: string, sha: string) {
+type TreeEntry = { kind: string | undefined; oid: string; path: string };
+type Tree = { entries: TreeEntry[]; invalid: Map<string, { header: string; bytes: Buffer }> };
+const treeCache = new Map<string, Tree>();
+function gitTree(root: string, sha: string): Tree {
   const key = `${root}:${sha}`;
   const cached = treeCache.get(key);
   if (cached !== undefined) return cached;
-  const entries = git(root, ['ls-tree', '-r', '-z', sha]).toString().split('\0').filter(Boolean).map((entry) => {
+  const tree: Tree = { entries: [], invalid: new Map() };
+  for (const entry of nulRecords(git(root, ['ls-tree', '-r', '-z', sha]))) {
     const separator = entry.indexOf('\t');
-    const header = entry.slice(0, separator).split(' ');
-    return { kind: header[1], oid: header[2] ?? '', path: entry.slice(separator + 1) };
-  });
-  treeCache.set(key, entries);
-  return entries;
+    const header = entry.subarray(0, separator).toString();
+    const [, kind, oid = ''] = header.split(' ');
+    const bytes = entry.subarray(separator + 1);
+    if (isUtf8(bytes)) tree.entries.push({ kind, oid, path: bytes.toString('utf8') });
+    else tree.invalid.set(bytes.toString('hex'), { header, bytes });
+  }
+  treeCache.set(key, tree);
+  return tree;
 }
+const treeEntries = (root: string, sha: string) => gitTree(root, sha).entries;
 
 function contentLines(root: string, sha: string, path: string, policy: Policy, skipped: Set<string>): TextLine[] {
   const entries = treeEntries(root, sha);
@@ -297,7 +343,10 @@ export function collectTree(root: string, ref: string, policy: Policy = defaultP
   const sha = commit(root, ref);
   const change = emptyChange();
   const skipped = new Set<string>();
-  change.paths = treeEntries(root, sha).map((entry) => entry.path);
+  const tree = gitTree(root, sha);
+  const [invalid] = tree.invalid.values();
+  if (invalid !== undefined) throw invalidPath('the scanned tree holds a path that is not valid UTF-8; rename it', invalid.bytes);
+  change.paths = tree.entries.map((entry) => entry.path);
   for (const path of change.paths) change.lines.push(...contentLines(root, sha, path, policy, skipped));
   change.skipped = [...skipped].sort();
   return change;
@@ -346,12 +395,26 @@ export function collectDiff(root: string, base: string, head: string, prText = '
   const transientSeen = new Set<string>();
   const paths = new Set<string>();
   const add = (line: TextLine) => {
-    const key = JSON.stringify([line.path, line.text, line.unscanned ?? false, line.lockfile ?? false]);
+    const key = JSON.stringify([line.path, line.text, line.unscanned ?? false, line.lockfile ?? false, line.label ?? false]);
     if (!seen.has(key)) { seen.add(key); change.lines.push(line); }
   };
   const range = (from: string, to: string, netDiff: boolean, parents: string[] = []) => {
-    const changed = git(root, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', from, to, '--']).toString().split('\0').filter(Boolean);
     const revisions = netDiff ? [] : [...new Set([baseSha, ...(parents.length > 1 ? parents : [])])];
+    const unchangedEntry = (bytes: Buffer) => {
+      const header = gitTree(root, to).invalid.get(bytes.toString('hex'))?.header;
+      return revisions.some((revision) => gitTree(root, revision).invalid.get(bytes.toString('hex'))?.header === header);
+    };
+    const records = nulRecords(git(root, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-status', '-z', from, to, '--']));
+    if (records.length % 2 !== 0) throw new Error('Unexpected Git change listing');
+    const changed: string[] = [];
+    for (let index = 0; index + 1 < records.length; index += 2) {
+      const status = records[index]?.toString();
+      const bytes = records[index + 1] ?? Buffer.alloc(0);
+      if (isUtf8(bytes)) changed.push(bytes.toString('utf8'));
+      else if (status !== 'D' && !unchangedEntry(bytes)) {
+        throw invalidPath('the change or one of its commits adds or changes the entry of a path that is not valid UTF-8; give it a valid name', bytes);
+      }
+    }
     const currentObjects = new Map(netDiff ? [] : treeEntries(root, to).map((entry) => [entry.path, entry.oid]));
     const knownObjects = revisions.map((revision) => new Map(treeEntries(root, revision).map((entry) => [entry.path, entry.oid])));
     for (const path of changed) {
@@ -419,7 +482,7 @@ export function collectDiff(root: string, base: string, head: string, prText = '
   }
   change.pullRequest = pullRequestText(prText);
   for (const [path, content] of [['<commit-messages>', change.messages], ['<pull-request>', change.pullRequest]]) {
-    (content ?? '').split('\n').forEach((value, index) => add({ path: path ?? '', line: index + 1, text: value }));
+    (content ?? '').split('\n').forEach((value, index) => add({ path: path ?? '', line: index + 1, text: value, label: true }));
   }
   change.paths = [...paths].sort();
   change.skipped = [...skipped].sort();
@@ -463,23 +526,27 @@ export function main(argv: readonly string[]): number {
     }
     if (mode === undefined) throw new Error('A scan mode is required');
     const policy = parsePolicy(JSON.parse(readFileSync(policyPath, 'utf8')));
-    const change = mode === 'stdin' ? { ...emptyChange(), lines: readFileSync(0, 'utf8').split('\n').map((value, index) => ({ path: '<stdin>', line: index + 1, text: value })) }
+    const change = mode === 'stdin' ? { ...emptyChange(), lines: readFileSync(0, 'utf8').split('\n').map((value, index) => ({ path: '<stdin>', line: index + 1, text: value, label: true })) }
       : mode === 'tree' ? collectTree(root, head, policy) : collectDiff(root, base, head, prText, policy);
     const terms = process.env.OSS_HYGIENE_PRIVATE_TERMS ?? '';
     const findings = scanLines(change.lines, policy, terms);
     const privateTerms = terms ? 'enabled' : 'absent; continuing without private terms';
     const summary = { findings: findings.length, lines: change.lines.length, skipped: change.skipped.length, privateTerms };
     const report = publicFindings(findings);
-    if (json) console.log(JSON.stringify({ ...report, summary, skipped: change.skipped }));
+    if (json) console.log(JSON.stringify({ ...report, findings: report.findings.map(({ path, line, detector, evidence }) => ({ path, line, detector, evidence })), summary, skipped: change.skipped }));
     else {
       console.log(`OSS_HYGIENE_PRIVATE_TERMS: ${privateTerms}`);
-      for (const finding of report.findings) console.log(`${JSON.stringify(finding.path)}:${String(finding.line)} ${finding.detector}${finding.evidence ? ` ${finding.evidence}` : ''}`);
+      for (const finding of report.findings) console.log(`${logLocation(finding.path, finding.label ? 'fixed' : 'file')}:${String(finding.line)} ${finding.detector}${finding.evidence ? ` ${finding.evidence}` : ''}`);
       if (report.privateTermCount) console.log(`Private-term matches: ${String(report.privateTermCount)}. Maintainers must run the scanner locally with the terms file.`);
       console.log(`Summary: ${String(findings.length)} findings; ${String(change.lines.length)} lines; ${String(change.skipped.length)} skipped`);
     }
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `completed=true\nfindings=${String(findings.length)}\nlines=${String(change.lines.length)}\nskipped=${String(change.skipped.length)}\n`);
     return findings.length > 0 ? 1 : 0;
-  } catch {
+  } catch (error) {
+    if (error instanceof InvalidPathError) {
+      console.error(error.message);
+      return 1;
+    }
     console.error('OSS hygiene usage or internal error; check arguments, policy, refs and private-term expressions.');
     return 2;
   }

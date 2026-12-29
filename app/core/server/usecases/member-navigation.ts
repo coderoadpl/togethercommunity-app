@@ -78,13 +78,29 @@ export const getMemberNavigation = async (
       ? { tenantId, memberId: ctx.identity.memberId }
       : null;
 
-  const [spaces, courses, modules, lessons, products, settings] = await Promise.all([
+  const now = deps.clock.nowIso();
+  let activeGrantsPromise: ReturnType<ProductGrantRepository['listActiveForMember']> | null = null;
+  const cachedGrants: Pick<ProductGrantRepository, 'listActiveForMember' | 'listGrantedProducts'> = scope === null ? deps.grants : {
+    listGrantedProducts: (grantTenantId, memberId) => deps.grants.listGrantedProducts(grantTenantId, memberId),
+    listActiveForMember: (grantTenantId, memberId, at) => {
+      if (grantTenantId !== scope.tenantId || memberId !== scope.memberId) {
+        return deps.grants.listActiveForMember(grantTenantId, memberId, at);
+      }
+      activeGrantsPromise ??= deps.grants.listActiveForMember(grantTenantId, memberId, now);
+      return activeGrantsPromise;
+    },
+  };
+  const navigationDeps = scope === null ? deps : { grants: cachedGrants, clock: { nowIso: () => now } };
+
+  const [spaces, courses, modules, lessons, products, settings, progressRows] = await Promise.all([
     deps.spaces.list(tenantId),
     deps.courses.list(tenantId),
     deps.modules.list(tenantId),
     deps.lessons.listOutlines(tenantId),
     deps.products.listPublishedByTenant(tenantId),
     deps.tenants.findSettings(tenantId),
+    scope === null ? Promise.resolve([]) : deps.progress.listByMember(tenantId, scope.memberId),
+    ...(scope === null ? [] : [cachedGrants.listActiveForMember(tenantId, scope.memberId, now)]),
   ]);
   const coursesByProduct = courseIdsByProduct(
     products,
@@ -106,7 +122,7 @@ export const getMemberNavigation = async (
   const accessibleSpaces: Space[] = [];
   const lockedSpaces: Space[] = [];
   for (const space of spaces) {
-    const accessible = scope === null || (await spaceVisibleToMemberScope(scope, space, deps));
+    const accessible = scope === null || (await spaceVisibleToMemberScope(scope, space, navigationDeps));
     if (accessible) accessibleSpaces.push(space);
     else if (space.productIds.some((productId) => publishedProductIds.has(productId))) {
       lockedSpaces.push(space);
@@ -114,18 +130,17 @@ export const getMemberNavigation = async (
   }
 
   const accessibleSpaceIds = accessibleSpaces.map((space) => space.id);
-  const [followed, latestPostAt, seenMarks] = await Promise.all([
+  const [followed, latestPostAt, seenMarks, lookup] = await Promise.all([
     deps.spaceSubscriptions.listForUser(tenantId, { userId, spaceIds: accessibleSpaceIds }),
     deps.posts.latestRootPostAt(tenantId, accessibleSpaceIds),
     deps.spaceSeen.listForUser(tenantId, { userId, spaceIds: accessibleSpaceIds }),
+    scope === null ? Promise.resolve(null) : resolveMemberAccessLookup(scope, navigationDeps),
   ]);
   const followedIds = new Set(followed.map((subscription) => subscription.spaceId));
   const seenAtBySpace = new Map(seenMarks.map((mark) => [mark.spaceId, mark.seenAt]));
 
   const lessonsById = new Map(lessons.map((lesson) => [lesson.id, lesson]));
-  const progressRows = scope === null ? [] : await deps.progress.listByMember(tenantId, scope.memberId);
   const progressByCourse = new Map(progressRows.map((row) => [row.courseId, row]));
-  const lookup = scope === null ? null : await resolveMemberAccessLookup(scope, deps);
 
   const navigationCourses: MemberNavigationCourse[] = [];
   for (const course of courses) {

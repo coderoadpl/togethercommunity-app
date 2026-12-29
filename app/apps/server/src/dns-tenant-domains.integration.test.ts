@@ -1,7 +1,9 @@
+import { withDirectConnectionCounter } from '#adapters/db/direct-connection-test-helpers.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
 import { createDnsDomainProvisioner } from '#adapters/domains/dns.js';
+import { createPublicRateLimitRepository } from '#adapters/db/repositories.js';
 import { tenantAdmins, tenants } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { API_PATHS, TENANT_HEADER, envelopeSchema, tenantRoutingOutputSchema } from '#core/contract/index.js';
@@ -57,7 +59,7 @@ const getRouting = async (response: Response) => {
 };
 const caddyAsk = (domain: string) => buildCaddyDomainCheckApp(deps.tenantDomains, deps.tenants, {
   appBaseUrl: base, baseDomain: 'localhost', singleTenantMode: false,
-}).request(`/internal/domain-check?domain=${domain}`);
+}, { clock: deps.clock, buckets: deps.rateLimitBuckets, directory: deps.certificateAdmission.directory, logger: deps.logger }).request(`/internal/domain-check?domain=${domain}`);
 const deferred = () => {
   let resolve: () => void = () => undefined;
   const promise = new Promise<void>((settle) => { resolve = settle; });
@@ -86,6 +88,20 @@ afterAll(async () => {
 });
 
 describe('DNS domain lifecycle at the server boundary', () => {
+  it('offers renewal through GET routing with six expired reservations', async () => {
+    await database.db.insert(tenants).values({ id: 'capacity', slug: 'capacity', name: 'Capacity workspace', createdAt: fixedTime });
+    const bearer = await createSession('capacity', '192.0.2.3');
+    for (let index = 0; index < 6; index += 1) {
+      await deps.tenantDomains.insert('capacity', tenantDomainFixture({ id: `capacity-${String(index)}`, tenantId: 'capacity',
+        domain: `capacity-${String(index)}.example.net`, createdAt: '2026-08-01T00:00:00.000Z' }));
+    }
+    const response = await app.request(`http://capacity.localhost:48730${API_PATHS.tenantRouting}`, {
+      headers: { host: 'capacity.localhost:48730', authorization: `Bearer ${bearer}` },
+    });
+    expect((await getRouting(response)).canAddCustomDomain).toBe(true);
+    await database.db.execute("delete from tenants where id = 'capacity'");
+  });
+
   it('keeps the public signer independent of tenant, session and scheduler state', async () => {
     expect(deps.domainRoutingCheckSecret).toBe(routingKey);
     expect(deps.domainCheckSecret).toBe(cronKey);
@@ -215,4 +231,84 @@ describe('DNS domain lifecycle at the server boundary', () => {
       { provider: 'dns', ownershipToken: original.ownershipToken })).toBeNull();
     expect(replacement?.lastCheckedAt).toBeNull();
   }, 30_000);
+
+  it('shares the PostgreSQL unknown allowance while refreshing new and removed admissible names on both replicas', async () => {
+    let time = Date.parse('2026-09-11T12:00:00.000Z');
+    const clock = { nowIso: () => new Date(time).toISOString() };
+    const domain = tenantDomainFixture({ id: 'shared-admission', tenantId: 'studio', domain: 'cached.example.net', verified: true, verifiedAt: fixedTime });
+    const newlyVerified = tenantDomainFixture({ id: 'new-admission', tenantId: 'studio', domain: 'new.example.net', verified: true, verifiedAt: fixedTime });
+    await deps.tenantDomains.insert('studio', domain);
+    const domains = { findByDomain: vi.fn(deps.tenantDomains.findByDomain) };
+    const config = { appBaseUrl: base, baseDomain: 'localhost', singleTenantMode: false };
+    const common = { clock, directory: deps.certificateAdmission.directory, logger: deps.logger };
+    const first = buildCaddyDomainCheckApp(domains, deps.tenants, config, { ...common, buckets: deps.rateLimitBuckets });
+    const second = buildCaddyDomainCheckApp(domains, deps.tenants, config, { ...common, buckets: createPublicRateLimitRepository(database.db) });
+    const ask = (replica: typeof first, name: string) => replica.request(`/internal/domain-check?domain=${name}`);
+    for (let index = 0; index < 124; index += 1) {
+      expect((await ask(index % 2 === 0 ? first : second, `unknown-${index}.example.net`)).status).toBe(404);
+    }
+    expect(domains.findByDomain).toHaveBeenCalledTimes(120);
+    for (const replica of [first, second]) {
+      expect((await ask(replica, domain.domain)).status).toBe(204);
+      expect((await ask(replica, 'acme.localhost')).status).toBe(204);
+      expect((await ask(replica, 'localhost')).status).toBe(204);
+      expect((await ask(replica, newlyVerified.domain)).status).toBe(404);
+    }
+    await deps.tenantDomains.insert('studio', newlyVerified);
+    await deps.tenantDomains.remove('studio', domain.id);
+    time += 30_000;
+    for (const replica of [first, second]) {
+      expect((await ask(replica, newlyVerified.domain)).status).toBe(204);
+      expect((await ask(replica, domain.domain)).status).toBe(404);
+    }
+    expect(domains.findByDomain).toHaveBeenCalledTimes(120);
+    await database.db.execute("update tenant_domains set verified = false where id = 'new-admission'");
+    time += 60_000;
+    for (const replica of [first, second]) {
+      expect((await ask(replica, newlyVerified.domain)).status).toBe(404);
+      expect((await ask(replica, domain.domain)).status).toBe(404);
+    }
+    expect(domains.findByDomain).toHaveBeenCalledTimes(124);
+  });
+
+  it('completes three different domain additions through two host-operation slots', async () => withDirectConnectionCounter(async (connections) => {
+    const names = ['first.parallel.example.net', 'second.parallel.example.net', 'third.parallel.example.net'];
+    const entered: string[] = [];
+    const firstTwoEntered = deferred();
+    const thirdRequested = deferred();
+    const release = deferred();
+    const requests: ReturnType<typeof ownerAction>[] = [];
+    const originalAdd = deps.domainProvisioner.add;
+    const originalLock = deps.tenantDomains.withHostLock;
+    let locks = 0;
+    deps.domainProvisioner.add = async (name) => {
+      entered.push(name);
+      if (entered.length === 2) firstTwoEntered.resolve();
+      await release.promise;
+      return ok({ verified: false, ownershipToken: `synthetic-token-${name}`, verification: [], records: [] });
+    };
+    deps.tenantDomains.withHostLock = async (name, operation, commit) => {
+      if (++locks === 3) thirdRequested.resolve();
+      return originalLock(name, operation, commit);
+    };
+    try {
+      for (const name of names.slice(0, 2)) requests.push(ownerAction(API_PATHS.tenantDomainAdd, name));
+      await Promise.race([firstTwoEntered.promise, Promise.all(requests).then(() => { throw new Error('Host operations did not reach their barrier'); })]);
+      requests.push(ownerAction(API_PATHS.tenantDomainAdd, names[2]));
+      await thirdRequested.promise;
+      expect(connections()).toBe(2);
+      expect(entered).toHaveLength(2);
+      expect(entered).not.toContain(names[2]);
+      release.resolve();
+      for (const response of await Promise.all(requests)) expect(response.status).toBe(200);
+      expect(connections()).toBe(3);
+      expect(entered.toSorted()).toEqual(names.toSorted());
+      for (const name of names) expect(await deps.tenantDomains.findAnyByDomain(name)).toMatchObject({ tenantId: 'acme', verified: false });
+    } finally {
+      release.resolve();
+      await Promise.allSettled(requests);
+      deps.domainProvisioner.add = originalAdd;
+      deps.tenantDomains.withHostLock = originalLock;
+    }
+  }));
 });

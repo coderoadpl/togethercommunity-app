@@ -15,6 +15,7 @@ import { actions } from '../../../api.js';
 import { PanelPage, StatusView } from '../../../components/layout/index.js';
 import { PanelListRow } from '../../../components/ui/PanelListRow.js';
 import { localizePanelError, useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
+import { useSurfaceLink } from '../../../host-surfaces.js';
 import { formatDateTime } from '../../../lib/format.js';
 import { EntryDate, FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { usePanelContext } from '../panel-context.js';
@@ -65,7 +66,7 @@ const pendingCards = (proposals: readonly ChangeProposalOwnerView[]): PendingCar
     });
   }
   const grouped: PendingCard[] = [...groups].map(([groupId, group]) => ({ kind: 'group', key: `group:${groupId}`, groupId, ...group }));
-  return [...singles, ...grouped].toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
+  return [...singles, ...grouped].sort((left, right) => left.createdAt.localeCompare(right.createdAt));
 };
 
 const SettledNotice = ({ outcome, onDismiss }: { outcome: SettledOutcome; onDismiss: () => void }) => {
@@ -265,7 +266,7 @@ const HistoryRow = ({ proposal, siblings }: { proposal: ChangeProposalOwnerView;
   const wholeGroup = useQuery({ ...actions.changeProposalGroup(proposal.groupId ?? ''), enabled: expanded && proposal.groupId !== null, staleTime: 0 });
   const found = wholeGroup.data?.group;
   const group = expanded && found !== undefined && matchesHistoryRow(found, proposal) ? found : null;
-  const members = group?.items.toSorted((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0)) ?? [];
+  const members = [...(group?.items ?? [])].sort((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0));
   const references = group === null ? undefined : groupReferences(members, { applied: group.status === 'applied' });
   const assetStale = mayBeStaleForMissingAsset(proposal);
   const besideNotApplicable = staleBesideNotApplicable(proposal, siblings);
@@ -386,6 +387,7 @@ const HistoryTab = () => {
 export const ProposalsPanel = () => {
   const { tenant, emailVerified, impersonating = false } = usePanelContext();
   const t = useTranslations();
+  const account = useSurfaceLink()('/account');
   const navigate = useNavigate();
   const hash = useRouterState({ select: (state) => state.location.hash });
   const tab: ProposalTab = hash === 'history' ? 'history' : 'pending';
@@ -417,7 +419,7 @@ export const ProposalsPanel = () => {
           kind: 'empty',
           title: t.changeProposals.unverifiedTitle,
           body: t.changeProposals.unverifiedBody,
-          action: <Button variant="outlined" component={Link} to="/account">{t.panel.myAccount}</Button>,
+          action: account === null ? null : <Button variant="outlined" component={Link} to={account}>{t.panel.myAccount}</Button>,
         }}
       />
     );

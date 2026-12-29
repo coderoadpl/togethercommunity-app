@@ -92,7 +92,7 @@ const refund = (mode: 'live' | 'test') => async (email: string) => {
     id: orderId, tenantId, memberId, productId, mode, kind: 'one_time', status: 'paid', amountCents: paidCents,
     currency: 'PLN', provider: 'stripe', providerObjectIds: { paymentIntent: `pi_${mode}` }, createdAt: legacyNow,
   });
-  const { webhookDeps: { appBaseUrl, baseDomain, singleTenantMode, tenantDomains, logger } } = createLegacyCheckoutHarness();
+  const { webhookDeps: { surfaceOrigins, logger } } = createLegacyCheckoutHarness();
   const orderDetails = createOrderRepository(db);
   const staffRefunds = createOrderStaffRefundRepository(db);
   const { payment } = createRefundProviderFake({ chargeAmountCents: paidCents });
@@ -100,7 +100,7 @@ const refund = (mode: 'live' | 'test') => async (email: string) => {
   const preview = directoryValue(await previewStaffRefund(ctx, orderId, deps));
   const requested = directoryValue(await createStaffRefund(ctx, orderId, { requestKey: orderId, expectedAmountCents: paidCents }, deps));
   directoryValue(await dispatchOrderRefundJobs({
-    orderDetails, payment, logger, appBaseUrl, baseDomain, singleTenantMode, tenantDomains, dispatchEmail,
+    orderDetails, payment, logger, surfaceOrigins, dispatchEmail,
     refundJobs: createRefundJobQueue(db), tenants: createTenantRepository(db), tenantAccess: createTenantAccessReader(db),
     members: createMemberRepository(db), clock: { nowIso: () => '2026-11-15T10:01:00.000Z' },
   }));

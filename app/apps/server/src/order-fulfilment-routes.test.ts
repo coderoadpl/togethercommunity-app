@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { correctedOrderShipping, err, notFound, ok, orderExportFileSchema, orderListItemSchema, type Identity, type OrderListItem } from '#core/domain/index.js';
 import type { OrderDeliveryRepository, OrderPersonalizationRepository, OrderRepository } from '#core/server/index.js';
-import { createInMemoryTenantDomainRepository } from '#core/server/testing/tenant-domain-fakes.js';
+import { surfaceOriginsFixture } from '#core/server/testing/surface-origin-fakes.js';
 
 import type { AppVars } from './app-vars.js';
 import { registerOrderFulfilmentRoutes } from './order-fulfilment-routes.js';
@@ -45,13 +45,10 @@ const harness = (correctPersonalization: OrderPersonalizationRepository['correct
     orderPersonalizations: { correctPersonalization },
     members: { findById: async () => null },
     tenants: { findSettings: async () => null },
-    tenantDomains: createInMemoryTenantDomainRepository(),
+    surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: 'https://app.together.test', baseDomain: 'together.test', singleTenantMode: false }),
     ids: { nextId: () => 'id-1' },
     clock: { nowIso: () => '2026-11-05T10:00:00.000Z' },
     dispatchEmail: vi.fn(),
-    appBaseUrl: 'https://app.together.test',
-    baseDomain: 'together.test',
-    singleTenantMode: false,
   });
   return { app, list, correctDelivery };
 };

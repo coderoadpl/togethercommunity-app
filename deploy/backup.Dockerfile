@@ -20,6 +20,15 @@ RUN set -eu; \
     printf '%s  %s\n' "$sha" age.tar.gz | sha256sum --check; \
     tar -xzf age.tar.gz age/age age/LICENSE
 
+FROM --platform=$BUILDPLATFORM public.ecr.aws/docker/library/golang:1.27.3-bookworm@sha256:dc0963f32053e4bc451d24d87e3892d42d01021b61f093e98eb95c0352bb84b0 AS proof-builder
+WORKDIR /proof/scripts/backup/imageproof
+ENV GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off
+COPY scripts/backup/imageproof/ ./
+COPY backup-image-lock.json backup-image-sources.lock.json /proof/
+RUN --network=none go test ./...
+ARG TARGETARCH
+RUN --network=none CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -o /imageproof .
+
 FROM public.ecr.aws/docker/library/node:24-bookworm-slim@sha256:235600a8101ab264e117b1768e925532262668dc9b581ef1dd7d96ced463b8e7 AS node
 
 FROM docker.io/library/postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7 AS runtime-files
@@ -42,24 +51,34 @@ COPY --from=builder /build/ca-certificates.tsv /tmp/backup-ca-certificates.tsv
 COPY backup-image-libraries.tsv /tmp/backup-library-allowlist.tsv
 COPY scripts/backup/library-guard.sh /tmp/backup-library-guard.sh
 RUN sh /tmp/backup-library-guard.sh /runtime /tmp/backup-library-allowlist.tsv /tmp
-RUN LC_ALL=C \
-    awk -F '\t' 'function encode(value) { gsub(/%/, "%25", value); gsub(/:/, "%3A", value); gsub(/\+/, "%2B", value); gsub(/~/, "%7E", value); return value } { if ($4 ~ /\.pgdg/) { version = $4; sub(/^[0-9]+:/, "", version); pool = ($3 ~ /^lib/) ? substr($3, 1, 4) : substr($3, 1, 1); url = "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/" pool "/" encode($3) "/" encode($3) "_" encode(version) ".dsc" } else { url = "https://snapshot.debian.org/package/" encode($3) "/" encode($4) "/" } print $1 "\t" $3 "\t" $4 "\t" url }' \
-      /runtime/usr/share/licenses/PACKAGES.tsv > /runtime/usr/share/licenses/SOURCES.tsv
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /runtime/etc/ssl/certs/ca-certificates.crt
+COPY --from=builder /usr/share/doc/ca-certificates/copyright /runtime/usr/share/licenses/ca-certificates
+COPY --from=node /usr/local/LICENSE /runtime/usr/share/licenses/node
+COPY --from=builder /build/age/LICENSE /runtime/usr/share/licenses/age
+COPY backup-image-age-NOTICES.txt /runtime/usr/share/licenses/age-go-modules
+COPY backup-image-lock.json /runtime/usr/share/licenses/IMAGE-LOCK.json
+COPY backup-image-sources.lock.json /runtime/usr/share/licenses/SOURCE-LOCK.json
+COPY --from=proof-builder /imageproof /usr/local/bin/imageproof
+RUN imageproof inventory /runtime /runtime/usr/share/licenses/IMAGE-LOCK.json /runtime/usr/share/licenses/SOURCE-LOCK.json && \
+    imageproof verify-root /runtime /runtime/usr/share/licenses/IMAGE-LOCK.json /runtime/usr/share/licenses/SOURCE-LOCK.json
+RUN SSL_CERT_FILE=/runtime/etc/ssl/certs/ca-certificates.crt \
+    imageproof fetch-sources /runtime /runtime/usr/share/licenses/IMAGE-LOCK.json /runtime/usr/share/licenses/SOURCE-LOCK.json /sources
 
-FROM scratch
+FROM runtime-files AS mirror-preparation
+RUN --network=none imageproof prepare-mirror /runtime/usr/share/licenses/IMAGE-LOCK.json /runtime/usr/share/licenses/SOURCE-LOCK.json /sources /mirror
+
+FROM scratch AS source-mirror
+COPY --from=mirror-preparation /mirror/ /
+
+FROM scratch AS backup
 ARG APP_VERSION=
 ARG APP_COMMIT_SHA=
 LABEL org.opencontainers.image.version="$APP_VERSION" \
       org.opencontainers.image.revision="$APP_COMMIT_SHA"
 ENV HOME=/work TMPDIR=/work NODE_ENV=production NODE_NO_WARNINGS=1
 COPY --from=runtime-files /runtime/ /
-COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=builder /usr/share/doc/ca-certificates/copyright /usr/share/licenses/ca-certificates
 COPY --chmod=0444 backup-image-NOTICE.txt /usr/share/licenses/NOTICE
-COPY --from=runtime-files /usr/share/doc/postgresql-client-17/copyright /usr/share/licenses/postgresql
-COPY --from=node /usr/local/LICENSE /usr/share/licenses/node
-COPY --from=builder /build/age/LICENSE /usr/share/licenses/age
-COPY --chmod=0444 backup-image-age-NOTICES.txt /usr/share/licenses/age-go-modules
+COPY --from=runtime-files /runtime/usr/share/licenses/postgresql-client-17 /usr/share/licenses/postgresql
 COPY --from=builder /build/dist/backup/runner.cjs /opt/backup/runner.cjs
 COPY --from=builder --chmod=0444 /build/dist/backup/THIRD-PARTY-NOTICES.txt /usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt
 WORKDIR /work

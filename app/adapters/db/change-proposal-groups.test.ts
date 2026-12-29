@@ -45,6 +45,7 @@ import { createChangeProposalTransaction } from './change-proposal-transaction.j
 import { createChangeProposalEventRepository, createChangeProposalRepository, createChangeProposalTargetLabelReader } from './change-proposals.js';
 import { closeDb, createDb, type Db } from './client.js';
 import { createKeyDownloadFileRepository } from './key-download-files.js';
+import { createLockWaitWatch, PATIENT_BOUNDS } from './lock-wait-test-helpers.js';
 import { createTenantSecretRepository } from './repositories.js';
 import {
   changeProposalEvents,
@@ -119,9 +120,10 @@ const storage: StorageProvider = (() => {
   };
 })();
 
-const QUICK: ChangeProposalBoundOptions = { lockWaitMs: 100, dryRunStatementMs: 2_000, approvalStatementMs: 2_000 };
+const QUICK: ChangeProposalBoundOptions = { lockWaitMs: 100 };
 
-const deps = (db: Db = database.db, bounds: ChangeProposalBoundOptions = {}) => {
+const deps = (db: Db = database.db, limits: ChangeProposalBoundOptions = {}) => {
+  const bounds = { ...PATIENT_BOUNDS, ...limits };
   const logger = { error: vi.fn<(message: string) => void>() };
   return {
     changeProposalTransaction: createChangeProposalTransaction(db, logger, (connection) =>
@@ -201,16 +203,7 @@ const connectedClient = async (): Promise<pg.Client> => {
   return client;
 };
 
-const untilLockWaiters = async (observer: pg.Client, count: number): Promise<void> => {
-  const deadline = Date.now() + 10_000;
-  for (;;) {
-    const waiting = await observer.query<{ count: number }>(
-      "select count(*)::int as count from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
-    );
-    if ((waiting.rows[0]?.count ?? 0) >= count) return;
-    if (Date.now() > deadline) throw new Error(`Fewer than ${String(count)} sessions started waiting on a lock`);
-  }
-};
+const { untilLockWaiters } = createLockWaitWatch(beforeEach);
 
 const createKey = async (key: ShopManagementKey) => {
   await createShopManagementKeyRepository(database.db).create(key.tenantId, key, {
@@ -724,7 +717,7 @@ describe('group storage rules', () => {
         archived: { before: operation === 'course.restore', after: operation === 'course.archive' },
         publiclyVisible: { before: true, after: true }, previewLessonIds: { before: [], after: [] }, previewsOpenElsewhere: { before: [], after: [] },
       });
-    const addAt = (proposal: ReturnType<typeof renameItem>, repository = createChangeProposalGroupRepository(database.db, { lockWaitMs: 5_000 })) =>
+    const addAt = (proposal: ReturnType<typeof renameItem>, repository = createChangeProposalGroupRepository(database.db, PATIENT_BOUNDS)) =>
       repository.addItem(TENANT, proposal, { id: `${proposal.id}-event`, actorUserId: null, apiKeyId: KEY_ID, note: null, at: NOW }, { nowIso: () => NOW });
 
     it.each([
@@ -764,9 +757,9 @@ describe('group storage rules', () => {
       try {
         await blocker.query('begin');
         await blocker.query('select id from change_proposal_groups where tenant_id = $1 and id = $2 for update', [TENANT, groupId]);
-        const competitor = addAt(setAccess(lessonGrant)(groupId, 'race-access', 2), createChangeProposalGroupRepository(first, { lockWaitMs: 5_000 }));
+        const competitor = addAt(setAccess(lessonGrant)(groupId, 'race-access', 2), createChangeProposalGroupRepository(first, PATIENT_BOUNDS));
         await untilLockWaiters(observer, 1);
-        const candidate = addAt(renameLesson(groupId, 'race-lesson', 2), createChangeProposalGroupRepository(second, { lockWaitMs: 5_000 }));
+        const candidate = addAt(renameLesson(groupId, 'race-lesson', 2), createChangeProposalGroupRepository(second, PATIENT_BOUNDS));
         await untilLockWaiters(observer, 2);
         await blocker.query('commit');
 
@@ -919,7 +912,7 @@ describe('bounded lock waits of the standalone group writes', () => {
     const groupId = await newGroup();
     await add(groupId, 'product.update', { id: 'mug', title: 'Big mug' });
     const live = await liveTables();
-    const slowStatements: ChangeProposalBoundOptions = { lockWaitMs: 10_000, dryRunStatementMs: 100, approvalStatementMs: 100 };
+    const slowStatements: ChangeProposalBoundOptions = { dryRunStatementMs: 100, approvalStatementMs: 100 };
 
     const approved = await holdingLocks([['select id from products where tenant_id = $1 and id = $2 for update', [TENANT, 'mug']]], async () =>
       approveChangeProposalGroup(ownerSession, { id: groupId, itemIds: await itemIdsOf(groupId) }, deps(database.db, slowStatements)));

@@ -1,5 +1,6 @@
-import { err, integrationUnavailable, ok, type AppError, type Result } from '#core/domain/index.js';
+import { emailSendError, err, integrationUnavailable, ok, type EmailSendError, type AppError, type Result } from '#core/domain/index.js';
 import type { EmailPort } from '#core/server/index.js';
+import { httpConnectionSendFailure, resendSendFailure } from './send-failure.js';
 
 export interface ResendEmailSettings {
   apiKey: string;
@@ -48,10 +49,10 @@ const defaultClient: ResendHttpClient = {
   }),
 };
 
-const failure = async (response: ResendHttpResponse): Promise<AppError> => {
+const failure = async (response: ResendHttpResponse): Promise<EmailSendError> => {
   const body = await response.json().catch(() => null);
   const detail = resendErrorMessage(body) ?? `HTTP ${String(response.status)}`;
-  return integrationUnavailable(`Resend rejected the request: ${detail}`);
+  return emailSendError(integrationUnavailable(`Resend rejected the request: ${detail}`), resendSendFailure(response.status, body));
 };
 
 export const createResendEmailPort = (
@@ -103,9 +104,9 @@ export const createResendEmailPort = (
         const messageId = resendMessageId(await response.json());
         return messageId !== null
           ? ok({ messageId })
-          : err(integrationUnavailable('Resend returned an invalid send response'));
+          : err(emailSendError(integrationUnavailable('Resend returned an invalid send response'), { kind: 'ambiguous' }));
       } catch (cause) {
-        return err(integrationUnavailable(`Could not send Resend e-mail: ${String(cause)}`));
+        return err(emailSendError(integrationUnavailable(`Could not send Resend e-mail: ${String(cause)}`), httpConnectionSendFailure(cause)));
       }
     },
   };

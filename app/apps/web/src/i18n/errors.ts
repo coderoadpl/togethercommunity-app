@@ -1,6 +1,7 @@
 import { ERROR_CODES, STRIPE_ADOPTION_REFUSALS, type ErrorCode, type StripeAdoptionRefusal } from '#core/domain/index.js';
 
 import { DNS_DOMAIN_REASONS } from '#core/domain/dns-domain-reasons.js';
+import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 import type { Messages } from './messages.js';
 
 export const localizeDomainReason = (reason: string, t: Messages): string => {
@@ -24,6 +25,21 @@ export const localizeDomainError = (error: unknown, t: Messages): string => {
   }
   return localizePanelError(error, t);
 };
+
+export const localizeSurfaceError = (error: unknown, t: Messages): string => {
+  const code = errorCodeOf(error);
+  if (code === 'forbidden') return t.surfaceSettings.readOnly;
+  const reason = code === 'validation' ? serverMessageOf(error) : null;
+  if (reason === SURFACE_ASSIGNMENT_REFUSALS.unavailableDomain) return t.surfaceSettings.unavailableDomain;
+  if (reason === SURFACE_ASSIGNMENT_REFUSALS.mixedClasses) return t.surfaceSettings.mixedClasses;
+  if (reason === SURFACE_ASSIGNMENT_REFUSALS.externalStorefront) return t.surfaceSettings.externalStorefront;
+  return localizePanelError(error, t);
+};
+
+export const localizeStorefrontError = (error: unknown, t: Messages): string =>
+  errorCodeOf(error) === 'validation' && serverMessageOf(error) === SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront
+    ? t.storefrontSetting.assignedDomain
+    : localizePanelError(error, t);
 
 const isErrorCode = (value: string): value is ErrorCode =>
   ERROR_CODES.some((candidate) => candidate === value);
@@ -167,6 +183,10 @@ export const localizeErrorCode = (code: ErrorCode, t: Messages): string => {
       return t.errors.messageShipxUnavailable;
     case 'shipx_rejected':
       return t.errors.messageShipxRejected;
+    case 'exchange_rate_unavailable':
+      return t.errors.messageExchangeRateUnavailable;
+    case 'cross_border_manual_handling':
+      return t.errors.messageCrossBorderManualHandling;
     case 'erasure_key_mismatch':
     case 'internal':
       return t.errors.messageInternal;
@@ -219,6 +239,8 @@ const panelHintOf = (code: ErrorCode, t: Messages): string | null => {
     case 'workspace_quota_exceeded':
     case 'organization_managed':
     case 'erasure_key_mismatch':
+    case 'exchange_rate_unavailable':
+    case 'cross_border_manual_handling':
     case 'buyer_owner_erased':
     case 'owner_revision_stale':
     case 'internal':
@@ -242,7 +264,9 @@ export const localizePanelError = (error: unknown, t: Messages): string => {
   return code === null ? t.errors.messageUnknown : localizeErrorCodeForPanel(code, t);
 };
 
-export const localizeInvoiceError = (error: unknown, t: Messages): string =>
-  stringDetailOf(error, 'invoiceRefusal') === 'order_cancelled_out_of_stock'
-    ? t.sales.invoiceOrderCancelledOutOfStock
-    : localizePanelError(error, t);
+export const localizeInvoiceError = (error: unknown, t: Messages): string => {
+  const refusal = stringDetailOf(error, 'invoiceRefusal');
+  if (refusal === 'order_cancelled_out_of_stock') return t.sales.invoiceOrderCancelledOutOfStock;
+  if (refusal === 'provider_create_uncertain') return t.sales.invoiceProviderCreateUncertain;
+  return localizePanelError(error, t);
+};

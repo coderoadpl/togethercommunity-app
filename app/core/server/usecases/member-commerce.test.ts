@@ -178,6 +178,7 @@ describe('getMemberCommerceOverview', () => {
         activeSubscriptions: [
           { ...subscription('active'), productTitle: product.title },
           { ...subscription('past_due'), productTitle: product.title },
+          { ...subscription('canceled'), productTitle: product.title },
         ],
       },
     });

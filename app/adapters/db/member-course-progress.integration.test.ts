@@ -17,6 +17,8 @@ import {
   type ProgressDeps,
 } from '#core/server/usecases/progress.js';
 
+import type { Db } from './client.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import {
   createCourseModuleRepository,
   createCourseRepository,
@@ -34,6 +36,7 @@ const PROGRESS = 'progress';
 const OTHER_TENANT = 'other-workspace';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 
 const identity: Identity = {
   userId: 'learner',
@@ -362,4 +365,17 @@ it('changes only the calling tenant when another tenant has the same member and 
   expect(await otherProgress()).toEqual([otherRow]);
   expect(await otherEvents()).toEqual(eventsBefore);
   expect(await storedProgress()).toMatchObject({ completedLessonIds: [], lastViewedLessonId: 'lesson-2' });
+}, 60_000);
+
+it('keeps the completion it waited for when the session default is repeatable read', async () => {
+  await insertProgress();
+  const complete = (session: Db, lessonId: string) => createMemberCourseProgressRepository(session)
+    .addCompletedLesson(TENANT, { id: PROGRESS, memberId: MEMBER, courseId: COURSE, lessonId, now: nextInstant() });
+  await takeAfterHolderCommits({
+    databaseUrl: database.url,
+    sessionDefault: 'repeatable read',
+    hold: (tx) => complete(tx, 'lesson-1'),
+    take: (session) => complete(session, 'lesson-2'),
+  });
+  expect([...(await storedProgress())?.completedLessonIds ?? []].sort()).toEqual(['lesson-1', 'lesson-2']);
 }, 60_000);

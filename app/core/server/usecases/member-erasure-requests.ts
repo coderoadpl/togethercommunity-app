@@ -23,7 +23,8 @@ import type {
   TenantAccessReader,
   TenantRepository,
 } from '../ports.js';
-import { resolveTenantOrigin, type TenantOriginDeps } from '../tenant-url.js';
+import { surfaceUrl } from '../surface-links.js';
+import type { SurfaceOriginDeps } from '../surface-origin.js';
 import { tenantStaffRecipients } from './tenant-staff-recipients.js';
 
 export interface MemberErasureRequestDeps {
@@ -31,7 +32,8 @@ export interface MemberErasureRequestDeps {
   erasureRequests: MemberErasureRequestRepository;
   ids: IdGenerator;
   clock: Clock;
-  notifications?: TenantOriginDeps & {
+  notifications?: {
+    surfaceOrigins: SurfaceOriginDeps;
     tenants: TenantRepository;
     tenantAccess: TenantAccessReader;
     emailOutbox: EmailOutboxRepository;
@@ -95,7 +97,7 @@ export const requestMyErasure = async (
   if (deps.notifications !== undefined) {
     try {
       const staff = await tenantStaffRecipients(tenant.value, deps.notifications);
-      const panelUrl = `${await resolveTenantOrigin({ id: tenant.value, slug: ctx.identity.tenantSlug }, deps.notifications)}/panel/members`;
+      const panelUrl = await surfaceUrl({ id: tenant.value, slug: ctx.identity.tenantSlug }, 'studio', '/panel/members', deps.notifications.surfaceOrigins);
       let queuedCount = 0;
       for (const recipient of staff) {
         const queued = await deps.notifications.emailOutbox.enqueue({

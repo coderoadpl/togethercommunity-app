@@ -22,6 +22,7 @@
       "bunnyStreamLibraryId": null,
       "checkoutAppearance": null,
       "checkoutReturnOrigins": [],
+      "crossBorderVat": null,
       "defaultHomeSpaceId": null,
       "defaultLanguage": "en",
       "directMessagesEnabled": true,

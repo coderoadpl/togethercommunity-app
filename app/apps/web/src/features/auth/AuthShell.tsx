@@ -13,6 +13,7 @@ import { useSuppressGlobalChrome } from '../../components/ui/app-chrome.js';
 import { ColorSchemeCycleButton } from '../../components/ui/ColorSchemeSwitcher.js';
 import { LanguageSwitcher } from '../../components/ui/LanguageSwitcher.js';
 import { useTranslations } from '../../i18n/index.js';
+import { useSurfaceLink } from '../../host-surfaces.js';
 import { isConfiguredBaseDomainHost, usesPlatformAuthSurface } from '../../lib/tenant.js';
 import {
   AuthAccentLink,
@@ -81,17 +82,20 @@ const usePublicSurface = (hostname: string) => {
 const TenantFooter = ({ hostname, colophon }: { hostname: string; colophon: ReactNode }) => {
   const t = useTranslations();
   const { tenantName, legal, supportUrl, socialLinks, homeSpaceId, hasCourses } = usePublicSurface(hostname);
+  const surfaceLink = useSurfaceLink();
+  const home = surfaceLink('/');
+  const community = homeSpaceId === null ? null : surfaceLink(communitySpacePath(homeSpaceId));
   const hasLegal = legal?.termsUrl != null || legal?.privacyUrl != null;
-  const showsCatalogPrompt = hasCourses && tenantName !== null;
-  const navCourses = hasCourses && !showsCatalogPrompt;
-  const hasPublicNav = navCourses || homeSpaceId !== null;
+  const showsCatalogPrompt = hasCourses && tenantName !== null && home !== null;
+  const navCourses = hasCourses && !showsCatalogPrompt ? home : null;
+  const hasPublicNav = navCourses !== null || community !== null;
 
   return (
     <AuthFooter component="footer" data-testid="auth-footer">
       {showsCatalogPrompt ? (
         <AuthHelp component="p" data-testid="auth-footer-access">
           {t.auth.noAccessPrompt}{' '}
-          <AuthAccentLink component={Link} to="/" data-testid="auth-footer-courses">
+          <AuthAccentLink component={Link} to={home} data-testid="auth-footer-courses">
             {t.auth.noAccessLink({ tenant: tenantName })}
           </AuthAccentLink>
         </AuthHelp>
@@ -119,30 +123,26 @@ const TenantFooter = ({ hostname, colophon }: { hostname: string; colophon: Reac
         </AuthFooterRow>
       ) : null}
       {socialLinks.length === 0 ? null : <TenantSocialLinks links={socialLinks} />}
-      {hasPublicNav ? <TenantPublicNav homeSpaceId={homeSpaceId} hasCourses={navCourses} /> : null}
+      {hasPublicNav ? <TenantPublicNav community={community} courses={navCourses} /> : null}
       <PoweredByTogether separated={hasPublicNav} />
       {colophon}
     </AuthFooter>
   );
 };
 
-const TenantPublicNav = ({ homeSpaceId, hasCourses }: { homeSpaceId: string | null; hasCourses: boolean }) => {
+const TenantPublicNav = ({ community, courses }: { community: string | null; courses: string | null }) => {
   const t = useTranslations();
 
   return (
     <AuthPublicNav component="nav" aria-label={t.auth.publicNavLabel} data-testid="auth-public-nav">
-      {hasCourses ? (
-        <AuthPublicNavLink component={Link} to="/" data-testid="auth-public-nav-courses">
+      {courses === null ? null : (
+        <AuthPublicNavLink component={Link} to={courses} data-testid="auth-public-nav-courses">
           <CoursesOutlineIcon />
           {t.auth.publicNavCourses}
         </AuthPublicNavLink>
-      ) : null}
-      {homeSpaceId === null ? null : (
-        <AuthPublicNavLink
-          component={Link}
-          to={communitySpacePath(homeSpaceId)}
-          data-testid="auth-public-nav-community"
-        >
+      )}
+      {community === null ? null : (
+        <AuthPublicNavLink component={Link} to={community} data-testid="auth-public-nav-community">
           <CommunityOutlineIcon />
           {t.auth.publicNavCommunity}
         </AuthPublicNavLink>
@@ -161,6 +161,7 @@ export const AuthShell = ({
   useSuppressGlobalChrome();
   const t = useTranslations();
   const theme = useTheme();
+  const home = useSurfaceLink()('/');
   const platformSurface = usesPlatformAuthSurface(hostname);
   const offer = useQuery({ ...actions.publicOffer, enabled: !isConfiguredBaseDomainHost(hostname) });
   const tenantName = isConfiguredBaseDomainHost(hostname) ? null : offer.data?.tenant.name;
@@ -173,9 +174,15 @@ export const AuthShell = ({
           <AuthGlow accent={theme.brandAccent} aria-hidden data-testid="auth-glow" />
         )}
         <AuthHeader component="header">
-          <AuthBrandRow component={Link} to="/" aria-label={t.shell.start} data-testid="auth-brand">
-            <BrandMark size="shell" tenantAware={!isConfiguredBaseDomainHost(hostname)} />
-          </AuthBrandRow>
+          {home === null ? (
+            <AuthBrandRow data-testid="auth-brand">
+              <BrandMark size="shell" tenantAware={!isConfiguredBaseDomainHost(hostname)} />
+            </AuthBrandRow>
+          ) : (
+            <AuthBrandRow component={Link} to={home} aria-label={t.shell.start} data-testid="auth-brand">
+              <BrandMark size="shell" tenantAware={!isConfiguredBaseDomainHost(hostname)} />
+            </AuthBrandRow>
+          )}
           <AuthControls role="group" aria-label={t.auth.preferences}>
             <LanguageSwitcher inline />
             <ColorSchemeCycleButton />

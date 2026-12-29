@@ -34,6 +34,7 @@ import { CollapsibleEmbed, LessonMediaEmbed, LessonMediaError } from '../../comp
 import { LESSON_READING_COLUMN_SX, LESSON_TEXT_REVEAL_EVENT, LessonReadingContent } from './LessonReadingContent.js';
 import { lessonHeadingDocument } from '../../components/ui/lesson-heading-document.js';
 import { localizeError, useLanguage, useTranslations, type Messages } from '../../i18n/index.js';
+import { useCheckoutLink } from './checkout-link.js';
 import { useRedirectToLogin } from './use-login-redirect.js';
 import { formatOfferPriceTerms, type OfferPriceTerms } from '../../lib/format.js';
 import {
@@ -330,6 +331,7 @@ const LockedView = ({
   const { language } = useLanguage();
   const offer = useQuery({ ...actions.publicOffer, enabled: unlockProductId !== undefined });
   const product = offer.data?.products.find((candidate) => candidate.id === unlockProductId);
+  const unlock = useCheckoutLink()(unlockProductId);
   const scope = useMemo(() => {
     if (product === undefined) return null;
     const description = plainText(product.description);
@@ -396,16 +398,18 @@ const LockedView = ({
                   {scope === null ? null : <LockedScopeText variant="body2" data-testid="locked-product-scope">{scope}</LockedScopeText>}
                 </Stack>
               )}
-              <Button
-                component={Link}
-                to={`/checkout/${encodeURIComponent(unlockProductId)}`}
-                variant="contained"
-                size="large"
-                fullWidth
-                data-testid="unlock-lesson-cta"
-              >
-                {priceTerms === null ? t.courseTree.unlockAccess : t.courseTree.unlockAccessWithPrice({ price: priceTerms })}
-              </Button>
+              {unlock === null ? null : (
+                <Button
+                  component={Link}
+                  to={unlock}
+                  variant="contained"
+                  size="large"
+                  fullWidth
+                  data-testid="unlock-lesson-cta"
+                >
+                  {priceTerms === null ? t.courseTree.unlockAccess : t.courseTree.unlockAccessWithPrice({ price: priceTerms })}
+                </Button>
+              )}
             </Stack>
           )}
         </Paper>

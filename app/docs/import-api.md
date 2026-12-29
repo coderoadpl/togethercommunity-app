@@ -188,7 +188,16 @@ Paths that end in a document extension are answered — `/kurs/lekcja-1.html` an
 
 A redirect answers before the web app sees the path, so never map a path the platform itself serves (`/my`, `/login`, `/panel`, and the rest of the member and studio routes). On legacy Vercel deployments the edge forwards a fixed prefix list to the server (`app/vercel.json`); a redirect stored outside the forwarded prefixes never answers an ordinary browser request there, and of the forwarded prefixes `/courses/` and `/link/` are the ones meant for redirects — put short links for print and QR codes under `/link/<key>`. On the Node/Kubernetes server, stored redirects answer on every non-asset path (putting short links under `/link/<key>` and legacy course links under `/courses/` keeps them portable across both). The social and search crawlers listed in `app/vercel.json` are forwarded on every path and receive a stored non-asset entry's answer wherever one exists and its target is available. An unknown `/link/` key, or one whose course or lesson target resolves to an archived or missing course, answers `302` to the workspace home and counts no hit. Other paths with an unavailable course target behave as if no entry exists; see the [redirect outcome table](custom-domains.md#redirects-for-links-minted-elsewhere). Content targets resolve through the same reference rules as every other kind, so submit redirects last. The destination is resolved once, at import time, and stored with the row; re-import a redirect after moving its target. For an available target, `permanent: true` answers `301` and `false` answers `302` — use `301` only for a destination that keeps its identity, because browsers cache it. The request's query string is appended to the destination.
 
-Every row an import writes is marked `import`; a row a member of staff adds in the studio is marked `manual`. The import owns only the rows it created, keyed by `importKey`, and never rewrites a manual row: when an incoming record normalises to a path a manual row already answers, that record fails with `conflict` and the manual row is left as it is. Delete the manual row in the studio to hand the path back to the import. A row the studio deletes is recreated by the next import that carries its `importKey`. Retargeting an unlocked imported row in the studio keeps its `import` origin; the next import overwrites that edit when its payload differs from the stored row.
+New imports and dry validation reject platform-reserved source roots, including
+`shop`, `p` and `cart` and everything below them, with `validation`. An already
+stored imported row with the same import identity and normalized source path
+can be repeated or retargeted while unlocked; dry validation plans the same
+unchanged or update action without writing. New identities, moves to a reserved
+source and recreation after deletion are refused. Existing rows keep answering
+until removed and are marked as conflicts in Studio. No migration deletes or
+rewrites those rows.
+
+Every row an import writes is marked `import`; a row a member of staff adds in the studio is marked `manual`. The import owns only the rows it created, keyed by `importKey`, and never rewrites a manual row: when an incoming record normalises to a path a manual row already answers, that record fails with `conflict` and the manual row is left as it is. Delete the manual row in the studio to hand the path back to the import. A row the studio deletes is recreated by the next import that carries its `importKey` only if its source is not reserved. Retargeting an unlocked imported row in the studio keeps its `import` origin; the next import overwrites that edit when its payload differs from the stored row.
 
 The studio counts a workspace's redirects under Settings → Addresses and
 manages them on its own page: search, pages of fifty, add, retarget, lock, and
@@ -287,7 +296,7 @@ Every write is an upsert keyed by `importKey`, so submitting the same dataset tw
 
 - First submission → `created`.
 - Same payload again → no write, `unchanged`.
-- Different payload → `updated`, but only if the target was created by import for this tenant under the same kind and key and remains updatable. Products must still be unpublished; a member's e-mail, a grant's member/product pair, and a progress record's member/course pair cannot change.
+- Different payload → `updated`, but only if the target was created by import for this tenant under the same kind and key and remains updatable. Products must still be unpublished, and a course, module or lesson must not be reachable through a published product, which is checked again in the transaction that writes it; a member's e-mail, a grant's member/product pair, and a progress record's member/course pair cannot change.
 - Anything else → `action: "error"` with `error.code: "conflict"` for that record. In particular, two different payloads sharing one `importKey` in a write batch surface as a conflict rather than silently overwriting each other.
 
 The validate plan uses the outcome names `create`, `update`, and `unchanged`. Write results use `created`, `updated`, and `unchanged`; failures use `action: "error"`, with `conflict` appearing as an error code rather than an action.
@@ -340,8 +349,16 @@ Request-level failures use HTTP status codes:
 Record-level failures appear inside `results[]` (or `errors[]` for validate) and never change the HTTP status:
 
 - `validation` — the record does not match its schema, or a field exceeds its limit.
-- `conflict` — a reference lacks import lineage, a course reference resolves to an archived course (including product access items), a `module-as-course` redirect references a module whose first course is archived, a divergent payload targets a record that cannot be updated, an e-mail belongs to a pre-existing identity, or a second grant/progress row exists for the same logical pair.
+- `conflict` — a reference lacks import lineage, a course reference resolves to an archived course (including product access items), a `module-as-course` redirect references a module whose first course is archived, a divergent payload targets a record that cannot be updated, a course, module or lesson is reachable through a published product (also when the product was published while the batch was running), a module would attach to a course reachable through one, an e-mail belongs to a pre-existing identity, a second grant/progress row exists for the same logical pair, or another request imported the same course, module, lesson or product key, or its target was deleted or published, while the batch was running, or the `legacyId` already belongs to another row of the same kind (both `changed concurrently`; see below).
 - `slug_reserved` — another product already uses the submitted slug.
+
+After `changed concurrently`, send the record again once. What the second answer means depends on what changed:
+
+- Another request imported the same key: the second send succeeds, as `unchanged` when that request stored the same payload and as `updated` when it stored a different one, which your payload then replaces.
+- The target was deleted: every further send answers `Imported <kind> "<key>" no longer exists`. The import key stays bound to the deleted row; to import the content again, send it under a new `importKey`.
+- The `legacyId` already belongs to another row of the same kind: every send answers `changed concurrently`. Send the record with another `legacyId`, or without one.
+- A course that the product gives access to was archived: the second send answers `Referenced course "<key>" is archived`. Unarchive the course and send the record again.
+- The product was published: the second send answers `Imported product "<key>" is published and cannot be updated`. Unpublish it and send the record again, or edit it in Studio.
 
 ## Drafts only
 

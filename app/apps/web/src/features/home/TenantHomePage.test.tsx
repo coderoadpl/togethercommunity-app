@@ -181,6 +181,18 @@ describe('TenantHomePage dispatcher', () => {
     expect(await screen.findByLabelText(en.tenant.slugLabel)).toBeInTheDocument();
   });
 
+  it.each(['https://start.platform.example.test', 'http://localhost:48730'])('links approvals to the server-provided issuer %s', async (oidcIssuerOrigin) => {
+    server.use(
+      http.get('/api/me', () => HttpResponse.json({ ok: true, data: meWithoutTenant })),
+      http.get('/api/tenants', () => HttpResponse.json({ ok: true, data: {
+        tenants: [], canCreateTenant: false, oidcProviderEnabled: true, canManageSignInClients: true, oidcIssuerOrigin,
+      } })),
+    );
+    await renderHome();
+    expect(await screen.findByRole('link', { name: en.tenant.signInClientApprovals }))
+      .toHaveAttribute('href', `${oidcIssuerOrigin}/platform/sign-in-clients`);
+  });
+
   it('links member-only communities from the workspace picker', async () => {
     server.use(
       http.get('/api/me', () => HttpResponse.json({ ok: true, data: meWithoutTenant })),

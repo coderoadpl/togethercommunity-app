@@ -69,7 +69,9 @@ wiring, or production rate fetch.
 
 ## Purchase confirmation and purchased files
 
-The success return page polls `GET /api/public/checkout/session-status?session_id=<id>` every three seconds for at most three minutes when a non-empty session ID is present. The tenant-scoped, mode-aware endpoint returns `pending`, `paid` or `cancelled` in the API envelope with `Cache-Control: no-store`. The request accepts an optional `locale`. Paid sessions include the purchase analytics payload described below only when the tenant has configured a GA4 measurement ID or Meta Pixel ID. When the tenant has enabled Meta conversions and configured a Meta Pixel ID, paid sessions also include `metaCapi`: the order's consent state and withdrawal time, the consent copy resolved for the requested locale, the privacy-policy URL and the copy's text version, described in [the Meta Conversions API guide](integrations/meta-capi.md). Buyer identity (name, email or address) is never included. Unknown sessions and unpaid sessions have identical responses; refunded payments also count as paid for this confirmation. An order cancelled because its goods sold out before the payment arrived returns `cancelled` with `charged` (`false` when the order was paid with zero) and without analytics or `metaCapi`, and the page shows a sold-out message with the automatic refund, or that nothing was charged, instead of the confirmation (see [the shop guide](shop.md)). Polling stops after payment confirmation, a cancellation or the timeout. While it waits, the page claims no payment yet. After the timeout it shows its own timed-out card with a "Check again" action that restarts polling for another three minutes, and a contact link when the workspace has a support address; a status request that fails twice in a row shows an inline error with the same action instead of the waiting card, polling stops there, and after the three-minute window that card also shows the contact link when the workspace has a support address. The card's title and body sit in a polite live region so screen readers announce each state. Free and fully discounted checkouts are fulfilled synchronously and return without a session ID, showing the order confirmation immediately without polling; legacy returns and empty session IDs follow the same behavior. Welcome magic links target `/my/course/<productId>` for the first digital download product in the order lines (or the fulfilled download product when there are no order lines), and `/start` otherwise. The sidebar and mobile menu list granted products with download assets in a Downloads section directly below Spaces. Their product pages show the description and downloadable files, or courses followed by downloads when both are included. The avatar menu retains the full My products list.
+The success return page polls `GET /api/public/checkout/session-status?session_id=<id>` every three seconds for at most three minutes when a non-empty session ID is present. The tenant-scoped, mode-aware endpoint returns `pending`, `paid` or `cancelled` in the API envelope with `Cache-Control: no-store`. The request accepts an optional `locale`. Paid sessions include the purchase analytics payload described below only when the tenant has configured a GA4 measurement ID or Meta Pixel ID. When the tenant has enabled Meta conversions and configured a Meta Pixel ID, paid sessions also include `metaCapi`: the order's consent state and withdrawal time, the consent copy resolved for the requested locale, the privacy-policy URL and the copy's text version, described in [the Meta Conversions API guide](integrations/meta-capi.md). Buyer identity (name, email or address) is never included. Unknown sessions and unpaid sessions have identical responses; refunded payments also count as paid for this confirmation. An order cancelled because its goods sold out before the payment arrived returns `cancelled` with `charged` (`false` when the order was paid with zero) and without analytics or `metaCapi`, and the page shows a sold-out message with the automatic refund, or that nothing was charged, instead of the confirmation (see [the shop guide](shop.md)). Polling stops after payment confirmation, a cancellation or the timeout. While it waits, the page claims no payment yet. After the timeout it shows its own timed-out card with a "Check again" action that restarts polling for another three minutes, and a contact link when the workspace has a support address; a status request that fails twice in a row shows an inline error with the same action instead of the waiting card, polling stops there, and after the three-minute window that card also shows the contact link when the workspace has a support address. The card's title and body sit in a polite live region so screen readers announce each state. Paid responses also carry the order's confirmed `mode` (`live` or `test`) and `purchaseKind` (`one_time` or `subscription`); the page takes the test-purchase notice and the subscription copy from these fields, never from the `test_purchase` or `purchase_kind` query parameters. Free and fully discounted checkouts are normally fulfilled before the checkout answers, and return with a `free_` session ID that the status endpoint confirms as soon as the zero-amount order exists. After a temporary failure the checkout is accepted with the same answer and a retry records the order, so the page keeps waiting until then, and no order appears if every retry fails; a return without a session ID or with an empty one, such as a legacy link, does not poll and shows a neutral page saying the order could not be confirmed, with guidance to check email, sign in to check access, or contact the seller. It claims neither payment nor that an order was sent. Welcome magic links target `/my/course/<productId>` for the first digital download product in the order lines (or the fulfilled download product when there are no order lines), and `/start` otherwise. The sidebar and mobile menu list granted products with download assets in a Downloads section directly below Spaces. Their product pages show the description and downloadable files, or courses followed by downloads when both are included. The avatar menu retains the full My products list.
+
+The status endpoint returns `mode` and `purchaseKind` only when the request carries `statusVersion=2` or a later whole-number version up to `1000`. The return page sends `2`. Without the parameter the two fields are left out. A page without `statusVersion` support refuses a response with fields it does not know. A server without `statusVersion` support ignores the parameter, so the page also accepts a response without them. Servers and pages with `statusVersion` support share this contract in either direction, including when their consumer-sales report versions differ. When confirmed mode is missing, a paid `cs_test_` session accepted by the server supplies the test notice; editable address flags never establish confirmed mode. A server without `statusVersion` support also refuses a well-formed `free_` identifier with the validation message `Invalid checkout session id`; after two failed attempts the page stops polling and shows the neutral order-not-confirmed page, with email, sign-in and seller-contact guidance and a "Check again" action to start a new check. Other status errors retain the ordinary error card.
 
 ## Checkout analytics
 
@@ -178,8 +180,10 @@ Once Meta has loaded, the card emits
 `num_items` is the sum of the line quantities. The order ID is the event ID for future server-side deduplication. The
 separate local-storage key `together.analytics.meta-purchase.<session_id>` is set
 before emission, preventing another Meta event for that session on reload.
-Returns without a session ID, including free checkouts and legacy links, may load
-the libraries but never emit a purchase event.
+Free checkouts (a `free_` session ID) may load both libraries, and the Meta
+Pixel sends its page view, but they never emit a purchase event: the status
+endpoint returns no purchase analytics for a zero-value order. Returns without a
+session ID emit no purchase event either.
 
 For server-served HTML success returns under `/offer/` and `/checkout/`, the CSP
 extends `script-src` only when `status=success`, permitting
@@ -206,6 +210,9 @@ not depend on which matching entry takes precedence: the catch-all excludes
 entry below lists `status=success` under `missing`. All other header entries
 retain the baseline policy, except the checkout form entries below.
 
+On Kubernetes, Node answers these documents and its policy stands: the generated
+edge rules add a content security policy only to an answer that has none.
+
 Checkout form documents — `/checkout/<productRef>` and the hosted cart page
 `/checkout/cart/pay` without `status=success`, `/offer/<slug>?checkout=together`
 and `/offer/<slug>?status=cancelled` — add
@@ -217,7 +224,11 @@ of that change: each document keeps its base value, `'self' https:` on
 `'self' https://*.sentry.io` on `/offer/*` server responses. On a
 server-rendered `/offer/*` form document the map may therefore fail to reach
 InPost's API; the buyer then enters the locker code in the typed input, which
-the delivery step always offers. Success, sign-in, member and Studio documents never
+the delivery step always offers. On Kubernetes the same possibility covers the
+form documents that the Checkout host serves for `checkout=together` and
+`status=cancelled`: Node answers them, so they carry the server's `connect-src`
+and not the static hosting value. Whether that value stops the map has not been
+verified. Success, sign-in, member and Studio documents never
 list that origin, and leaving a form document after the map script was injected
 uses a full document navigation. See
 [Shop](shop.md#content-security-policy-for-the-parcel-locker-map).
@@ -301,8 +312,8 @@ The crawler user agents listed by the edge (facebookexternalhit, Twitterbot,
 LinkedInBot, Slackbot, Discordbot, WhatsApp, TelegramBot, Googlebot, redditbot and
 Applebot) receive metadata without a script or form. Checkout POSTs from those
 agents are refused as well. This also applies to `?checkout=together` and
-`status=success|cancelled` URLs: the edge forwards crawlers before the browser
-fallback rewrites.
+`status=success|cancelled` URLs: the hosted edge forwards crawlers before the
+browser fallback rewrites, and the Kubernetes edge forwards every request.
 
 The direct handoff requires configured live payments before it creates any
 checkout record or calls Stripe. Before its first provider operation it records a snapshot marked
@@ -469,11 +480,53 @@ event.
 
 An order with nothing to pay (a zero price, or a coupon that covers a one-time
 order without delivery) never reaches Stripe: it still needs the email and the
-terms acceptance from the page. When recording such an order fails with a
-server error, the buyer gets the generic `internal` error: a failure that the
-fulfilment returns has its reason in the server log, and a thrown one is
-recorded only by the server's standard error telemetry. Refusals keep their own
-answers. A coupon without a per-member limit no longer needs an email before a
+terms acceptance from the page. Before it records the order, the checkout stores
+its synthetic completion event in `free_checkout_fulfilments`, keyed by the
+workspace and the event id; if that write fails, the checkout answers with an
+error and releases the hold. A failure that may pass (a server error, a thrown
+error, or the same event still being processed) keeps the stock hold and the row
+pending, and the buyer gets the normal success answer, unless erasure closed the
+row during the attempt: then the answer is an error. The e-mail dispatch tick
+and the node ticker redeliver due rows with the same event id, so the order is
+recorded at most once. Retries wait 30 seconds, then double up to 5 minutes.
+When the eighth attempt, about 22 minutes after the first, also fails, the row
+is marked failed, the hold is released and the server logs
+`[free-checkout] fulfilment failed for good`. A refusal keeps its own answer,
+marks the row failed and releases the hold. When erasure closed the row during
+an attempt that recorded no order, the hold is released too, whether the attempt
+was refused or hit a failure that may pass. The write that marks the row failed
+is tried up to three times; if none is acknowledged, the server logs
+`[free-checkout] settlement failed` and reads the stored status. A row that is
+already failed releases the hold. A row that is still pending keeps it and the
+retry runs the fulfilment again, so an order can still be recorded for a refused
+buyer when the cause of the refusal has gone by then. When the result of an
+attempt cannot be written to the row, the server logs
+`[free-checkout] settlement failed`, the buyer still gets the answer of the attempt, and the row
+is due again when its 5-minute lease ends, so the attempts can then outlast the
+36-minute stock hold. A row whose eighth attempt ended this way gets no ninth:
+it becomes completed and keeps the hold when its payment event was already
+recorded, and failed otherwise. The row keeps only the error code; the reason is
+in the server log. Once the row is final, the buyer e-mail is removed from its
+stored event. Member erasure marks the member's pending rows failed with
+`member_erased` and removes the e-mail in the same transaction. The checkout
+stores a row under the same tenant erasure lock, so a row is either closed by
+the erasure or stored after it as a new purchase. Each attempt checks the row
+under that lock inside the payment transaction. An attempt that takes the lock
+first commits its order before the erasure, which then covers that order too. An
+attempt that takes it after the erasure finds the row failed, records nothing,
+logs `[free-checkout] fulfilment refused, intent closed` and releases the hold.
+
+A failed row still keeps its hold until the hold expires in these cases:
+
+- erasure closed the row while no attempt was in flight;
+- erasure closed the row during an attempt that hit a failure that may pass, and
+  writing the result of that attempt failed;
+- erasure closed the row during a claimed attempt that was interrupted before its
+  result was written, for example by an error while reading the workspace;
+- the stored status could not be read when it was needed to decide about the hold;
+- the release itself failed, or the server stopped before it.
+
+A coupon without a per-member limit no longer needs an email before a
 paid order. A workspace with only one legal URL, or none,
 keeps the earlier behaviour: the page asks for the terms when one URL is set, and
 a sales link still refuses to start without both. The cart checkout
@@ -709,20 +762,373 @@ behavior instead of adopting Clover's new flexible default. Subscription and
 invoice webhook handling continues to use item billing periods and invoice
 subscription references.
 
-For `invoice.paid` and `invoice.payment_failed`, Clover payment correlation comes
-from `payments.data`, which is not included by default. For an invoice matched to
-a local subscription or order, when that list is missing or empty, Together
+For `invoice.paid`, Clover payment correlation comes from `payments.data`, which
+is not included by default. `invoice.payment_failed` uses any references already
+included in the signed event, without a payment lookup, so a lookup failure cannot
+block the subscription's past-due transition or the member's payment-failed notice.
+For a paid invoice matched to a local subscription or order, when that list is
+missing or empty, Together
 retrieves the invoice with `expand: ['payments']` using the tenant's restricted
 key for the webhook's live or test slot. The key needs read
-access to Invoices. Only the payment references are taken from the lookup; the
-original event supplies the invoice amounts, currency and billing period.
+access to Invoices. The original event supplies the invoice amounts and currency.
+Payment-reference lookup alone preserves its signed billing period. The
+embedded line list counts as complete only when it carries `has_more: false`.
+Whether Together decides from the embedded list or from the complete list it
+reads, it extends the period only from a line it identifies as a non-proration
+subscription line: a line whose parent is a subscription item that is not a
+proration or, for a line without a parent, a line of type `subscription` that is
+not a proration. Known prorations, invoice items and other typed lines never
+extend it. When the embedded list holds no such line and is either not known to
+be complete or holds a line with neither a parent nor a type (both missing)
+that is not marked as a proration (`proration` not true), Together also reads the complete paginated invoice line list, after the
+ownership check, before deciding whether the payment renews the subscription.
+A renewal line on a later page supplies the paid period; a
+complete list containing only prorations, unrelated items or no lines does not
+extend the subscription period or its access grant. The invoice's own
+`period_end` is used only together with a non-proration subscription line.
+A read list with no non-proration subscription line that holds a line with
+neither a parent nor a type and not marked as a proration is not decided either way: the event stays
+unconsumed for retry with the invoice-lookup-failure rejection.
+A line lookup failure leaves the event unconsumed for retry and records the
+invoice-lookup-failure rejection that staff see, rather than treating an
+incomplete list as a non-renewal. An invoice event whose object does not match
+the expected shape but names a subscription this workspace holds in the
+event's payment mode also stays unconsumed for retry and records its own
+invoice-parse-failure rejection. One that names no subscription or a
+subscription no workspace holds is acknowledged without changes, and so is one
+whose own mode differs from the endpoint's or that names a subscription this
+workspace stores in the other payment mode.
+
+A paid non-renewing invoice records a paid recurring order without extending
+access. If the same invoice previously failed, its existing failed order becomes
+paid with the settlement time and only the successful payment references;
+failed-attempt payment references are removed and no second order is created.
+In the same update the order takes what an immediately paid invoice would have
+recorded: the amount and currency of the paid invoice, the order lines for that
+amount, the billing snapshot and invoice request of the subscription's latest
+other order, and, for a renewal, the forever coupon and its discount.
+Its creation time is not changed: it stays the time of the earliest recorded
+failure of that invoice, because the first failure event creates the order and
+later failure events of the same invoice leave it as it is. That failure time is
+stored in the `created_at` column of the invoice's row in `orders`, taken from
+the application clock when the first failure event inserts the row. The order
+change log also gets a row in `order_changes` at that insert, whose `changed_at`
+is the database time of the insert, but it has no change kind and no rows for
+orders created before the log existed; Together never reads the failure time
+from it, so when that row is absent the order's `created_at` is still the
+failure time. The latest order of a subscription is its most recently created
+order, so settling an older failed invoice never makes it the latest order, and
+refunds, access revocation and the billing snapshot copied to the next order
+keep following the newer order. Order IDs are random, so creation times alone
+order the orders of one subscription: when an order of a subscription is
+recorded, its creation time is moved to one millisecond after the latest
+existing order of that subscription if it would not otherwise be later, under a
+lock held per subscription until the recording transaction ends. Every path
+that records an order goes through that step: the checkout completion with and
+without a coupon, the renewal with and without a forever coupon, the failed
+invoice and the paid non-renewing invoice, as well as simulated purchases,
+enrollments and test checkouts, because the database records every order in one
+of two ways and both apply it.
+A paid sale is dated by its payment time (`paid_at`), falling back to the
+creation time for an order paid before payment times were recorded. The
+uninvoiced consumer sales summary, the invoice sale date, the revenue total and
+the order count of the 30-day sales summary, the paid-without-grant
+reconciliation and the coupon statistics all use that sale time, so a payment
+made in a later month than the failure is reported once, in the month of
+payment. The date column of the general orders CSV export and the date on the
+rows of the paid-without-grant reconciliation show the creation time, not the
+sale time. A report exported before sale times were used can differ from the same
+period computed now.
+A past-due subscription becomes active only when no other failed invoice for
+that subscription still requires past-due status. Paying a proration therefore
+does not clear an independent unpaid renewal. Neither recovery nor redelivery
+changes the paid period or the grant window. A failed renewal invoice that is
+paid later settles its failed order the same way and extends the period once.
+
+Stripe may deliver `invoice.paid` and `invoice.payment_failed` for one invoice
+in either order. A payment failure for an invoice whose order is already paid,
+partially refunded or refunded is acknowledged without changes: no status
+change, no order and no payment-failed notice. All invoice events of one
+workspace are applied under one transaction-scoped payment settlement lock, so
+two failed invoices of one subscription paid at the same time each see the
+other's settlement and the subscription ends active.
+
 Payment-intent or charge IDs are stored on renewal orders so later refunds and
-disputes can find them. Lookup failures fail webhook processing for retry instead
+disputes can find them. A subscription Checkout Session carries no payment
+intent in Clover, so for a paid subscription checkout Together retrieves the
+session's first invoice the same way and stores its paid payment's references on
+the first order. The first `invoice.paid`, matched to that order by invoice ID,
+adds any payment-intent or charge ID the order still lacks and never replaces one
+it holds, so a refund or dispute of the first payment finds the order in either
+delivery order. Lookup failures fail webhook processing for retry instead
 of acknowledging an event without its payment references. Existing pre-Clover
 top-level payment references remain supported for older events, and every
 Checkout Session delivery address location is read for the same reason (see
 [Webhook API version](#webhook-api-version)). Signature
 verification and the signed mode check happen before any lookup.
+
+## Inline payment form
+
+Hosted Stripe Checkout is the default. The inline payment form (Stripe's Payment
+Element and Express Checkout Element) is available only in local development and
+automated tests with `STRIPE_ELEMENTS_ENABLED=true`. Environment validation
+refuses it everywhere else: `NODE_ENV` must not be `production` and `APP_ENV`
+must be unset, empty or `development`. A workspace opts in by saving a publishable key
+next to the restricted key in **Integrations → Payments**; saving it creates and
+cancels one SetupIntent to prove that both keys belong to the same account and
+mode, so the restricted key also needs write access to SetupIntents. Without a
+publishable key, or for orders that need shipping, checkout uses the hosted page.
+
+The buyer fills in the form and submits it once; only then does the server
+create a custom-mode Checkout Session and the page load Stripe.js. Each page
+holds one purchase attempt. A request for the inline form names the attempt; a
+request for the hosted page names it only after the page has received an inline
+session for it (for example when the inline form then failed to start). Every
+checkout request of the web app, for a single product, a sales link or a cart,
+names the mode the page shows (`expectedMode`). A server of a release before
+this one, whose request schemas do not have that field, refuses a cart request
+that names it, because its cart request schema refuses unknown fields. It
+refuses before it opens any payment session, and the buyer sees "Please check
+the details you entered and try again." in the page's language. Such a server
+accepts the single-product and sales-link request, as this release does, but
+ignores the field. While old and new servers overlap during a rollout, or after
+a rollback while a browser still holds the new page, cart buyers can be refused
+until a new server answers or the page is reloaded with the old version; nothing
+is charged. The server touches no attempt storage for a request that names no
+attempt. The attempt id is chosen by the page: a caller in the same workspace who
+knows it can replace or retire that attempt, which exposes no secret, no session
+URL and nothing in another workspace.
+
+Per attempt the server stores a generation and at most one provider session:
+when it was claimed, its payment mode, a key version (the id and last update
+time of the stored restricted key, never the key) and, once stored, the session
+id. A request claims the next generation and releases the held session first: a
+recorded session is expired, and then, recorded or not, the open sessions tagged
+with the attempt are listed and those of older generations expired. The listing
+finds a session the server stopped before storing, and one that an overtaken
+request created after a newer claim had already listed and then failed to
+expire. Every session bound to an
+attempt, inline or hosted, carries the attempt id and generation in its metadata
+and expires at the provider at most 60 minutes after its claim. A request
+returns its session only after storing it under its own generation; a request
+overtaken by a newer claim tries to expire what it created and is refused.
+Guaranteed: a request overtaken before its record succeeds never stores or
+returns its session. One overtaken after its record succeeded can still return
+it, but the newer claim expired that session before creating its own, so the
+returned session is closed and cannot be paid. A newer request creates nothing
+until the held session and every listed older session are expired. Best effort: the overtaken request's own expiry, and the
+listing, which sees only the sessions the provider lists; a session either of
+them misses stays open, unreturned, until a later claim or retire of the attempt
+lists it or until it expires. A hosted
+request naming an attempt binds to it whether or not the deployment flag is on,
+so a page that went inline keeps working through a rollback. A retire and the
+close before a free order keep the claim time, mode and key version of the
+closed session without its id, so the next claim releases the attempt as for an
+unrecorded session and lists it again, which expires a session that an
+overtaken request created after the close.
+
+Invariant: for one attempt, after any request has returned a session, at most
+one returned session is open at the provider, for every interleaving of inline
+and hosted requests and retires. This covers sessions returned to a buyer, not
+every session open at the provider, and not charges:
+
+- Sessions open at the provider: when the server stops before storing a
+  session, when a creation request fails without a known outcome although the
+  provider created the session, or when a request is overtaken before its
+  provider session exists and then cannot expire that session, the session stays
+  open next to the newer one until the next claim or retire of the attempt
+  expires it, or until its own expiry at most 60 minutes after its claim. No
+  caller receives its URL or client secret.
+- Sessions returned to a buyer: the invariant above.
+- Completed charges: paying needs a session's URL or client secret, so only a
+  returned session can be paid. A held session that was already paid cannot be
+  expired, so the next request for its attempt is refused as in progress until
+  75 minutes after its claim; after that a request for the attempt starts a new
+  purchase.
+
+Every claim and retire raises the generation
+before it releases anything, so an older request can no longer store its
+session, and the held session is expired before anything newer is created. A
+sweep expires only sessions of generations older than the sweeping request's own
+claim (a session without a readable generation counts as older), so a late sweep
+never expires a newer request's session. The deterministic interleaving tests in
+`core/server/usecases/checkout.test.ts` cover inline and hosted requests in
+sequence, a newer request overtaking one during creation, a newer claim before
+an older sweep finishes, a late sweep, a lost record, a retire during creation,
+an overtaken request whose record succeeded, a sweep window taken from the
+replaced claim, and an overtaken request that creates its session after the
+newer claim's listing, or minutes after a retire or free-order close, and cannot
+expire it, followed by a later request or retire.
+
+A request naming an attempt passes the checks of every checkout in this order.
+A paid order without a coupon code runs the payment readiness check: without a
+restricted key and webhook signing secret for the mode that the server can
+read, it is refused with "Stripe is not configured for this tenant" and nothing
+is claimed. A paid order with a coupon code first validates the coupon, then
+runs the same readiness check, and reaches the coupon's provider step only after
+it. A free order, with a zero total or a coupon that makes it free, runs no
+readiness check: it closes the attempt and completes without a provider
+session. A paid request that passes these checks and whose attempt still cannot
+be bound is refused before anything is claimed: with a request to reload the
+page when the workspace uses an organization payment account or the server
+cannot use the workspace key for an attempt, and as a validation error saying
+that the inline checkout is not configured when the server has no attempt
+storage.
+
+The release uses only a credential for the stored mode whose key version
+matches the stored one. When that key was removed, cannot be decrypted or was
+replaced, by another account's key or by saving the same key again (which
+changes its last update time and so its version), or the workspace now checks
+out in the other mode without such a key, the session stays held and the
+attempt is refused as in progress. 75 minutes after the claim (the 60-minute
+lifetime plus 15 minutes of clock margin) every session of that claim has
+expired at the provider, so the held session is dropped without a provider call
+and the attempt continues. Any other failure to expire also refuses the request;
+a session that is already expired counts as released, and one session that
+cannot be expired fails the whole sweep. A free order (a zero total or a free
+coupon) closes the attempt first and is refused when the held session cannot be
+released. A failure after the stock reservation and before a provider session
+exists, including a failed claim, releases the reservation. Once a session
+exists, a failure (a response without the session's URL or client secret, or a
+failed record, snapshot link or coupon link) releases the reservation only after
+the provider confirmed that the session is closed, where an already expired
+session counts as closed; otherwise the reservation stays until its own expiry,
+at least five minutes after the session's. The provider adapter returns every
+session the provider created, with or without its URL or client secret, so this
+check runs in the checkout itself, and a direct sales link checkout follows the
+same rule. Not covered: a creation request that fails or times out without a
+known outcome leaves the server without a session ID, so it releases the
+reservation. A session the provider created anyway reaches no caller, so it
+cannot be paid; it stays open until its own expiry, or for a session bound to an
+attempt until the next claim or retire lists it.
+
+Each response with an inline session carries its generation. When the buyer
+changes the order, the page asks `POST /api/public/checkout/inline-retire` to
+expire the session of that generation and, like a claim, the listed older ones;
+a retire that names an older generation
+changes nothing, so a late retire never expires a newer session. The route
+refuses every request while the deployment flag is off.
+
+Repeating an identical request does not return the earlier provider session:
+the provider idempotency key covers only retries inside one request, because
+each request carries fresh checkout and consent record ids. A repeated request
+replaces the earlier session instead. A session whose request never returned it
+(the server stopped after creating it, or the request was overtaken and could
+not expire it) never reaches the buyer and expires after at most 60 minutes
+unless a later request or retire expires it first.
+While a payment is confirming, the order summary, the form and the test-mode
+switch are locked, and only one confirmation can run per page.
+
+If Stripe.js or the Elements form cannot start, the page retires the inline
+session, says so, and the pay button asks for a hosted Checkout Session; the
+limits of this fallback are described below.
+The form follows the light or dark theme of the page, including the wallet
+buttons. For staff test mode the test flag stays set while inline sessions are
+replaced, and the return page clears it once the server confirms the test
+payment as paid. The content security policy for this form is described in
+[Security](security.md#account-and-delivery-boundaries). Only the server
+middleware lists the Stripe origins, only on checkout form documents and only
+when the validated deployment flag is on. Static hosting headers and the default
+policies in the generated edge routes list none. The edge applies its default
+only to a response without a policy, so a server document keeps the server's
+policy, including the Stripe origins, when it passes through the edge.
+
+When a policy blocks Stripe.js, its loader rejects, the page retires the held
+inline session and offers hosted checkout. The next pay action creates a hosted
+session after the earlier one is closed; if that session cannot be closed or
+checked, the action ends in an error. A Stripe.js request that neither loads nor
+fails takes the same fallback when its 20-second timer runs. This is a product
+loading budget, not a Stripe deadline or a payment timeout. A throttled background
+tab or a sleeping computer can delay the timer. A loader result that settles
+before the timer runs is still used, even after 20 seconds of wall-clock time;
+once the timer has run, later results are ignored. Keeping a form that has
+successfully loaded avoids an unnecessary fallback. No payment is confirmed by
+the loader. The existing unavailable-form sentence and pay action are used in
+both languages; the action starts hosted checkout, not another payment
+confirmation. Settling the loader once or unmounting it clears the timer. A
+result delivered after the timer's fallback cannot mount Elements, undo that
+fallback or change a newer attempt's state. The script request itself is not
+cancelled. The page keeps its unavailable state and uses hosted checkout for
+later submissions; inline loading can try again only after a reload or a fresh
+page mount, which can reuse the library if it has since loaded.
+
+### Buyer-facing inline errors
+
+`InlineStripePayment` forwards the message of an error result from
+`checkout.confirm()` to the page's error alert through `onError`, on both the
+single-product/sales-link page and the cart page. For a wallet confirmation the
+same sentence is also passed to `event.paymentFailed({ message })`. These are
+all the places where this component forwards provider text; neither loader
+rejections nor `useCheckoutElements()` initialization errors display their
+provider message. They retire the inline attempt and use the product's hosted
+fallback sentence. A thrown confirmation error uses the product's
+`inlineFailure` sentence, as does a form that cannot confirm.
+
+Decision: keep messages returned by this Checkout-specific confirmation API.
+Stripe's [custom checkout guide](https://docs.stripe.com/checkout/custom/quickstart#handle-errors)
+says: "Show that error message to your customer so they can try again."
+The installed Stripe.js types model these as buyer errors (`code: null` or
+`code: 'paymentFailed'`), not the general API error union. Do not apply a
+`card_error` type filter to this API: its result has no such `type` field.
+Stripe's [general API error reference](https://docs.stripe.com/api/errors#errors-message)
+limits its broader promise: "For card errors, these messages can be shown to
+your users." That is not permission to display arbitrary API, invalid-request,
+authentication or integration diagnostics; thrown failures here keep the
+product sentence instead.
+
+Stripe's [initialization reference](https://docs.stripe.com/js/initializing#init_stripe_js-options-locale)
+says: "Setting the locale here will localize error strings for all Stripe.js
+methods." This loader leaves the locale at Stripe's documented default,
+`auto`, which follows the browser, not necessarily the page's selected language.
+Stripe owns its Elements field messages too. Product loading, fallback, mismatch
+and exception messages continue to come from the English or Polish dictionary;
+no provider diagnostic is added to those dictionaries.
+
+An installation that never enables the flag sees these changes:
+
+- no Stripe origins are added to any document policy, and Stripe.js is never
+  requested;
+- migration 0207 adds the `checkout_inline_attempts` table. With the flag off,
+  a buyer page names an attempt only after it received an inline session while
+  the flag was on (a rollback or a flag switched off), and any other caller of
+  the public checkout route can add an attempt id by hand. Such a hosted request
+  creates or updates one row for that attempt, and its session is bound to the
+  attempt and expires at the earlier of its usual expiry and 60 minutes after its
+  claim;
+- `POST /api/public/checkout/inline-retire` exists and refuses every request,
+  and saving a publishable key is refused;
+- checkout requests accept the optional fields `inline`, `expectedMode`,
+  `inlinePublishableKey` and `inlineAttemptId`; a buyer or staff page that never
+  went inline sends only `expectedMode`, and a request whose expected mode no
+  longer matches the workspace's mode is refused;
+- the return page reads the confirmed mode and purchase kind from the status
+  response and confirms free orders by their `free_` reference;
+- the status route clears the test-mode cookie once a test session is paid;
+- expiring a session that the provider refuses to expire now reads it back and
+  counts an already expired session as expired;
+- after a checkout step fails once the provider created a session, the stock
+  reservation is released only when the provider confirmed that session closed;
+  otherwise it stays until its own expiry, at least five minutes after the
+  session's;
+- saving or removing a restricted key also removes the stored publishable key
+  of that slot, and a publishable key is never written on its own;
+- a direct sales link checkout whose provider returns no hosted URL is refused,
+  and the created session is expired before its stock reservation is released.
+
+No owner approval of the [listed Stripe origins](security.md#account-and-delivery-boundaries)
+for any deployment is recorded. Enabling the form on any deployment requires a
+separate change that links the owner's recorded approval and accepts the residual
+base-domain session-cookie risk described in `app/CLAUDE.md`. Staging and preview
+refuse the flag just like production, regardless of hosting or edge policies.
+
+To try it locally, serve checkout documents directly from the development server
+and set both `PAYMENT_PROVIDER=stripe` and `STRIPE_ELEMENTS_ENABLED=true`; the
+default `fake` provider cannot verify the key pair. Save the workspace's sandbox
+`rk_test_` restricted key (with the SetupIntents permission) together with its `pk_test_` publishable key in the
+**Test mode** card, sign in as an owner, enable **Stripe test mode** on a
+digital product checkout and pay with a Stripe test card. Wallets, BLIK,
+Przelewy24, 3-D Secure challenges and redirect-based methods have not been
+verified against the real provider.
 
 ## Stripe webhook ownership
 
@@ -794,7 +1200,8 @@ mode through `org stripe configure` or
 for the selected mode and probed before registration, including a read-only
 invoice-list check for `invoice_read`. Missing invoice-read access returns the
 same `validation` error and `stripe_permissions_missing` reason as other missing
-permissions. The workspace permission probe is unchanged.
+permissions. The workspace permission probe includes the same Invoices (read)
+row and requires it to be `ok`.
 The destination uses the
 origin of `APP_BASE_URL`, not a workspace host:
 `/api/webhooks/stripe-organization/:organizationId`, with `?mode=test` for test.
@@ -1486,7 +1893,12 @@ failed refusal write returns 500; it is not silently acknowledged. These refusal
 send no staff e-mail. Owners and admins see unresolved rows in the existing
 Studio Sales alert and through `orders rejected-payments`; a proper copy that
 processes or terminally consumes the same event resolves the row, including a
-stale subscription update. A proper duplicate retries resolution after a failed
+stale subscription update. A successful provider invoice lookup can separately
+resolve a rejection with the fixed invoice-lookup-failure cause, even when later
+fulfillment has no subscription or fails. The adapter must confirm that the
+lookup actually completed: unknown or conflicting ownership skips the lookup
+and leaves the rejection open. Lookup-only recovery never closes an inactive-source
+or business rejection. A proper duplicate retries resolution after a failed
 resolution write; an inactive duplicate cannot reopen it. Resolution failure is
 logged and does not undo fulfillment. The list excludes rows with an existing
 live order. Every refusal row, including resolved and test-mode rows,
@@ -1685,13 +2097,15 @@ is diagnostic only: the refund decision does not depend on it.
 
 ## Test mode for staff
 
-A tenant owner can configure an independent Stripe sandbox in Studio → Integrations → Payments → Test mode. Create a restricted key in the tenant's Stripe sandbox and enter the `rk_test_` key in this card. Grant the same checkout, subscription and webhook permissions shown for the live integration. The live card accepts only `rk_live_` keys; the test card accepts only `rk_test_` keys, including when credentials are saved through the API.
+A tenant owner can configure an independent Stripe sandbox in Studio → Integrations → Payments → Test mode. Create a restricted key in the tenant's Stripe sandbox and enter the `rk_test_` key in this card. Grant the same checkout, subscription, invoice-read and webhook permissions shown for the live integration. The live card accepts only `rk_live_` keys; the test card accepts only `rk_test_` keys, including when credentials are saved through the API.
 
 An installation whose live card already holds an `rk_test_` key predates the two slots. The live card now refuses it, the checkout page reports the tenant as not configured, and Studio marks the live card as holding a sandbox key. The live webhook endpoint also now discards every delivery from that sandbox account (a signed `livemode:false` event on the live slot), so renewals stop renewing and cancellations stop revoking until the key is moved. Paste that key into the **Test mode** card, then remove it from the live card and save an `rk_live_` key there. Orders already recorded through the sandbox key stay `mode=live`; the payment-mode filter will not separate them.
 
 Configuration registers a separate webhook endpoint at `/api/webhooks/stripe/<tenantId>?mode=test`. The restricted key, webhook signing secret and webhook endpoint ID are written atomically for each Stripe slot. The card shows whether its signing secret is configured and the time of the last recorded receipt of a signature-verified test event accepted by an endpoint allowed to apply it. A receipt that fails to write is only logged, and the card keeps the earlier time. Removing test mode unregisters that endpoint and removes the sandbox credentials and status. Live credentials and existing purchases remain intact.
 
 Sign in as an owner or admin on the tenant's own domain, open a public product checkout, and enable **Stripe test mode**. The switch starts off, appears only once the sandbox key is saved, and is hidden from members and anonymous visitors. The server binds an encrypted, one-hour flag to the staff account and tenant and checks staff membership again when checkout starts. The flag is cleared after checkout creation. Impersonation cannot enable test checkout, and a `mode` field in the checkout body cannot select test mode.
+
+When the workspace serves Checkout on a host separate from Studio, the switch does not reach that host, because its cookie belongs only to the host where it was turned on. The staff session reaches it only where it is valid there: a session signed in on a platform host of a multi-tenant installation belongs to the platform's base domain and also reaches a Checkout host that is the workspace's platform subdomain, a session signed in on a verified custom domain stays on that domain, and a custom domain that serves Checkout without Studio or the member area receives no session at all. Where the staff session does reach the Checkout host, the switch turned on there decides the mode as on a shared host, and otherwise a valid test-purchase marker does. Use **Test purchase** in the product editor instead; the button appears, and a link can be created, only where the Checkout host differs from the Studio host: it opens the product's checkout on the Checkout host with a single-use link valid for 10 minutes. The checkout page exchanges the link once for a host-only, one-hour test-mode marker for that workspace, and the purchase then runs in test mode for the staff account that opened it, under the same rules as the switch. A used, expired or foreign link is refused with one answer and does not itself enable test mode; a marker already valid on that host or the staff switch still decides the mode. Where Studio and Checkout share a host, turning the switch off or creating a redirect test checkout session clears both the switch and any marker, so choosing live always runs live. Every hosted single-product and sales-link checkout names the mode the page shows; if the server resolves another mode, it refuses with `Checkout mode changed` and creates no session, and the page reads the mode again and tells the buyer. The token is stored only as a hash and travels in the link's fragment, never in a query string; see [Test purchases on a separate Checkout host](security.md#test-purchases-on-a-separate-checkout-host).
 
 Select a paid one-time or recurring price. The coupon field and the free-purchase action are disabled while the switch is on, and the server refuses a coupon or a zero price before it creates anything. The purchase is assigned to the signed-in staff account. Complete Stripe Checkout with a [Stripe test card](https://docs.stripe.com/testing), for example `4242 4242 4242 4242`, a future expiry date and a three-digit CVC. The return page identifies the purchase as a test for staff of the same tenant only. This banner confirms the checkout mode; webhook delivery completes fulfilment.
 
@@ -1700,6 +2114,28 @@ Test orders, subscriptions and grants carry `mode=test`. Studio sales and member
 A pre-existing unique index still constrains `product_grants` to one row per tenant, member and product regardless of mode. A staff test purchase of a product the staff account already holds live is a no-op: it records the test order (and subscription, if any) but skips the test grant, so the existing live grant is untouched. The reverse direction is handled the other way around because it involves real money: a live purchase, manual grant or subscription renewal for a member+product that a prior staff test purchase already granted reclaims the row from the stray test grant and writes the live one. The bulk member-grant importer does not: it still fails that one row as a conflict, so clear a stray test grant first if an import reports one. Testing a product the staff account does not already own live, in either mode, is unaffected. Lifting the underlying index constraint requires a follow-up, owner-reviewed migration that drops the old index once no previous release still relies on it.
 
 Each endpoint verifies its own signing secret and checks Stripe's signed `livemode` value. Every correlated order and subscription must match the endpoint mode. Test checkout events additionally require a recorded test checkout session; unknown test events and all cross-mode correlations are acknowledged with `processed:false` and a logged reason. Staff test checkout stores a pending order for the signed-in staff account before returning the URL. A test event for one tenant cannot fulfill a checkout for another tenant.
+
+Test mode never creates a member except for the verified staff user who starts the test checkout, and never creates a sign-in account. Only a verified staff session of the same tenant, a test-purchase marker established from a staff member's link (for that staff member only), or the [purchase smoke key](shop-management-keys.md#purchase-smoke-purpose) for its seeded member can start a test checkout, and a `?test` query, a `mode` field, a return URL or a sandbox event cannot. Fulfilment of a test checkout grants only to a member that already exists and refuses to provision one, so an unknown buyer email in a test event leaves no member, account, grant or email behind.
+
+### Audit members with test orders
+
+An operator can list the members of one tenant who have test orders but no live order and no live grant. The query only reads:
+
+```sql
+BEGIN READ ONLY;
+SELECT m.id AS member_id, m.email, m.created_at AS member_created_at,
+       count(*) AS test_orders, min(o.created_at) AS first_test_order_at
+FROM members m
+JOIN orders o ON o.tenant_id = m.tenant_id AND o.member_id = m.id AND o.mode = 'test'
+WHERE m.tenant_id = :'tenant_id'
+  AND NOT EXISTS (SELECT 1 FROM orders l WHERE l.tenant_id = m.tenant_id AND l.member_id = m.id AND l.mode = 'live')
+  AND NOT EXISTS (SELECT 1 FROM product_grants g WHERE g.tenant_id = m.tenant_id AND g.member_id = m.id AND g.mode = 'live')
+GROUP BY m.id, m.email, m.created_at
+ORDER BY m.created_at;
+ROLLBACK;
+```
+
+Run it with `psql "$DATABASE_URL" -v tenant_id=<tenant id> -f <file>`. Staff accounts that ran test purchases appear in the result; compare it with Studio → Team. A staff member's row created shortly before that person's first test order is expected, because starting a test checkout creates the member row of the verified staff user when it is missing. A row that is not a staff account needs review, above all one created only minutes before its first test order. The query changes nothing; removing a member stays a separate, deliberate action.
 
 The CLI offers the same configuration operations:
 
@@ -1724,7 +2160,8 @@ that mode's stored restricted key and returns each resource's permission, status
 Stripe diagnostic, an `allOk` flag and the check timestamp. Results are not saved.
 
 The checks run in order: Webhook Endpoints list (labelled write, following the
-configuration requirement), Subscriptions list (read only), Coupons create,
+configuration requirement), Subscriptions list (read only), Invoices list (read
+only), Coupons create,
 Promotion Codes create and deactivate, then Checkout Sessions create and expire.
 Subscription write access cannot be checked without a customer. The coupon is a
 single-use 1% discount and is deleted in cleanup, including after a promotion-code
@@ -1760,6 +2197,125 @@ A Stripe status code of 403, `permission_denied` code, or message containing
 `does not have the required permissions` is classified as `missing`. Other
 failures are `error`, with Stripe's message. `allOk` is true only when every row is
 `ok`. Listing Webhook Endpoints alone does not prove create/delete access.
+
+## Cancelling one subscription
+
+Verified owners/admins cancel one Stripe subscription from Studio, the session
+API or CLI, without removing the member. Removing a member also attempts to
+cancel subscriptions but erases personal data, so it is not an alternative. A
+full refund cancels a subscription only under the existing refund-webhook
+conditions; revoking a grant does not stop provider billing.
+
+The [single-subscription cancellation contract](staff-subscription-cancellation.md)
+implements the small event-backed form without a migration. A short transaction
+locks member **FOR NO KEY UPDATE**, then subscription **FOR UPDATE**, and commits a typed
+`member_events` request. The weaker member lock permits a webhook's member-event
+foreign-key check instead of deadlocking with its subscription update. Provider
+I/O runs outside every database transaction/lock, with a 10-second timeout and no
+SDK retries; a second short transaction in the same compatible lock order
+appends the immutable result. An operation table is only a later option; no
+dispatcher or automatic recovery is added.
+
+Read-only preview GET is separate from POST. After current authorization and
+tenant-scoped target validation, a same-key POST resolves immutable input and
+returns its stored result/progress/aged-out uncertainty **before freshness or
+provider I/O**, with zero provider reads and writes. Recheck identity under the
+admission locks for concurrent arrivals. The order is **identity, then the active
+missing-result guard for a different key, then confirmation freshness**. A young
+unfinished request therefore returns **Another attempt is in progress** even if
+its insertion also made a concurrent caller's preview revision stale. A new
+confirmation binds workspace, member, local/provider subscription ids, mode,
+action kind, timing, source kind/owner/credential and configuration revision,
+local/provider/access state, and a decision revision covering the latest request
+and result sequences. Once the guard permits admission, compare the full binding
+under lock before appending a request; differences require `state_changed` and
+fresh confirmation, including a recorded schedule-confirm-resume cycle whose
+visible fields returned to their old values. Read sequence directly from the
+database, not timestamp-first generic history.
+
+A missing result younger than two minutes refuses another request for that
+subscription with **Another attempt is in progress**. At **exactly 120 seconds**
+it blocks neither timing and shows **Not confirmed, try again**. An explicit
+unconfirmed result also releases the guard. Use database time at admission after
+locking, not preview time; another subscription of the same member has its own
+guard. There is no automatic retry. A deliberate repeat needs fresh preview,
+confirmation and request event/key. Only a later provider-confirmed decision can
+supersede an earlier request; `now` always beats `period_end`.
+
+A terminal unconfirmed result is never overwritten. Observation requires a valid
+prior attempt: explicitly select preview `kind=observe` with that prior reference
+and no timing parameter to obtain `expected.kind: observe`, timing null. That
+preview can confirm an ended object **or a supported ordinary schedule**, including
+its current changed date after an earlier `provider_state_mismatch`. An ended
+object without a prior attempt is informational only, with no confirmation or
+copyable observation command. Staff explicitly submit an **observation-only
+POST** with a new key and linked request/result pair, `writeAttempted: false`.
+It records independent `already_ended`/`already_scheduled` evidence without
+claiming who caused the change or rewriting the earlier mismatch/uncertainty.
+Observation never converts to mutation. Once identity and the guard permit
+admission, binding/revision/ownership conflicts still refuse; after valid
+admission, independently observed termination can complete without a write
+despite ordinary state drift. GET never writes audit evidence.
+
+A matching existing schedule completes only `cancel/period_end` or `observe`
+without a provider write. Freshly confirmed **`cancel/now` still performs immediate
+DELETE** on an eligible running subscription even if it is already scheduled to
+end later: one provider read and one DELETE, not `already_scheduled`. A valid new
+POST otherwise uses one provider read and at most one write; observation uses
+one read and zero writes. The legacy adapter accepts `resource_missing`, 404 or
+matching already-canceled message text as settled, but none proves termination
+for the staff workflow; it needs a usable provider-object answer.
+
+The implementation reuses `order:refund` for provider preview and cancellation or
+observation POST, and `member:commerce:read` for local sanitized history, with
+separate cancellation rate limits and no new role. Validate Stripe row/id/mode,
+source identity and workspace ownership before exposing provider details and
+again before mutation. A matching credential digest or readable object alone
+is not ownership proof. Retained exact subscription bindings can support adopted
+or erased members without tenant metadata; contradictory metadata, foreign
+subscription/order evidence or ambiguity refuses. Shared customer ownership
+alone must not reject an already-bound subscription. Locally canceled rows stay
+visible: a still-running provider mismatch permits fresh confirmed cancellation,
+without restoring erased data or silently repairing access. Staff references are
+opaque; raw cancellation events/keys are excluded from general timeline/export
+and telemetry, with only the dedicated authorized history exposing a safe view.
+
+Confirm provider period/effective cancellation date, `cancel_at`, flag and
+schedule state, not just `cancel_at_period_end`. Refuse custom, attached,
+ambiguous or unsupported schedules instead of replacing them. Compare the
+mutation response against the confirmed provider date separately from the
+displayed access bound. Results label the actual provider cancellation date and
+the observed provider period end separately; neither is a local access bound.
+If renewal caused a later date, retain and display the accepted provider period
+end, observed provider period end and actual cancellation date, the mismatch and
+possible renewal, without automatic correction. Stripe
+POST idempotency keys can replay stored responses/errors; they have no effect
+on immediate DELETE cancellation, whose handler deduplication uses the local
+ledger. Warn that cancellation can stop automatic collection of **other finalized
+invoices for the customer**, without exposing unrelated invoice details. For
+`period_end`, also warn that **until the provider cancellation date Stripe may
+still collect an unpaid invoice**, under existing invoice/retry settings.
+Scheduling an end does not pause collection. The command does not separately
+update invoice `auto_advance` or retry settings; normal Stripe cancellation
+effects still apply when the subscription actually ends. Neither timing forgives
+invoices, refunds them or resumes collection automatically.
+
+The confirmation shows the earlier stored/provider **access bound**, separately
+from the provider cancellation date and actual grant, in **Europe/Warsaw** with
+zone and UTC offset. Access **may end immediately when the update is applied**
+if that bound is past; a received older non-deletion update can be consumed
+without applying anything. Now can end access within minutes when applied, but
+without an earlier provider end it can last to the recorded bound. Show latest
+attempt, effective confirmed billing decision and actual product grant
+separately. Product access is shared with other purchases; cancellation can
+shorten or lengthen other dated access, including an upcoming grant's expiry,
+even to before its start. Lifetime access stays, expired access is not revived,
+and missing access is not created. Use separate active/upcoming/lifetime/expired/
+absent copy and show the invoice warning for every state. Provider acceptance
+alone never proves access loss. Existing access computation is unchanged. The
+active-access period-end qualification says: "If that date has passed, access
+may end when the provider change is
+applied; processing a stale message alone does not confirm an access change."
 
 ## Staff refunds
 
@@ -1806,8 +2362,9 @@ body keeps the full order id on the order-number line so the seller can match
 it. The payment-failed, direct-message and community notification subjects end
 with " — <workspace>".
 
-When a subscription payment fails, the e-mail says the access ends on the period
-end unless the payment goes through. It links the workspace billing portal when
+When a subscription payment fails, the e-mail says the access ends at the end of
+the last paid period plus the grace days unless the payment goes through; a
+`past_due` or `unpaid` subscription update never moves that date forward. It links the workspace billing portal when
 one is configured. Otherwise it asks the member to contact the workspace to
 settle the payment and links, in this order, the account page with its support
 form open (`/account?support=open`) when the workspace has a support e-mail, the
@@ -1863,7 +2420,14 @@ subscription lifecycle and the tenant's configured Stripe customer portal.
    deleted price or grant, and re-applies the extend-never-shorten access rule, so
    revoked access and a renewal missed during the cutover are restored. A different
    member, product or explicit price for an already owned Stripe subscription is
-   refused.
+   refused. When the stored subscription keeps changing during the adoption, for
+   example through webhooks, it answers `conflict` after three reads from Stripe and
+   saves nothing; repeat it. Status, period end and cancellation flag are refreshed
+   only while Stripe reports `active` or `past_due`: a subscription canceled at
+   Stripe while its first adoption runs can stay stored as active, and repeating the
+   adoption does not correct that. Compare it with Stripe if a cancellation may have
+   coincided with the adoption; the known remaining windows are listed in
+   [Data atomicity](data-atomicity.md).
 6. Check the member's access and timeline in Studio. Adoption records an immutable
    `subscription-adopted` event whose payload contains only subscription and
    product/price IDs. Existing longer or lifetime access is preserved. A new or

@@ -8,10 +8,14 @@ member is physically deleted.
 
 `removeMember` in `core/server/usecases/members.ts` authorizes
 `member:remove`, builds opaque tombstone identifiers with `memberTombstone`
-from `core/domain/tenant.ts`, and lists the member's subscriptions. Stripe
-subscriptions with provider identifiers are canceled immediately before
-pseudonymization. Simulated subscriptions and rows without provider identifiers
-are skipped.
+from `core/domain/tenant.ts`, and lists the member's subscriptions. The listed
+Stripe subscriptions with provider identifiers are sent for cancellation at Stripe
+immediately before pseudonymization. For one recorded after that listing, which
+pseudonymization then marks canceled, the cancellation is attempted right after
+pseudonymization commits. If the process stops between that commit and the call,
+the removal leaves the subscription uncanceled at Stripe; running member removal
+again attempts the cancellation again.
+Simulated subscriptions and rows without provider identifiers are skipped.
 
 Provider cancellation failure does not block erasure. The response reports the
 outcome for every subscription, the server writes a `[member-removal]` runtime
@@ -51,6 +55,8 @@ order after erasure.
   orders' attribution also removes the click identifier from which fbc is built.
   The order locks serialize erasure with dispatch; after erasure commits no
   queued conversion can send. New grants and dispatch also reject deleted members;
+- deletes the linked auth user's OAuth authorization requests, authorization
+  codes, access tokens, grants, and per-workspace subject identifiers in the current workspace;
 - deletes all tenant-scoped `download_copies` for the member;
 - deletes all tenant-scoped `survey_responses` linked to the member;
 - deletes pending `tenant_admin_invitations` for the member's auth user in the
@@ -113,6 +119,21 @@ order after erasure.
   `external_customer_ids`, so that Stripe customer is unowned again and a later
   subscription adoption follows the normal ownership rules; rows of other
   tenants stay;
+- fails the member's pending zero-value checkout fulfilments in
+  `free_checkout_fulfilments`: every pending row of the current tenant whose
+  stored checkout or member e-mail matches the member's address under the
+  application's e-mail normalisation becomes `failed` with `member_erased`,
+  loses its lease and retry time, and has both buyer e-mails removed from its
+  stored event. The checkout stores these rows under the same tenant erasure
+  lock, so when the erasure commits no matching row is left pending and no
+  redelivery of an earlier checkout recreates the member; a checkout stored
+  after the erasure is a new purchase (see
+  [Terms acceptance on the Together checkout page](payments.md#terms-acceptance-on-the-together-checkout-page)).
+  A pending row opened under an address the member no longer had is not
+  matched. Completed and failed rows keep the tenant, product, price,
+  language, consent capture, coupon checkout, checkout snapshot and sales link
+  identifiers and the amounts of their stored event; their buyer e-mails were
+  already removed when they became final;
 - deletes the member's auth user's `staff_list_layouts` and `push_devices`
   rows in the current tenant before severing the user id;
 - replaces the member `userId` and e-mail with tombstone values;
@@ -165,6 +186,15 @@ the `reason` inside a `member_events.payload` and `post_reports.note` keep
 their original values.
 Pseudonymization changes the member projection and reporter display, but it
 does not minimize these event and report fields.
+Team activity entries keep the erased member's id as subject or related
+member, and the activity log then labels it as removed; the e-mail change and
+access transfer entries store no address of the affected members, so nothing
+about them needs rewriting. Erasure does not rewrite team activity entries:
+when the erased member is also a staff member who changed an address or
+transferred access, the entries keep the account id and e-mail address
+recorded for them as the actor. A grant moved by an access transfer keeps the id of the member it
+was first transferred away from after either member is erased, so a later
+refund of that member's order still revokes it.
 
 Within the tenant, erasure sets `redacted_at` only where it is null. It
 marks sends attributed to the erased member or a contact erased in that

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { refundFailure, type Identity, type OrderShipping, type ProviderRefund } from '#core/domain/index.js';
 import { createStaffRefund, dispatchOrderRefundJobs, shipRefundedOrderAnyway, type Ctx } from '#core/server/index.js';
 import { createRefundProviderFake } from '#core/server/testing/refund-provider-fake.js';
-import { createInMemoryTenantDomainRepository } from '#core/server/testing/tenant-domain-fakes.js';
+import { surfaceOriginsFixture } from '#core/server/testing/surface-origin-fakes.js';
 
 import { createOrderStaffRefundRepository } from './order-staff-refunds.js';
 import { createRefundJobQueue } from './refund-job-queue.js';
@@ -144,8 +144,8 @@ beforeAll(async () => {
     refundJobs: createRefundJobQueue(database.db), orderDetails, members: createMemberRepository(database.db), payment: provider.payment,
     tenants: { findById: async () => ({ id: 'tenant-a', slug: 'acme', name: 'Acme', status: 'active' as const, plan: 'hosted' as const, contentVersion: 1 }), findSettings: async () => null },
     tenantAccess: { listStaffForTenant: async () => [{ userId: 'staff-a', email: 'owner@tenant-a.example.com', staffRole: 'owner' as const, language: 'en' as const }] },
-    tenantDomains: createInMemoryTenantDomainRepository(), clock: { nowIso: () => now }, logger, dispatchEmail: () => undefined,
-    appBaseUrl: 'https://example.com', baseDomain: 'example.com', singleTenantMode: false,
+    clock: { nowIso: () => now }, logger, dispatchEmail: () => undefined,
+    surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: 'https://example.com', baseDomain: 'example.com', singleTenantMode: false }),
   });
   if (!dispatched.ok || dispatched.value.processedCount !== 3) throw new Error('Expected three staff refunds to be dispatched');
   await database.db.update(orders).set({ status: 'refunded' }).where(eq(orders.id, 'order-full'));

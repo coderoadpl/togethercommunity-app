@@ -8,9 +8,9 @@ const coreServerTestExternal = 'node_modules/vitest(/|$)';
 const adapterDbExternal = 'node_modules/(@neondatabase/serverless|drizzle-orm|pg)(/|$)';
 const adapterDbTestExternal =
   'node_modules/(@neondatabase/serverless|better-auth|drizzle-orm|pg|vitest)(/|$)';
-const adapterAuthExternal = 'node_modules/(@better-auth/passkey|better-auth|drizzle-orm|pg|zod)(/|$)';
+const adapterAuthExternal = 'node_modules/(@better-auth/passkey|better-auth|drizzle-orm|jose|pg|zod)(/|$)';
 const adapterAuthTestExternal =
-  'node_modules/(@better-auth/passkey|better-auth|drizzle-orm|pg|vitest|zod)(/|$)';
+  'node_modules/(@better-auth/passkey|better-auth|drizzle-orm|jose|pg|vitest|zod)(/|$)';
 const adapterEmailExternal = 'node_modules/(@aws-sdk/client-ses|@aws-sdk/client-sns|parse5|nodemailer)(/|$)';
 const adapterEmailTestExternal = 'node_modules/(@aws-sdk/client-ses|@aws-sdk/client-sns|parse5|nodemailer|vitest)(/|$)';
 const adapterCryptoExternal = 'node_modules/zod(/|$)';
@@ -38,10 +38,10 @@ const appCliTestExternal = 'node_modules/vitest(/|$)';
 const appServerExternal =
   'node_modules/(@hono/node-server|@opentelemetry/(api|exporter-trace-otlp-http|resources|sdk-trace-base|sdk-trace-node|semantic-conventions)|@vercel/functions|hono|vitest|zod)(/|$)';
 const webExternal =
-  'node_modules/(@fontsource/(fraunces|inter|jetbrains-mono|manrope|poppins|space-grotesk)|@mui/(material|x-data-grid|x-tree-view)|@opentelemetry/api|@sentry/react|@tanstack/react-query|@tanstack/react-query-devtools|@tanstack/react-router|@testing-library/(jest-dom|react|user-event)|@tiptap/(extension-code-block|extension-image|extension-italic|extension-link|extension-placeholder|markdown|react|starter-kit)|@vitejs/plugin-react|dompurify|marked|msw|qrcode|react|react-dom|vite|vitest|zod)(/|$)';
+  'node_modules/(@fontsource/(fraunces|inter|jetbrains-mono|manrope|poppins|space-grotesk)|@mui/(material|x-data-grid|x-tree-view)|@opentelemetry/api|@sentry/react|@stripe/(react-stripe-js|stripe-js)|@tanstack/react-query|@tanstack/react-query-devtools|@tanstack/react-router|@testing-library/(jest-dom|react|user-event)|@tiptap/(extension-code-block|extension-image|extension-italic|extension-link|extension-placeholder|markdown|react|starter-kit)|@vitejs/plugin-react|dompurify|marked|msw|qrcode|react|react-dom|vite|vitest|zod)(/|$)';
 const cliExternal = 'node_modules/(commander|zod)(/|$)';
 const scriptsExternal =
-  'node_modules/(drizzle-orm|otplib|pg|pixelmatch|playwright-core|pngjs|sharp|typescript|yaml|zod)(/|$)';
+  'node_modules/(@xmldom/xmldom|drizzle-orm|otplib|parse5|pg|pixelmatch|playwright-core|pngjs|sharp|typescript|yaml|zod)(/|$)';
 const scriptsTestExternal =
   'node_modules/(vitest|zod)(/|$)';
 
@@ -67,6 +67,12 @@ module.exports = {
       severity: 'error',
       from: { path: '^scripts/(story-clock|visual-request-policy)\\.ts$' },
       to: { pathNot: '^(core/(client|contract)/|scripts/(story-clock|visual-request-policy)\\.ts$)' },
+    },
+    {
+      name: 'story-play-outcome-only-zod',
+      severity: 'error',
+      from: { path: '^scripts/story-play-outcome\\.ts$' },
+      to: { pathNot: 'node_modules/zod(/|$)' },
     },
     { name: 'no-circular', severity: 'error', from: {}, to: { circular: true } },
     {
@@ -451,7 +457,7 @@ module.exports = {
     {
       name: 'scripts-external-allowlist',
       severity: 'error',
-      from: { path: '^scripts', pathNot: '(\\.test\\.tsx?$|^scripts/backup/cloud\\.ts$)' },
+      from: { path: '^scripts', pathNot: '(\\.test\\.tsx?$|^scripts/backup/cloud\\.ts$|^scripts/generate-storefront-(live-stock|cart)-script\\.ts$)' },
       to: { path: external, pathNot: scriptsExternal },
     },
     {
@@ -459,6 +465,12 @@ module.exports = {
       severity: 'error',
       from: { path: '^scripts/backup/cloud\\.ts$' },
       to: { path: external, pathNot: 'node_modules/@aws-sdk/(client-s3|client-sns)(/|$)' },
+    },
+    {
+      name: 'storefront-script-generators-external-allowlist',
+      severity: 'error',
+      from: { path: '^scripts/generate-storefront-(live-stock|cart)-script\\.ts$' },
+      to: { path: external, pathNot: 'node_modules/esbuild(/|$)' },
     },
     {
       name: 'scripts-test-external-allowlist',

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { queryCanceled, uniqueViolation, uniqueViolationIn } from './pg-errors.js';
+import { endedByConcurrentSession, queryCanceled, uniqueViolation, uniqueViolationIn } from './pg-errors.js';
 
 describe('queryCanceled', () => {
   it.each([
@@ -37,5 +37,31 @@ describe('uniqueViolationIn', () => {
     { name: 'a missing constraint', cause: { code: '23505' }, expected: false },
   ])('matches $name', ({ cause, expected }) => {
     expect(uniqueViolationIn(cause, ['members_email_key'])).toBe(expected);
+  });
+});
+
+describe('endedByConcurrentSession', () => {
+  it.each(['40001', '40P01', '55P03'])('recognizes %s at every depth of the cause chain', (code) => {
+    const driverError = Object.assign(new Error('driver'), { code });
+    const queryError = new Error('query', { cause: driverError });
+    const codedWrapper = Object.assign(new Error('wrapper', { cause: queryError }), { code: 'WRAPPED' });
+
+    for (const error of [driverError, queryError, codedWrapper]) expect(endedByConcurrentSession(error)).toBe(true);
+  });
+
+  it.each([
+    { name: 'a statement timeout', error: { cause: { code: '57014' } } },
+    { name: 'a unique violation', error: { code: '23505' } },
+    { name: 'a message that only names a code', error: new Error('40P01') },
+    { name: 'a nullish error', error: null },
+  ])('rejects $name', ({ error }) => {
+    expect(endedByConcurrentSession(error)).toBe(false);
+  });
+
+  it('ends on a cause chain that points back to itself', () => {
+    const error = new Error('first');
+    error.cause = new Error('second', { cause: error });
+
+    expect(endedByConcurrentSession(error)).toBe(false);
   });
 });

@@ -31,6 +31,33 @@ import { localizePanelError, useTranslations } from '../../../i18n/index.js';
 import { BrandSchemePreview, BrandPreviewControl, BrandSwatch } from '../../../theme.js';
 import { deriveBrandPalette } from '../../../theme-branding.js';
 import { ImageAssetField } from '../ImageAssetField.js';
+import { hasFields, useEditedFields } from './use-edited-fields.js';
+
+type BrandingFields = {
+  name: string;
+  socialLinks: TenantSocialLink[];
+  logoUrl: string;
+  logoDarkUrl: string;
+  accentColor: string;
+  accentLight: string;
+  faviconUrl: string;
+  ogTitle: string;
+  ogDescription: string;
+  ogImageUrl: string;
+};
+
+const brandingUpdate = (fields: BrandingFields) => ({
+  name: fields.name.trim(),
+  socialLinks: fields.socialLinks.map(({ label, url }) => ({ label: label.trim(), url: url.trim() })),
+  logoUrl: fields.logoUrl.trim() || null,
+  logoDarkUrl: fields.logoDarkUrl.trim() || null,
+  accentColor: fields.accentColor.trim() || null,
+  accentLight: fields.accentLight.trim() || null,
+  faviconUrl: fields.faviconUrl.trim() || null,
+  ogTitle: fields.ogTitle.trim() || null,
+  ogDescription: fields.ogDescription.trim() || null,
+  ogImageUrl: fields.ogImageUrl.trim() || null,
+});
 
 const CharacterCounter = ({
   used,
@@ -61,41 +88,18 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
-  const [name, setName] = useState<string | null>(null);
-  const [logoUrl, setLogoUrl] = useState<string | null>(null);
-  const [logoDarkUrl, setLogoDarkUrl] = useState<string | null>(null);
-  const [accentLight, setAccentLight] = useState<string | null>(null);
-  const [accentLightError, setAccentLightError] = useState(false);
-  const [accentColor, setAccentColor] = useState<string | null>(null);
-  const [faviconUrl, setFaviconUrl] = useState<string | null>(null);
-  const [ogTitle, setOgTitle] = useState<string | null>(null);
-  const [ogDescription, setOgDescription] = useState<string | null>(null);
-  const [ogImageUrl, setOgImageUrl] = useState<string | null>(null);
-  const [socialLinks, setSocialLinks] = useState<TenantSocialLink[] | null>(null);
-  const [accentError, setAccentError] = useState(false);
-  const [socialLinkUrlErrors, setSocialLinkUrlErrors] = useState<number[]>([]);
-
-  const nameValue = name ?? settings.data?.settings.name ?? '';
-  const logoValue = logoUrl ?? settings.data?.settings.logoUrl ?? '';
-  const logoDarkValue = logoDarkUrl ?? settings.data?.settings.logoDarkUrl ?? '';
-  const accentLightValue = accentLight ?? settings.data?.settings.accentLight ?? '';
-  const accentLightValid = accentColorSchema.safeParse(accentLightValue.trim()).success;
-  const accentValue = accentColor ?? settings.data?.settings.accentColor ?? '';
-  const faviconValue = faviconUrl ?? settings.data?.settings.faviconUrl ?? '';
-  const ogTitleValue = ogTitle ?? settings.data?.settings.ogTitle ?? '';
-  const ogDescriptionValue = ogDescription ?? settings.data?.settings.ogDescription ?? '';
-  const ogImageValue = ogImageUrl ?? settings.data?.settings.ogImageUrl ?? '';
-  const socialLinksValue = socialLinks ?? settings.data?.settings.socialLinks ?? [];
-  const accentValid = accentColorSchema.safeParse(accentValue.trim()).success;
-  const swatch = accentValid ? deriveBrandPalette(accentValue.trim(), 'dark') : null;
-  const derivedLight = accentValid ? deriveLightAccent(accentValue.trim()) : '';
-  const lightPreview = accentLightValid ? accentLightValue.trim() : derivedLight;
-  const lightSwatch = lightPreview === '' ? null : deriveBrandPalette(lightPreview);
-  const schemePreviews = [
-    { label: t.branding.darkPreview, scheme: 'dark' as const, palette: swatch },
-    { label: t.branding.lightPreview, scheme: 'light' as const, palette: lightSwatch },
-  ];
-
+  const stored: BrandingFields = {
+    name: settings.data?.settings.name ?? '',
+    socialLinks: settings.data?.settings.socialLinks ?? [],
+    logoUrl: settings.data?.settings.logoUrl ?? '',
+    logoDarkUrl: settings.data?.settings.logoDarkUrl ?? '',
+    accentColor: settings.data?.settings.accentColor ?? '',
+    accentLight: settings.data?.settings.accentLight ?? '',
+    faviconUrl: settings.data?.settings.faviconUrl ?? '',
+    ogTitle: settings.data?.settings.ogTitle ?? '',
+    ogDescription: settings.data?.settings.ogDescription ?? '',
+    ogImageUrl: settings.data?.settings.ogImageUrl ?? '',
+  };
   const updateSettings = useMutation({
     ...actions.updateTenantSettings,
     onSuccess: async () => {
@@ -106,24 +110,33 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       ]);
     },
   });
+  const { value, edited, edit, clearSubmitted } = useEditedFields(stored, brandingUpdate, updateSettings.isPending);
+  const [accentLightError, setAccentLightError] = useState(false);
+  const [accentError, setAccentError] = useState(false);
+  const [socialLinkUrlErrors, setSocialLinkUrlErrors] = useState<number[]>([]);
+
+  const accentLightValid = accentColorSchema.safeParse(value.accentLight.trim()).success;
+  const accentValid = accentColorSchema.safeParse(value.accentColor.trim()).success;
+  const swatch = accentValid ? deriveBrandPalette(value.accentColor.trim(), 'dark') : null;
+  const derivedLight = accentValid ? deriveLightAccent(value.accentColor.trim()) : '';
+  const lightPreview = accentLightValid ? value.accentLight.trim() : derivedLight;
+  const lightSwatch = lightPreview === '' ? null : deriveBrandPalette(lightPreview);
+  const schemePreviews = [
+    { label: t.branding.darkPreview, scheme: 'dark' as const, palette: swatch },
+    { label: t.branding.lightPreview, scheme: 'light' as const, palette: lightSwatch },
+  ];
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const light = accentLightValue.trim();
-    if (light !== '' && !accentLightValid) {
+    if (edited.accentLight != null && !accentLightValid) {
       setAccentLightError(true);
       return;
     }
-    const accent = accentValue.trim();
-    if (accent !== '' && !accentValid) {
+    if (edited.accentColor != null && !accentValid) {
       setAccentError(true);
       return;
     }
-    const normalizedSocialLinks = socialLinksValue.map((item) => ({
-      label: item.label.trim(),
-      url: item.url.trim(),
-    }));
-    const invalidSocialLinkUrls = normalizedSocialLinks.flatMap((item, index) =>
+    const invalidSocialLinkUrls = (edited.socialLinks ?? []).flatMap((item, index) =>
       tenantSocialLinkSchema.shape.url.safeParse(item.url).success ? [] : [index]);
     if (invalidSocialLinkUrls.length > 0) {
       setSocialLinkUrlErrors(invalidSocialLinkUrls);
@@ -131,18 +144,7 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
     }
     setAccentError(false);
     setSocialLinkUrlErrors([]);
-    updateSettings.mutate({
-      name: nameValue.trim(),
-      socialLinks: normalizedSocialLinks,
-      logoUrl: logoValue.trim() === '' ? null : logoValue.trim(),
-      logoDarkUrl: logoDarkValue.trim() === '' ? null : logoDarkValue.trim(),
-      accentColor: accent === '' ? null : accent,
-      accentLight: light === '' ? null : light,
-      faviconUrl: faviconValue.trim() === '' ? null : faviconValue.trim(),
-      ogTitle: ogTitleValue.trim() === '' ? null : ogTitleValue.trim(),
-      ogDescription: ogDescriptionValue.trim() === '' ? null : ogDescriptionValue.trim(),
-      ogImageUrl: ogImageValue.trim() === '' ? null : ogImageValue.trim(),
-    });
+    if (hasFields(edited)) updateSettings.mutate(edited, { onSuccess: clearSubmitted });
   };
 
   const disabled = !canEdit || !settings.isSuccess;
@@ -177,10 +179,10 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
             <FormLabel htmlFor="branding-name">{t.branding.nameLabel}</FormLabel>
             <OutlinedInput
               id="branding-name"
-              value={nameValue}
+              value={value.name}
               required
               disabled={disabled}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => edit({ name: event.target.value })}
               inputProps={{ maxLength: TENANT_NAME_MAX_LENGTH, 'data-testid': 'branding-name' }}
             />
             <Typography variant="caption" component="p">{t.branding.nameHint}</Typography>
@@ -190,8 +192,8 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
             label={t.branding.logoLabel}
             hint={t.branding.logoHint}
             placeholder={t.branding.logoPlaceholder}
-            value={logoValue}
-            onChange={setLogoUrl}
+            value={value.logoUrl}
+            onChange={(logoUrl) => edit({ logoUrl })}
             kind="logo"
             disabled={disabled}
             testId="branding-logo-url"
@@ -203,8 +205,8 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
             label={t.branding.logoDarkLabel}
             hint={t.branding.logoDarkHint}
             placeholder={t.branding.logoPlaceholder}
-            value={logoDarkValue}
-            onChange={setLogoDarkUrl}
+            value={value.logoDarkUrl}
+            onChange={(logoDarkUrl) => edit({ logoDarkUrl })}
             kind="logo-dark"
             disabled={disabled}
             testId="branding-logo-dark-url"
@@ -216,10 +218,10 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
             <Stack direction="row" useFlexGap sx={{ alignItems: 'center', columnGap: '0.75rem' }}>
               <OutlinedInput
                 id="branding-accent-color"
-                value={accentValue}
+                value={value.accentColor}
                 disabled={disabled}
                 onChange={(event) => {
-                  setAccentColor(event.target.value);
+                  edit({ accentColor: event.target.value });
                   setAccentError(false);
                 }}
                 placeholder={t.branding.accentPlaceholder}
@@ -240,10 +242,10 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
             <FormLabel htmlFor="branding-accent-light">{t.branding.accentLightLabel}</FormLabel>
             <OutlinedInput
               id="branding-accent-light"
-              value={accentLightValue}
+              value={value.accentLight}
               disabled={disabled}
               onChange={(event) => {
-                setAccentLight(event.target.value);
+                edit({ accentLight: event.target.value });
                 setAccentLightError(false);
               }}
               inputProps={{ 'data-testid': 'branding-accent-light' }}
@@ -251,7 +253,7 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
             />
             <Typography variant="caption" component="p">
               {accentLightError ? t.branding.accentInvalid : t.branding.accentLightHint}
-              {accentLightValue.trim() === '' && derivedLight !== '' ? ` ${derivedLight}` : ''}
+              {value.accentLight.trim() === '' && derivedLight !== '' ? ` ${derivedLight}` : ''}
             </Typography>
           </FormControl>
           <Stack direction={{ xs: 'column', sm: 'row' }} useFlexGap sx={{ gap: 1 }}>
@@ -268,8 +270,8 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
             id="branding-favicon-url"
             label={t.branding.faviconLabel}
             placeholder={t.branding.faviconPlaceholder}
-            value={faviconValue}
-            onChange={setFaviconUrl}
+            value={value.faviconUrl}
+            onChange={(faviconUrl) => edit({ faviconUrl })}
             kind="favicon"
             disabled={disabled}
             testId="branding-favicon-url"
@@ -278,7 +280,7 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
           <Typography variant="body2">
             {t.branding.profileLinksIntro({ count: SOCIAL_LINKS_MAX_COUNT })}
           </Typography>
-          {socialLinksValue.map((item, index) => (
+          {value.socialLinks.map((item, index) => (
             <Stack
               key={index}
               direction={{ xs: 'column', sm: 'row' }}
@@ -295,8 +297,8 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                   required
                   disabled={disabled}
                   placeholder={t.branding.socialLinkLabelPlaceholder}
-                  onChange={(event) => setSocialLinks(socialLinksValue.map((link, linkIndex) =>
-                    linkIndex === index ? { ...link, label: event.target.value } : link))}
+                  onChange={(event) => edit({ socialLinks: value.socialLinks.map((link, linkIndex) =>
+                    linkIndex === index ? { ...link, label: event.target.value } : link) })}
                   inputProps={{
                     maxLength: SOCIAL_LINK_LABEL_MAX_LENGTH,
                     'data-testid': `branding-social-label-${String(index)}`,
@@ -315,8 +317,8 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                   disabled={disabled}
                   placeholder={t.branding.socialLinkUrlPlaceholder}
                   onChange={(event) => {
-                    setSocialLinks(socialLinksValue.map((link, linkIndex) =>
-                      linkIndex === index ? { ...link, url: event.target.value } : link));
+                    edit({ socialLinks: value.socialLinks.map((link, linkIndex) =>
+                      linkIndex === index ? { ...link, url: event.target.value } : link) });
                     setSocialLinkUrlErrors(socialLinkUrlErrors.filter((errorIndex) => errorIndex !== index));
                   }}
                   inputProps={{ 'data-testid': `branding-social-url-${String(index)}` }}
@@ -331,7 +333,7 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                 type="button"
                 color="error"
                 disabled={disabled}
-                onClick={() => setSocialLinks(socialLinksValue.filter((_, linkIndex) => linkIndex !== index))}
+                onClick={() => edit({ socialLinks: value.socialLinks.filter((_, linkIndex) => linkIndex !== index) })}
               >
                 {t.branding.removeSocialLink}
               </Button>
@@ -341,8 +343,8 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
             <Button
               type="button"
               variant="text"
-              disabled={disabled || socialLinksValue.length >= SOCIAL_LINKS_MAX_COUNT}
-              onClick={() => setSocialLinks([...socialLinksValue, { label: '', url: '' }])}
+              disabled={disabled || value.socialLinks.length >= SOCIAL_LINKS_MAX_COUNT}
+              onClick={() => edit({ socialLinks: [...value.socialLinks, { label: '', url: '' }] })}
               data-testid="branding-social-add"
             >
               {t.branding.addSocialLink}
@@ -353,9 +355,9 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
             <FormLabel htmlFor="branding-og-title">{t.branding.ogTitleLabel}</FormLabel>
             <OutlinedInput
               id="branding-og-title"
-              value={ogTitleValue}
+              value={value.ogTitle}
               disabled={disabled}
-              onChange={(event) => setOgTitle(event.target.value)}
+              onChange={(event) => edit({ ogTitle: event.target.value })}
               inputProps={{
                 maxLength: TENANT_OG_TITLE_MAX_LENGTH,
                 'data-testid': 'branding-og-title',
@@ -363,7 +365,7 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
             />
             <Typography variant="caption" component="p">{t.branding.ogTitleHint}</Typography>
             <CharacterCounter
-              used={ogTitleValue.length}
+              used={value.ogTitle.length}
               limit={TENANT_OG_TITLE_MAX_LENGTH}
               testId="branding-og-title-count"
             />
@@ -372,11 +374,11 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
             <FormLabel htmlFor="branding-og-description">{t.branding.ogDescriptionLabel}</FormLabel>
             <OutlinedInput
               id="branding-og-description"
-              value={ogDescriptionValue}
+              value={value.ogDescription}
               disabled={disabled}
               multiline
               minRows={3}
-              onChange={(event) => setOgDescription(event.target.value)}
+              onChange={(event) => edit({ ogDescription: event.target.value })}
               inputProps={{
                 maxLength: TENANT_OG_DESCRIPTION_MAX_LENGTH,
                 'data-testid': 'branding-og-description',
@@ -386,7 +388,7 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
               {t.branding.ogDescriptionHint}
             </Typography>
             <CharacterCounter
-              used={ogDescriptionValue.length}
+              used={value.ogDescription.length}
               limit={TENANT_OG_DESCRIPTION_MAX_LENGTH}
               testId="branding-og-description-count"
             />
@@ -398,8 +400,8 @@ export const BrandingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
               width: SHARE_IMAGE_RECOMMENDED_WIDTH,
               height: SHARE_IMAGE_RECOMMENDED_HEIGHT,
             })}
-            value={ogImageValue}
-            onChange={setOgImageUrl}
+            value={value.ogImageUrl}
+            onChange={(ogImageUrl) => edit({ ogImageUrl })}
             kind="share-image"
             disabled={disabled}
             testId="branding-og-image-url"

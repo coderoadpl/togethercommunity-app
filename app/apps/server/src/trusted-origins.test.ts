@@ -1,241 +1,114 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { CACHE_TTL_MS, createTrustedOrigins, FAILURE_RETRY_MS } from './trusted-origins.js';
+import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
+import type { Tenant } from '#core/domain/index.js';
+import { invalidateSurfaceOrigins } from '#core/server/index.js';
+import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
 
-const configuredOrigins = ['https://together.test', 'https://*.together.test'];
-const customOrigin = 'https://courses.acme.example';
+import { createTrustedOrigins, type AccountHostDeps } from './trusted-origins.js';
 
-describe('createTrustedOrigins', () => {
-  it('caches custom origins for 60 seconds and refreshes additions and removals', async () => {
-    let now = 0;
-    const loadCustomOrigins = vi.fn()
-      .mockResolvedValueOnce([customOrigin, configuredOrigins[0]])
-      .mockResolvedValueOnce(['https://courses.studio.example']);
-    const trustedOrigins = createTrustedOrigins({
-      configuredOrigins,
-      loadCustomOrigins,
-      logger: { error: vi.fn() },
-      now: () => now,
-    });
+const configuredOrigins = ['https://*.together.test', 'https://together.test'];
+const withConfigured = (...origins: string[]) => [...configuredOrigins, ...origins].toSorted();
+const acme: Tenant = { id: 'acme', slug: 'acme', name: 'Acme', status: 'active', plan: 'hosted', contentVersion: 1 };
+const globex: Tenant = { ...acme, id: 'globex', slug: 'globex', name: 'Globex' };
+const domains = [
+  tenantDomainFixture({ id: 'main', tenantId: acme.id, domain: 'example.com', verified: true }),
+  tenantDomainFixture({ id: 'studio', tenantId: acme.id, domain: 'studio.example.com', verified: true }),
+  tenantDomainFixture({ id: 'shop', tenantId: acme.id, domain: 'shop.example.com', verified: true }),
+  tenantDomainFixture({ id: 'pending', tenantId: acme.id, domain: 'pending.example.com' }),
+  tenantDomainFixture({ id: 'globex', tenantId: globex.id, domain: 'example.net', verified: true }),
+];
+const split: SurfaceAssignment[] = [
+  { role: 'main', domainId: 'main' },
+  { role: 'studio', domainId: 'studio' },
+  { role: 'member', domainId: 'studio' },
+  { role: 'storefront', domainId: 'shop' },
+  { role: 'checkout', domainId: 'shop' },
+];
 
-    expect(await trustedOrigins()).toEqual([...configuredOrigins, customOrigin]);
-    now = CACHE_TTL_MS - 1;
-    expect(await trustedOrigins()).toEqual([...configuredOrigins, customOrigin]);
-    expect(loadCustomOrigins).toHaveBeenCalledTimes(1);
-    now = CACHE_TTL_MS;
-    expect(await trustedOrigins()).toEqual([...configuredOrigins, 'https://courses.studio.example']);
-    expect(loadCustomOrigins).toHaveBeenCalledTimes(2);
+const fixture = (assignments: SurfaceAssignment[]) => {
+  const tenantDomains = createInMemoryTenantDomainRepository(domains);
+  const listAssignments = vi.fn(async (tenantId: string) => tenantId === acme.id ? assignments : []);
+  const hosts: AccountHostDeps = {
+    tenantDomains,
+    tenants: {
+      findById: async (id) => [acme, globex].find((tenant) => tenant.id === id) ?? null,
+      findBySlug: async (slug) => [acme, globex].find((tenant) => tenant.slug === slug) ?? null,
+      findSole: async () => null,
+    },
+    baseDomain: 'together.test',
+    platformHost: 'start.together.test',
+    singleTenantMode: false,
+    surfaceOrigins: {
+      appBaseUrl: 'https://together.test', baseDomain: 'together.test', singleTenantMode: false,
+      tenantDomains, surfaceAssignments: { listByTenant: listAssignments },
+    },
+  };
+  const trustedOrigins = createTrustedOrigins({
+    configuredOrigins,
+    customDomainOrigins: (names) => names.map((name) => `https://${name}`),
+    hosts,
+  });
+  const forHost = async (host: string) =>
+    (await trustedOrigins(new Request(`https://${host}/api/me/profile`, { headers: { host } }))).toSorted();
+  return { hosts, listAssignments, trustedOrigins, forHost };
+};
+
+describe('sign-in trusted origins', () => {
+  it('trusts every verified custom domain of the workspace when it has no surface assignments', async () => {
+    const { forHost } = fixture([]);
+    expect(await forHost('studio.example.com')).toEqual(withConfigured('https://example.com', 'https://studio.example.com', 'https://shop.example.com'));
   });
 
-  it.each([0, 123_456])('retries a cold failure after one second (initial time: %s)', async (initialTime) => {
-    let now = initialTime;
-    const loadCustomOrigins = vi.fn()
-      .mockRejectedValueOnce(new Error('Database unavailable'))
-      .mockResolvedValueOnce([customOrigin]);
-    const error = vi.fn();
-    const warn = vi.fn();
-    const trustedOrigins = createTrustedOrigins({
-      configuredOrigins,
-      loadCustomOrigins,
-      logger: { error, warn },
-      now: () => now,
-    });
+  it.each(['studio.example.com', 'example.com', 'shop.example.com', 'acme.together.test'])(
+    'trusts only the account hosts of the workspace on any of its hosts: %s',
+    async (host) => {
+      const { forHost } = fixture(split);
+      expect(await forHost(host)).toEqual(withConfigured('https://studio.example.com'));
+    },
+  );
 
+  it.each(['start.together.test', 'together.test', 'unknown.example.org', 'pending.example.com'])(
+    'trusts only the configured origins on a host that resolves to no workspace: %s',
+    async (host) => {
+      const { forHost } = fixture(split);
+      expect(await forHost(host)).toEqual(withConfigured());
+    },
+  );
+
+  it('never trusts the domains of another workspace', async () => {
+    const { forHost } = fixture([]);
+    expect(await forHost('example.net')).toEqual(withConfigured('https://example.net'));
+    expect(await forHost('example.com')).not.toContain('https://example.net');
+  });
+
+  it('ignores the tenant header', async () => {
+    const { trustedOrigins } = fixture([]);
+    const request = new Request('https://together.test/api/me/profile', { headers: { host: 'together.test', 'x-tenant': 'acme' } });
+    expect(await trustedOrigins(request)).toEqual(configuredOrigins);
+  });
+
+  it('returns only the configured origins without a request', async () => {
+    const { trustedOrigins, listAssignments } = fixture(split);
     expect(await trustedOrigins()).toEqual(configuredOrigins);
-    now += FAILURE_RETRY_MS - 1;
-    expect(await trustedOrigins()).toEqual(configuredOrigins);
-    expect(loadCustomOrigins).toHaveBeenCalledTimes(1);
-    now += 1;
-    expect(await trustedOrigins()).toEqual([...configuredOrigins, customOrigin]);
-    expect(loadCustomOrigins).toHaveBeenCalledTimes(2);
-    expect(error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('cold=true'));
-    expect(warn).toHaveBeenCalledExactlyOnceWith('[trusted-origins] Domain lookup recovered after 1 failures');
+    expect(listAssignments).not.toHaveBeenCalled();
   });
 
-  it('retries repeated cold failures without renewing the success TTL and logs once per outage', async () => {
-    let now = 0;
-    const error = vi.fn();
-    const warn = vi.fn();
-    const loadCustomOrigins = vi.fn()
-      .mockRejectedValueOnce(new Error('Connection lost'))
-      .mockRejectedValueOnce(new Error('Still unavailable'))
-      .mockRejectedValueOnce(new Error('Still unavailable'))
-      .mockResolvedValueOnce([customOrigin])
-      .mockResolvedValueOnce([]);
-    const trustedOrigins = createTrustedOrigins({
-      configuredOrigins,
-      loadCustomOrigins,
-      logger: { error, warn },
-      now: () => now,
-    });
-
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      expect(await trustedOrigins()).toEqual(configuredOrigins);
-      expect(loadCustomOrigins).toHaveBeenCalledTimes(attempt);
-      now += FAILURE_RETRY_MS;
-    }
-    expect(error).toHaveBeenCalledTimes(1);
-    expect(warn).not.toHaveBeenCalled();
-    expect(await trustedOrigins()).toEqual([...configuredOrigins, customOrigin]);
-    expect(loadCustomOrigins).toHaveBeenCalledTimes(4);
-    expect(warn).toHaveBeenCalledExactlyOnceWith('[trusted-origins] Domain lookup recovered after 3 failures');
-    now += CACHE_TTL_MS - 1;
-    expect(await trustedOrigins()).toEqual([...configuredOrigins, customOrigin]);
-    expect(loadCustomOrigins).toHaveBeenCalledTimes(4);
-    now += 1;
-    expect(await trustedOrigins()).toEqual(configuredOrigins);
-    expect(loadCustomOrigins).toHaveBeenCalledTimes(5);
-    expect(warn).toHaveBeenCalledTimes(1);
+  it('rejects when the assignment lookup fails and retries on the next request', async () => {
+    const { forHost, listAssignments } = fixture(split);
+    listAssignments.mockRejectedValueOnce(new Error('assignment lookup failed'));
+    await expect(forHost('studio.example.com')).rejects.toThrow('assignment lookup failed');
+    expect(await forHost('studio.example.com')).toEqual(withConfigured('https://studio.example.com'));
   });
 
-  it('retains the last successful domains and recovers after the failure backoff', async () => {
-    let now = 0;
-    const error = vi.fn();
-    const warn = vi.fn();
-    const loadCustomOrigins = vi.fn()
-      .mockResolvedValueOnce([customOrigin])
-      .mockRejectedValueOnce(new Error('Connection lost'))
-      .mockResolvedValueOnce(['https://courses.studio.example'])
-      .mockRejectedValueOnce(new Error('New outage'));
-    const trustedOrigins = createTrustedOrigins({
-      configuredOrigins,
-      loadCustomOrigins,
-      logger: { error, warn },
-      now: () => now,
-    });
-
-    expect(await trustedOrigins()).toEqual([...configuredOrigins, customOrigin]);
-    now = CACHE_TTL_MS;
-    expect(await trustedOrigins()).toEqual([...configuredOrigins, customOrigin]);
-    expect(error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('cold=false'));
-    now += FAILURE_RETRY_MS - 1;
-    expect(await trustedOrigins()).toEqual([...configuredOrigins, customOrigin]);
-    expect(loadCustomOrigins).toHaveBeenCalledTimes(2);
-    now += 1;
-    const recovered = [...configuredOrigins, 'https://courses.studio.example'];
-    expect(await trustedOrigins()).toEqual(recovered);
-    expect(loadCustomOrigins).toHaveBeenCalledTimes(3);
-    expect(warn).toHaveBeenCalledExactlyOnceWith('[trusted-origins] Domain lookup recovered after 1 failures');
-    now += CACHE_TTL_MS;
-    expect(await trustedOrigins()).toEqual(recovered);
-    expect(error).toHaveBeenCalledTimes(2);
-  });
-
-  it('shares a failing refresh among concurrent callers and starts backoff when it finishes', async () => {
-    let now = 0;
-    let failRefresh: (cause: Error) => void = () => undefined;
-    const refresh = new Promise<readonly string[]>((_resolve, reject) => {
-      failRefresh = reject;
-    });
-    const loadCustomOrigins = vi.fn()
-      .mockReturnValueOnce(refresh)
-      .mockResolvedValueOnce([customOrigin]);
-    const error = vi.fn();
-    const trustedOrigins = createTrustedOrigins({
-      configuredOrigins,
-      loadCustomOrigins,
-      logger: { error, warn: vi.fn() },
-      now: () => now,
-    });
-
-    const callers = Promise.all([trustedOrigins(), trustedOrigins(), trustedOrigins()]);
-    expect(loadCustomOrigins).toHaveBeenCalledTimes(1);
-    now = 10_000;
-    failRefresh(new Error('Database unavailable'));
-    expect(await callers).toEqual([configuredOrigins, configuredOrigins, configuredOrigins]);
-    expect(error).toHaveBeenCalledTimes(1);
-    now += FAILURE_RETRY_MS - 1;
-    expect(await trustedOrigins()).toEqual(configuredOrigins);
-    expect(loadCustomOrigins).toHaveBeenCalledTimes(1);
-    now += 1;
-    expect(await trustedOrigins()).toEqual([...configuredOrigins, customOrigin]);
-    expect(loadCustomOrigins).toHaveBeenCalledTimes(2);
-  });
-
-  it('does not expose its cached origins to caller mutations', async () => {
-    let now = 0;
-    const loadCustomOrigins = vi.fn()
-      .mockRejectedValueOnce(new Error('Database unavailable'))
-      .mockResolvedValueOnce([customOrigin]);
-    const trustedOrigins = createTrustedOrigins({
-      configuredOrigins,
-      loadCustomOrigins,
-      logger: { error: vi.fn() },
-      now: () => now,
-    });
-
-    const fallback = await trustedOrigins();
-    fallback.push('https://untrusted.example');
-    expect(await trustedOrigins()).toEqual(configuredOrigins);
-    now += FAILURE_RETRY_MS;
-    const [first, second] = await Promise.all([trustedOrigins(), trustedOrigins()]);
-    first.push('https://untrusted.example');
-    expect(second).toEqual([...configuredOrigins, customOrigin]);
-    expect(await trustedOrigins()).toEqual([...configuredOrigins, customOrigin]);
-  });
-
-  it.each([false, true])('preserves fallback and recovery when logging throws (cached domains: %s)', async (cached) => {
-    let now = 0;
-    const error = vi.fn(() => { throw new Error('Logger unavailable'); });
-    const warn = vi.fn(() => { throw new Error('Logger unavailable'); });
-    const loadCustomOrigins = vi.fn<() => Promise<readonly string[]>>();
-    if (cached) loadCustomOrigins.mockResolvedValueOnce([customOrigin]);
-    loadCustomOrigins
-      .mockRejectedValueOnce(new Error('Connection lost'))
-      .mockRejectedValueOnce(new Error('Still unavailable'))
-      .mockResolvedValueOnce(['https://courses.studio.example'])
-      .mockRejectedValueOnce(new Error('New outage'));
-    const trustedOrigins = createTrustedOrigins({
-      configuredOrigins,
-      loadCustomOrigins,
-      logger: { error, warn },
-      now: () => now,
-    });
-    const fallback = cached ? [...configuredOrigins, customOrigin] : configuredOrigins;
-    if (cached) {
-      expect(await trustedOrigins()).toEqual(fallback);
-      now += CACHE_TTL_MS;
-    }
-
-    await expect(Promise.all([trustedOrigins(), trustedOrigins()])).resolves.toEqual([fallback, fallback]);
-    expect(await trustedOrigins()).toEqual(fallback);
-    expect(loadCustomOrigins).toHaveBeenCalledTimes(cached ? 2 : 1);
-    now += FAILURE_RETRY_MS;
-    expect(await trustedOrigins()).toEqual(fallback);
-    expect(error).toHaveBeenCalledTimes(1);
-    now += FAILURE_RETRY_MS;
-    const recovered = [...configuredOrigins, 'https://courses.studio.example'];
-    expect(await trustedOrigins()).toEqual(recovered);
-    expect(warn).toHaveBeenCalledTimes(1);
-    now += CACHE_TTL_MS - 1;
-    expect(await trustedOrigins()).toEqual(recovered);
-    expect(loadCustomOrigins).toHaveBeenCalledTimes(cached ? 4 : 3);
-    now += 1;
-    expect(await trustedOrigins()).toEqual(recovered);
-    expect(error).toHaveBeenCalledTimes(2);
-  });
-
-  it('logs recovery through error when warn is unavailable and sanitizes failure details', async () => {
-    let now = 0;
-    const error = vi.fn();
-    const loadCustomOrigins = vi.fn()
-      .mockRejectedValueOnce(new Error('Query failed\nparams: private-value', {
-        cause: new Error('Connection terminated unexpectedly'),
-      }))
-      .mockResolvedValueOnce([customOrigin]);
-    const trustedOrigins = createTrustedOrigins({
-      configuredOrigins,
-      loadCustomOrigins,
-      logger: { error },
-      now: () => now,
-    });
-
-    expect(await trustedOrigins()).toEqual(configuredOrigins);
-    expect(error).toHaveBeenCalledWith(expect.stringContaining('Connection terminated unexpectedly'));
-    expect(error).not.toHaveBeenCalledWith(expect.stringContaining('private-value'));
-    now += FAILURE_RETRY_MS;
-    expect(await trustedOrigins()).toEqual([...configuredOrigins, customOrigin]);
-    expect(error).toHaveBeenLastCalledWith('[trusted-origins] Domain lookup recovered after 1 failures');
-    expect(error).toHaveBeenCalledTimes(2);
+  it('shares the surface cache and its invalidation with the other host checks', async () => {
+    const assignments = [...split];
+    const { forHost, hosts, listAssignments } = fixture(assignments);
+    expect(await forHost('studio.example.com')).toEqual(withConfigured('https://studio.example.com'));
+    assignments.splice(0, assignments.length);
+    expect(await forHost('studio.example.com')).toEqual(withConfigured('https://studio.example.com'));
+    expect(listAssignments).toHaveBeenCalledTimes(1);
+    invalidateSurfaceOrigins(acme.id, hosts.surfaceOrigins);
+    expect(await forHost('studio.example.com')).toEqual(withConfigured('https://example.com', 'https://studio.example.com', 'https://shop.example.com'));
   });
 });

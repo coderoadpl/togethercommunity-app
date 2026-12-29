@@ -34,12 +34,16 @@ const structure: CourseStructureWithAccess = {
       name: '01 - Fundamentals',
       accessStatus: 'fully-accessible',
       completionStatus: 'not-completed',
+      lessonCount: 1,
+      previewLessonCount: 0,
       chapters: [
         {
           id: 'c1',
           name: 'Getting started',
           accessStatus: 'fully-accessible',
           completionStatus: 'not-completed',
+          lessonCount: 1,
+          previewLessonCount: 0,
           lessons: [lesson('l1', 'Intro to Variables')],
         },
       ],
@@ -49,12 +53,16 @@ const structure: CourseStructureWithAccess = {
       name: '02 - The DOM',
       accessStatus: 'fully-accessible',
       completionStatus: 'not-completed',
+      lessonCount: 1,
+      previewLessonCount: 0,
       chapters: [
         {
           id: 'c2',
           name: 'Events',
           accessStatus: 'fully-accessible',
           completionStatus: 'not-completed',
+          lessonCount: 1,
+          previewLessonCount: 0,
           lessons: [lesson('l4', 'Listening for clicks')],
         },
       ],

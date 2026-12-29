@@ -211,7 +211,7 @@ const ConsentVersions = ({ versions }: { versions: ConsentDefinitionVersion[] })
   return (
     <SectionCard title={t.marketing.versions}>
       <Stack useFlexGap spacing="0.75rem">
-        {versions.toSorted((a, b) => b.version - a.version).map((version) => (
+        {[...versions].sort((a, b) => b.version - a.version).map((version) => (
           <MarketingSummaryRow
             key={version.id}
             title={version.label}

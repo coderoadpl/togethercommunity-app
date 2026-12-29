@@ -31,8 +31,15 @@ const verificationRecordSchema = z.object({
 });
 
 const projectDomainSchema = z.object({
-  verified: z.boolean().default(false),
+  verified: z.boolean(),
   verification: z.array(verificationRecordSchema).default([]),
+  gitBranch: z.string().nullable().optional(),
+});
+
+const existingProjectDomainSchema = projectDomainSchema.extend({
+  name: z.string().min(1),
+  projectId: z.string().min(1),
+  verified: z.boolean(),
 });
 
 const domainConfigSchema = z.object({
@@ -100,9 +107,10 @@ export const createVercelDomainProvisioner = (
       body?: unknown;
       missingIsOk?: boolean;
       unmetChallengeIsOk?: boolean;
+      existingDomainIsOk?: boolean;
       deadline?: AbortSignal | undefined;
     },
-  ): Promise<Result<unknown, AppError>> => {
+  ): Promise<Result<{ payload: unknown; conflict: AppError | null; missing?: boolean }, AppError>> => {
     let response: Response;
     try {
       response = await fetchImpl(endpoint(path), {
@@ -120,32 +128,52 @@ export const createVercelDomainProvisioner = (
         `Vercel is unreachable: ${cause instanceof Error ? cause.message : String(cause)}`,
       )));
     }
-    if (response.status === 404 && init.missingIsOk === true) return ok(null);
-    if (response.status === 400 && init.unmetChallengeIsOk === true) return ok(null);
+    if (response.status === 404 && init.missingIsOk === true) return ok({ payload: null, conflict: null, missing: true });
+    if (response.status === 400 && init.unmetChallengeIsOk === true) return ok({ payload: null, conflict: null });
+    if (response.status === 409 && init.existingDomainIsOk === true) return ok({ payload: null, conflict: await describeFailure(response) });
     if (!response.ok) return err(await describeFailure(response));
     const payload: unknown = await response.json().catch(() => null);
-    return ok(payload);
+    return ok({ payload, conflict: null });
   };
 
   const readProjectDomain = async (
     domain: string,
     deadline: AbortSignal | undefined,
-  ): Promise<Result<{ verified: boolean; verification: DnsRecord[]; records: DomainDnsRecord[] }, AppError>> => {
+    reuse?: { gitBranch: string | undefined },
+    absenceIsUnproved = false,
+  ): Promise<Result<{ verified: boolean; verification: DnsRecord[]; records: DomainDnsRecord[]; missing?: boolean }, AppError>> => {
     const payload = await call(`/v9/projects/${project}/domains/${encodeURIComponent(domain)}`, {
       method: 'GET',
       deadline,
+      missingIsOk: absenceIsUnproved,
     });
     if (!payload.ok) return payload;
-    const parsed = projectDomainSchema.safeParse(payload.value);
-    return parsed.success
-      ? ok({
-        verified: parsed.data.verified,
-        verification: toDnsRecords(parsed.data.verification),
-        records: toDnsRecords(parsed.data.verification).map((record) => ({
-          ...record, purpose: 'ownership' as const,
-        })),
-      })
-      : ok({ verified: false, verification: [], records: [] });
+    if (payload.value.missing === true) {
+      const projectState = await call(`/v9/projects/${project}`, { method: 'GET', deadline });
+      const visibleProject = projectState.ok ? z.object({ id: z.string() }).safeParse(projectState.value.payload) : null;
+      if (visibleProject?.success !== true || visibleProject.data.id !== config.projectId) {
+        return err(integrationUnavailable('Vercel responded with HTTP 404.'));
+      }
+      return ok({ verified: false, verification: [], records: [], missing: true });
+    }
+    if (reuse !== undefined) {
+      const existing = existingProjectDomainSchema.safeParse(payload.value.payload);
+      if (!existing.success || existing.data.name !== domain || existing.data.projectId !== config.projectId ||
+        (existing.data.gitBranch ?? null) !== (reuse.gitBranch ?? null)) {
+        return err(integrationUnavailable('Vercel did not confirm this domain belongs to the configured project.'));
+      }
+    }
+    const parsed = projectDomainSchema.safeParse(payload.value.payload);
+    if (!parsed.success || (parsed.data.gitBranch ?? null) !== ((reuse === undefined ? config.gitBranch : reuse.gitBranch) ?? null)) {
+      return err(integrationUnavailable('Vercel did not return a valid domain ownership state for this deployment.'));
+    }
+    return ok({
+      verified: parsed.data.verified,
+      verification: toDnsRecords(parsed.data.verification),
+      records: toDnsRecords(parsed.data.verification).map((record) => ({
+        ...record, purpose: 'ownership' as const,
+      })),
+    });
   };
 
   const readMisconfigured = async (
@@ -157,7 +185,7 @@ export const createVercelDomainProvisioner = (
       deadline,
     });
     if (!payload.ok) return payload;
-    const parsed = domainConfigSchema.safeParse(payload.value);
+    const parsed = domainConfigSchema.safeParse(payload.value.payload);
     return ok(parsed.success ? parsed.data.misconfigured : true);
   };
 
@@ -165,8 +193,9 @@ export const createVercelDomainProvisioner = (
     domain: string,
     deadline: AbortSignal | undefined,
   ): Promise<Result<DomainProvisionState, AppError>> => {
-    const projectDomain = await readProjectDomain(domain, deadline);
+    const projectDomain = await readProjectDomain(domain, deadline, undefined, true);
     if (!projectDomain.ok) return projectDomain;
+    if (projectDomain.value.missing === true) return ok({ verified: false, misconfigured: true, verification: [], records: [] });
     const misconfigured = await readMisconfigured(domain, deadline);
     if (!misconfigured.ok) return misconfigured;
     return ok({ ...projectDomain.value, misconfigured: misconfigured.value });
@@ -179,20 +208,27 @@ export const createVercelDomainProvisioner = (
       const created = await call(`/v10/projects/${project}/domains`, {
         method: 'POST',
         body: { name: domain, ...(gitBranch === undefined ? {} : { gitBranch }) },
+        existingDomainIsOk: options?.reuseExpiredAttachment === true,
         deadline: options?.signal,
       });
       if (!created.ok) return created;
-      const parsed = projectDomainSchema.safeParse(created.value);
+      if (created.value.conflict !== null) {
+        const existing = await readProjectDomain(domain, options?.signal, { gitBranch });
+        return existing.ok ? ok({ ...existing.value, attachmentCreated: false }) : err(created.value.conflict);
+      }
+      const parsed = projectDomainSchema.safeParse(created.value.payload);
       if (parsed.success) {
         return ok({
           verified: parsed.data.verified,
+          attachmentCreated: true,
           verification: toDnsRecords(parsed.data.verification),
           records: toDnsRecords(parsed.data.verification).map((record) => ({
             ...record, purpose: 'ownership' as const,
           })),
         });
       }
-      return readProjectDomain(domain, options?.signal);
+      const existing = await readProjectDomain(domain, options?.signal);
+      return existing.ok ? ok({ ...existing.value, attachmentCreated: true }) : existing;
     },
     status: async (domain, options) => readState(domain, options?.signal),
     verify: async (domain, options) => {

@@ -9,6 +9,7 @@ import type { ContentHash, Clock, IdGenerator, EmailHmac, ConsentDefinitionRepos
 export interface MarketingContactRepository {
   lockAddress(tenantId: string, email: string): Promise<void>;
   findById(tenantId: string, contactId: string): Promise<MarketingContact | null>;
+  findByIdForUpdate(tenantId: string, contactId: string): Promise<MarketingContact | null>;
   findDetail(tenantId: string, contactId: string): Promise<MarketingContactDetail | null>;
   findByEmail(tenantId: string, email: string): Promise<MarketingContact | null>;
   findByEmailForUpdate(tenantId: string, email: string): Promise<MarketingContact | null>;

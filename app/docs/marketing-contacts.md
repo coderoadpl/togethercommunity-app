@@ -292,6 +292,7 @@ pnpm --silent run cli marketing forms show newsletter
 ```
 
 The authenticated contract provides list, create, show, and revision-checked
-update at `/api/marketing/forms` and `/api/marketing/forms/:slug`. Archive by
-updating `status` to `archived`. Form management uses the existing
+update at `/api/marketing/forms` and `/api/marketing/forms/:slug`. Create and
+update refuse a NUL character or an unpaired surrogate in a text field as an
+invalid form (`400`). Archive by updating `status` to `archived`. Form management uses the existing
 `marketing:list:read` and `marketing:list:write` capabilities.

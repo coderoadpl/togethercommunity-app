@@ -31,7 +31,7 @@ it('validates and decodes copy history cursors', () => {
   const createdAt = '2026-10-01T12:00:00.000Z';
   expect(downloadCopyQuerySchema.parse({ memberId: 'member', cursor: `${createdAt}~copy%7E1` }))
     .toMatchObject({ cursor: { createdAt, id: 'copy~1' } });
-  for (const cursor of ['', 'invalid~id', `${createdAt}~`, `${createdAt}~id~extra`, `${createdAt}~%`]) {
+  for (const cursor of ['', 'invalid~id', `${createdAt}~`, `${createdAt}~id~extra`, `${createdAt}~%`, `${createdAt}~copy%00`]) {
     expect(downloadCopyQuerySchema.safeParse({ memberId: 'member', cursor }).success).toBe(false);
   }
 });

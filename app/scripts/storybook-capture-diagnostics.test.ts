@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { captureDiagnosticFields } from './storybook-capture-diagnostics.js';
+import type { StoryPlayOutcome } from './story-play-outcome.js';
+import { captureDiagnosticFields, requireSuccessfulPlay } from './storybook-capture-diagnostics.js';
 
 describe('Storybook capture diagnostics', () => {
   it('keeps successful captures quiet and records empty fields', () => {
@@ -55,5 +56,52 @@ describe('Storybook capture diagnostics', () => {
 
   it('handles captures without fixture diagnostics', () => {
     expect(captureDiagnosticFields({ fixtureErrors: undefined, text: 'Component story', pageErrors: [] }).missingFixtureCalls).toEqual([]);
+  });
+});
+
+describe('Storybook play outcome', () => {
+  const storyId = 'panel-storage-wizard-connection--shadcn--desktop';
+
+  const pageWithOutcome = (outcome: StoryPlayOutcome) => ({
+    waitForFunction: vi.fn().mockResolvedValue({ jsonValue: () => Promise.resolve(JSON.stringify(outcome)) }),
+  });
+
+  it('accepts a story that finished without a play error', async () => {
+    await expect(requireSuccessfulPlay(pageWithOutcome({ status: 'finished' }), storyId)).resolves.toBeUndefined();
+  });
+
+  it('names the story and the error when play threw', async () => {
+    const page = pageWithOutcome({
+      status: 'failed',
+      name: 'TestingLibraryElementError',
+      message: 'Unable to find an element by: [data-testid="storage-provider-minio"]\n\nIgnored nodes: comments, script, style\n<body>\n  <div />\n</body>',
+    });
+
+    await expect(requireSuccessfulPlay(page, storyId)).rejects.toThrow(new Error(
+      `Story ${storyId} play function failed: TestingLibraryElementError: Unable to find an element by: [data-testid="storage-provider-minio"]`,
+    ));
+  });
+
+  it('logs a multi-line assertion error as one bounded line without terminal colours', async () => {
+    const page = pageWithOutcome({
+      status: 'failed',
+      name: 'Error',
+      message: `\u001b[2mexpect(\u001b[22melement\u001b[2m).toBeVisible()\u001b[22m\n\nReceived element is not visible:\n  ${'x'.repeat(1000)}`,
+    });
+
+    const failure = await requireSuccessfulPlay(page, storyId).catch((error: unknown) => String(error));
+
+    expect(failure).toContain('Error: expect(element).toBeVisible() Received element is not visible: xxx');
+    expect(failure).not.toContain('\n');
+    expect(failure?.length).toBeLessThan(700);
+  });
+
+  it('fails a story that never finishes instead of capturing it', async () => {
+    const page = { waitForFunction: vi.fn().mockRejectedValue(new Error('Timeout 40000ms exceeded.')) };
+
+    await expect(requireSuccessfulPlay(page, storyId)).rejects.toThrow(
+      `Story ${storyId} did not finish rendering and playing: Error: Timeout 40000ms exceeded.`,
+    );
+    expect(page.waitForFunction).toHaveBeenCalledExactlyOnceWith(expect.any(Function), undefined, { timeout: 40_000 });
   });
 });

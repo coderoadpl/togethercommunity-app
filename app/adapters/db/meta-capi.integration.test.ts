@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { and, eq, sql } from 'drizzle-orm';
 import { DELETED_MEMBER_DISPLAY, memberTombstone, ok } from '#core/domain/index.js';
 import type { MetaCapiJobOutcome } from '#core/server/meta-capi-ports.js';
@@ -7,6 +7,7 @@ import { createMemberErasureRepository, createTenantDirectory, createTenantRepos
 import { createMetaCapiRepository } from './meta-capi.js';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
+import { createLockWaitWatch, SESSION_DEFAULTS } from './lock-wait-test-helpers.js';
 import { createTestDatabase } from './test-database-name.js';
 import * as schema from './schema.js';
 import { members, metaCapiConsentEvidence, metaCapiEvents, metaCapiOutbox, orders, products, tenants, user } from './schema.js';
@@ -15,6 +16,7 @@ import type { Db } from './client.js';
 const now = '2026-11-01T10:00:00.000Z';
 const capture = { at: now, ip: '192.0.2.1', userAgent: 'Browser', fbp: 'fb.1.1793527200000.123', textVersion: 'a'.repeat(64), textSnapshot: '{"body":"Consent"}' };
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 beforeAll(async () => {
   database = await createTestDatabase('together_meta_capi', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
   await database.db.insert(tenants).values(['workspace', 'other'].map((id) => ({ id, slug: id, name: id, createdAt: now, analyticsMetaCapiEnabled: true, analyticsMetaPixelId: '1234567890', privacyUrl: 'https://example.org/privacy' })));
@@ -28,9 +30,9 @@ const makeOrder = async (id: string, tenantId = 'workspace', memberId = 'buyer',
     amountCents: 9900, currency: 'PLN', provider: 'stripe', providerObjectIds: { checkoutSession: `cs_live_${id}` }, paidAt: now, createdAt: now });
   return { sessionId: `cs_live_${id}` };
 };
-const readersAt = (origin: string) => (connection: Db) => ({ tenants: createTenantRepository(connection),
-  secrets: { resolve: async () => ok('test-token') }, resolveOrigin: async () => origin });
-const repository = () => createMetaCapiRepository(database.db, readersAt('https://workspace.example.org'));
+const readers = (connection: Db) => ({ tenants: createTenantRepository(connection), secrets: { resolve: async () => ok('test-token') } });
+const originOf = (origin: string) => async () => origin;
+const repository = () => createMetaCapiRepository(database.db, readers, originOf('https://workspace.example.org'));
 const sent = (id: string): MetaCapiJobOutcome => ({ event: { tenantId: 'workspace', transactionId: id, orderId: id, consentAt: now,
   eventTime: now, sentAt: now, recordedAt: now, status: 'sent', fbtraceId: 'trace', error: null, fieldsSent: ['user_data.em'] } });
 
@@ -48,6 +50,25 @@ describe('durable Meta consent and outbox', () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(await repo.listEvents('workspace')).toMatchObject([{ transactionId: 'concurrent', status: 'sent' }]);
     expect(await database.db.select().from(metaCapiOutbox).where(eq(metaCapiOutbox.orderId, 'concurrent'))).toHaveLength(0);
+  });
+  it.each(SESSION_DEFAULTS)('refuses a grant when the buyer is erased while the decision waits, with %s as the session default', async (sessionDefault) => {
+    const id = `erased-${sessionDefault}`;
+    onTestFinished(async () => { await database.db.delete(metaCapiOutbox).where(eq(metaCapiOutbox.orderId, id)); });
+    await database.db.insert(user).values({ id, email: `${sessionDefault.replace(' ', '-')}@example.org`, name: 'Buyer' });
+    await database.db.insert(members).values({ id, tenantId: 'workspace', userId: id, email: `${sessionDefault.replace(' ', '-')}@example.org`, createdAt: now });
+    const access = await makeOrder(id, 'workspace', id);
+    const decided = await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault,
+      hold: async (tx) => {
+        await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, id)).for('update');
+        await tx.update(members).set({ deletedAt: now }).where(eq(members.id, id));
+      },
+      take: (db) => createMetaCapiRepository(db, readers, originOf('https://workspace.example.org'))
+        .decide('workspace', access, async () => ok({ decision: 'granted', capture })),
+    });
+    expect(decided).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(await database.db.select().from(metaCapiOutbox).where(eq(metaCapiOutbox.orderId, id))).toEqual([]);
   });
   it('withdraws before a retry and prevents regranting or mutating an existing sent receipt', async () => {
     const access = await makeOrder('withdraw');
@@ -202,7 +223,7 @@ describe('Meta privacy and failure isolation', () => {
   });
   it('backs off a poisoned first row, sends the next job and tenant, and terminates after four attempts', async () => {
     const warn = vi.fn();
-    const repo = createMetaCapiRepository(database.db, readersAt('https://example.org'), { warn });
+    const repo = createMetaCapiRepository(database.db, readers, originOf('https://example.org'), { warn });
     for (const id of ['poison', 'following']) {
       const access = await makeOrder(id);
       await repo.decide('workspace', access, async () => ok({ decision: 'granted', capture }));
@@ -332,7 +353,7 @@ it('looks up a return-page session through the checkout-session index', async ()
   const queries: { query: string; params: unknown[] }[] = [];
   try {
     const logged = drizzle(pool, { schema, logger: { logQuery: (query, params) => { queries.push({ query, params }); } } });
-    expect((await createMetaCapiRepository(logged, readersAt('https://workspace.example.org')).findOrder('workspace', access))?.order.id).toBe('indexed');
+    expect((await createMetaCapiRepository(logged, readers, originOf('https://workspace.example.org')).findOrder('workspace', access))?.order.id).toBe('indexed');
     const lookup = queries.find(({ query }) => query.includes('checkoutSession'));
     if (lookup === undefined) throw new Error('Missing checkout-session lookup');
     const client = await pool.connect();

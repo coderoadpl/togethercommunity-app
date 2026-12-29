@@ -480,6 +480,7 @@ const runStagingPurchaseE2e = async (
     const response = await startCheckout(body);
     const checkout = envelopeSchema(checkoutSessionOutputSchema).parse(await response.json());
     if (!checkout.ok) throw new Error(`checkout failed with ${checkout.error.code}`);
+    if (checkout.data.url === undefined) throw new Error('Expected a hosted checkout URL');
     const sessionId = checkoutSessionIdFromUrl(checkout.data.url);
     const session = await completeTestCheckout(request, options.keys, sessionId, { ...TEST_BUYER_ADDRESS, email: options.staff.email }, expected.amountCents);
     onPaid(sessionId);

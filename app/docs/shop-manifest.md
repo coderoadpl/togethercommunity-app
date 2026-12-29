@@ -393,6 +393,10 @@ Settings use the existing workspace route's field names and validation:
   of the shop's own site (see
   [Return and cancel addresses](shop-integration.md#return-and-cancel-addresses)).
   The list replaces the stored one in full; `[]` removes every origin.
+- Storefront: `storefront`, `{ "mode": "builtin" }` or
+  `{ "mode": "external", "externalOrigin": "https://shop.example.test" }`
+  (see [Storefront](settings.md#storefront)). It replaces the stored object;
+  an unchanged value is reported as unchanged.
 
 Empty strings clear the fields for which the existing settings route supports
 that convention. Rate-mode VAT must not specify non-null exemption fields;

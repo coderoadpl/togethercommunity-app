@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Alert, Button, Link, Stack, Tab, Tabs, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
 import { useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link as RouterLink, useNavigate, useRouterState } from '@tanstack/react-router';
@@ -11,15 +11,17 @@ import { PanelListCard, ShellBreadcrumbs, StatusPill } from '../../../theme.js';
 import { PanelTextLink } from '../PanelBackLink.js';
 import { StudioActivityIcon } from '../studio-nav-icons.js';
 import { usePanelContext } from '../panel-context.js';
-import { ShipxSettingsCard } from '../settings/ShipxSettingsCard.js';
-import { FurgonetkaSettingsCard } from '../settings/FurgonetkaSettingsCard.js';
-import { ApiKeysTab } from './ApiKeysTab.js';
-import { activeEmailTransport, EmailTab, emailTransportLabel } from './EmailTab.js';
-import { InvoicingTab } from './InvoicingTab.js';
-import { StorageTab } from './StorageTab.js';
-import { StripeTab } from './StripeTab.js';
-import { TelemetryTab } from './TelemetryTab.js';
-import { VideoTab } from './VideoTab.js';
+import { activeEmailTransport, emailTransportLabel } from './email-transport.js';
+
+const ShipxSettingsCard = lazy(async () => ({ default: (await import('../settings/ShipxSettingsCard.js')).ShipxSettingsCard }));
+const FurgonetkaSettingsCard = lazy(async () => ({ default: (await import('../settings/FurgonetkaSettingsCard.js')).FurgonetkaSettingsCard }));
+const ApiKeysTab = lazy(async () => ({ default: (await import('./ApiKeysTab.js')).ApiKeysTab }));
+const EmailTab = lazy(async () => ({ default: (await import('./EmailTab.js')).EmailTab }));
+const InvoicingTab = lazy(async () => ({ default: (await import('./InvoicingTab.js')).InvoicingTab }));
+const StorageTab = lazy(async () => ({ default: (await import('./StorageTab.js')).StorageTab }));
+const StripeTab = lazy(async () => ({ default: (await import('./StripeTab.js')).StripeTab }));
+const TelemetryTab = lazy(async () => ({ default: (await import('./TelemetryTab.js')).TelemetryTab }));
+const VideoTab = lazy(async () => ({ default: (await import('./VideoTab.js')).VideoTab }));
 
 type ConnectionSection = 'stripe' | 'email' | 'storage' | 'video' | 'invoicing' | 'carriers' | 'telemetry';
 type IntegrationsSection = ConnectionSection | 'connections' | 'api-keys';
@@ -231,7 +233,9 @@ export const IntegrationsPanel = () => {
           action: <Button component={RouterLink} to="/panel/marketing/sends" variant="outlined" startIcon={<StudioActivityIcon />}>{t.marketing.sendsLink}</Button>,
         } : {})}
       >
-        <ConnectionSectionContent section={section} hash={hash} />
+        <Suspense fallback={null}>
+          <ConnectionSectionContent section={section} hash={hash} />
+        </Suspense>
       </PanelPage>
     );
   }
@@ -241,7 +245,7 @@ export const IntegrationsPanel = () => {
       <Tab id="integrations-tab-api-keys" aria-controls="integrations-panel-api-keys" value="api-keys" label={t.integrations.tabApiKeys} />
     </Tabs>
     <Stack role="tabpanel" id={`integrations-panel-${section}`} aria-labelledby={`integrations-tab-${section}`} spacing={3}>
-      {section === 'connections' ? <ConnectionsOverview tests={tests} /> : <ApiKeysTab />}
+      {section === 'connections' ? <ConnectionsOverview tests={tests} /> : <Suspense fallback={null}><ApiKeysTab /></Suspense>}
     </Stack>
   </PanelPage>;
 };

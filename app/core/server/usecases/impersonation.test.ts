@@ -137,7 +137,7 @@ const harness = (overrides: { members?: Partial<MemberRepository>; now?: () => s
       const matching = audit
         .filter((event) => event.tenantId === tenantId)
         .reverse()
-        .map((event) => ({ ...event, subjectLabel: member.displayName }));
+        .map((event) => ({ ...event, subjectLabel: member.displayName, relatedMemberId: event.relatedMemberId ?? null, relatedLabel: null }));
       return { events: matching.slice(0, query.limit), nextCursor: null };
     },
   };

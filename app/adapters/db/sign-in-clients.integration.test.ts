@@ -15,7 +15,7 @@ import {
 
 import { closeDb, createDb, type Db } from './client.js';
 import { createTenantApiKeyRepository } from './repositories.js';
-import { signInClientEvents, signInClientHostReservations, signInClients, tenantDomains, tenants } from './schema.js';
+import { signInClientEvents, signInClientHostReservations, signInClients, tenantDomains, tenants, user } from './schema.js';
 import { createShopManagementKeyRateLimitRepository, createShopManagementKeyRepository } from './shop-management-keys.js';
 import { createSignInClientRepository } from './sign-in-clients.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -327,6 +327,84 @@ it('scopes lookups, pagination cursors and both writes to the workspace', async 
   expect(await eventsOf(foreign.id)).toHaveLength(1);
 });
 
+const activationEligibilityCases = [
+  { condition: 'suspended workspace', refusal: 'workspace_unavailable' },
+  { condition: 'removed allowlist pair', refusal: 'host_unavailable' },
+  { condition: 'verified custom domain', refusal: 'host_unavailable' },
+  { condition: 'additional platform host', refusal: 'host_unavailable' },
+] as const;
+
+it.each(activationEligibilityCases)('checks $condition before DNS and attestation without changing history', async ({ condition, refusal }) => {
+  const tenantId = globalThis.crypto.randomUUID();
+  const actorUserId = globalThis.crypto.randomUUID();
+  const host = `${globalThis.crypto.randomUUID()}.example.test`;
+  const input = draft(host);
+  await database.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Eligibility workspace', createdAt: now });
+  await database.db.insert(user).values({ id: actorUserId, email: `${actorUserId}@example.test`, name: 'Eligibility operator', emailVerified: true });
+  const repo = createSignInClientRepository(left, platform, condition === 'additional platform host' ? [host] : []);
+  const creation = repository(left);
+  expect(await creation.create(tenantId, input)).toMatchObject({ ok: true });
+  const allowedHosts = new Map([[tenantId, new Set([host])]]);
+  expect(await creation.requestActivation(tenantId, input.id, {
+    at: now, eventId: globalThis.crypto.randomUUID(), actorUserId, allowedHosts, challengeHash: 'challenge-digest',
+  })).toMatchObject({ ok: true });
+  if (condition === 'suspended workspace') await observer.query('UPDATE tenants SET status = $1 WHERE id = $2', ['suspended', tenantId]);
+  if (condition === 'removed allowlist pair') allowedHosts.clear();
+  if (condition === 'verified custom domain') await database.db.insert(tenantDomains).values({
+    id: globalThis.crypto.randomUUID(), tenantId, domain: host, kind: 'custom', verified: true,
+  });
+  const before = await rowsOf(input.id);
+  const events = await eventsOf(input.id);
+  const checkDns = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
+  expect(await repo.checkActivation(tenantId, input.id, {
+    clock, eventId: globalThis.crypto.randomUUID(), actorUserId, allowedHosts,
+  }, checkDns)).toEqual(refused(refusal));
+  expect(checkDns).not.toHaveBeenCalled();
+  expect(await repo.attestHost(tenantId, input.id, {
+    at: now, eventId: globalThis.crypto.randomUUID(), actorUserId, actorEmail: `${actorUserId}@example.test`,
+    auditId: globalThis.crypto.randomUUID(), environment: 'test', allowedHosts, attestationEnabled: true,
+    reason: 'Host control verified through the hosting provider',
+  })).toEqual(refused(refusal));
+  expect(await rowsOf(input.id)).toEqual(before);
+  expect(await eventsOf(input.id)).toEqual(events);
+  expect(await repo.listPendingActivation()).not.toContainEqual(expect.objectContaining({ id: input.id }));
+  expect(await database.db.query.platformAuditEvents.findMany({ where: (columns, { eq }) => eq(columns.actorUserId, actorUserId) })).toEqual([]);
+});
+
+it.each(activationEligibilityCases.filter(({ condition }) => condition !== 'additional platform host'))(
+  'rechecks $condition after DNS before committing verification', async ({ condition, refusal }) => {
+    const tenantId = globalThis.crypto.randomUUID();
+    const actorUserId = globalThis.crypto.randomUUID();
+    const host = `${globalThis.crypto.randomUUID()}.example.test`;
+    const input = draft(host);
+    await database.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Eligibility workspace', createdAt: now });
+    await database.db.insert(user).values({ id: actorUserId, email: `${actorUserId}@example.test`, name: 'Eligibility operator', emailVerified: true });
+    const repo = repository(left);
+    expect(await repo.create(tenantId, input)).toMatchObject({ ok: true });
+    const allowedHosts = new Map([[tenantId, new Set([host])]]);
+    expect(await repo.requestActivation(tenantId, input.id, {
+      at: now, eventId: globalThis.crypto.randomUUID(), actorUserId, allowedHosts, challengeHash: 'challenge-digest',
+    })).toMatchObject({ ok: true });
+    const before = await rowsOf(input.id);
+    const events = await eventsOf(input.id);
+    const checkDns = vi.fn(async () => {
+      if (condition === 'suspended workspace') await observer.query('UPDATE tenants SET status = $1 WHERE id = $2', ['suspended', tenantId]);
+      if (condition === 'removed allowlist pair') allowedHosts.clear();
+      if (condition === 'verified custom domain') await database.db.insert(tenantDomains).values({
+        id: globalThis.crypto.randomUUID(), tenantId, domain: host, kind: 'custom', verified: true,
+      });
+      return true;
+    });
+    expect(await repo.checkActivation(tenantId, input.id, {
+      clock, eventId: globalThis.crypto.randomUUID(), actorUserId, allowedHosts,
+    }, checkDns)).toEqual(refused(refusal));
+    expect(checkDns).toHaveBeenCalledOnce();
+    expect(await rowsOf(input.id)).toEqual(before);
+    expect(await eventsOf(input.id)).toEqual(events);
+    expect(await repo.listPendingActivation()).not.toContainEqual(expect.objectContaining({ id: input.id }));
+  },
+);
+
 describe('sign-in client database checks', () => {
   const cases: { name: string; patch: Partial<typeof signInClients.$inferInsert>; check: string }[] = [
     { name: 'pending without name', patch: { name: null }, check: 'lifecycle' },
@@ -337,9 +415,11 @@ describe('sign-in client database checks', () => {
     { name: 'pending without expiry', patch: { secretExpiresAt: null }, check: 'lifecycle' },
     { name: 'retired with unsanitized state', patch: { state: 'retired', retiredAt: tomorrow }, check: 'lifecycle' },
     { name: 'retired without a retirement timestamp', patch: { state: 'retired', name: null, redirectUris: [], secretHash: null, secretExpiresAt: null }, check: 'lifecycle' },
-    { name: 'active state', patch: { state: 'active' }, check: 'lifecycle' },
-    { name: 'pending with proof', patch: { hostVerifiedAt: now }, check: 'activation' },
-    { name: 'pending with activation timestamp', patch: { activatedAt: now }, check: 'activation' },
+    { name: 'active without activation data', patch: { state: 'active' }, check: 'lifecycle' },
+    { name: 'active without a verified host', patch: { state: 'active', activatedAt: now, hostProofMethod: 'dns_txt' }, check: 'lifecycle' },
+    { name: 'pending with verification but no proof method', patch: { pendingHostVerifiedAt: now }, check: 'lifecycle' },
+    { name: 'pending with the active verification timestamp', patch: { hostVerifiedAt: now }, check: 'lifecycle' },
+    { name: 'pending with activation timestamp', patch: { activatedAt: now }, check: 'lifecycle' },
     { name: 'zero credential version', patch: { credentialVersion: 0 }, check: 'version' },
   ];
 
@@ -353,18 +433,21 @@ describe('sign-in client database checks', () => {
     })).rejects.toMatchObject({ cause: { code: '23514', constraint: `sign_in_clients_${check}_check` } });
   });
 
-  it('binds events to their own workspace and limits their state, actor and version', async () => {
+  it('binds events to their own workspace and limits their kind, actor, version and detail', async () => {
     const input = draft('event-constraints.example.org');
     expect(await repository(left).create(workspaceA, input)).toMatchObject({ ok: true });
     const event = { id: 'invalid-event', tenantId: workspaceA, clientId: input.id, kind: 'created', actorKind: 'direct_owner', credentialVersion: 1, occurredAt: now };
     for (const [constraint, patch] of [
-      ['client_fk', { tenantId: workspaceB }], ['kind_check', { kind: 'activated' }],
+      ['client_fk', { tenantId: workspaceB }], ['kind_check', { kind: 'unknown' }],
       ['actor_check', { actorKind: 'operator' }], ['version_check', { credentialVersion: 0 }],
+      ['detail_check', { detail: 'x'.repeat(501) }],
     ] as const) {
       await expect(database.db.insert(signInClientEvents).values({ ...event, ...patch }))
         .rejects.toMatchObject({ cause: { constraint: `sign_in_client_events_${constraint}` } });
     }
     expect(await eventsOf(input.id)).toHaveLength(1);
+    await database.db.insert(signInClientEvents).values({ ...event, id: 'attestation-event', kind: 'host_attested', actorKind: 'platform_owner', detail: 'Verified host control' });
+    expect(await eventsOf(input.id)).toContainEqual(expect.objectContaining({ kind: 'host_attested', actorKind: 'platform_owner' }));
   });
 });
 

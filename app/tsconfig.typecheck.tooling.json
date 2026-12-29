@@ -1,0 +1,4 @@
+{
+  "extends": "./tsconfig.json",
+  "include": ["apps/cli", "config-regression", "*.config.ts"]
+}

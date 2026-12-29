@@ -1,6 +1,7 @@
 import { DownloadCopies } from '../downloads/DownloadCopies.js';
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import {
+  Alert,
   Box,
   Button,
   Chip,
@@ -39,13 +40,14 @@ import {
 } from '#core/domain/index.js';
 
 import { AdoptStripeSubscriptionDialog } from './AdoptStripeSubscriptionDialog.js';
+import { SubscriptionCancellation } from './SubscriptionCancellation.js';
 
 import { actions } from '../../../api.js';
 import { PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { localizePanelError, useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
 import { formatDate, formatDateTime, formatPrice, formatRelativeTime } from '../../../lib/format.js';
-import { DetailMeta, DetailTitle, EntryDate, OutlineIcon, RailCard, RailFact, StatusPill } from '../../../theme.js';
+import { DetailMeta, DetailTitle, EntryDate, GrantsTableFrame, OutlineIcon, RailCard, RailFact, StatusPill } from '../../../theme.js';
 import { MutationError } from '../courses/feedback.js';
 import { EmailSendSummary, sendKindLabel, sourceKindLabel } from '../marketing/EmailSendSummary.js';
 import { MessageMemberButton } from './MessageMemberButton.js';
@@ -53,6 +55,8 @@ import { ViewAsMemberButton } from './ViewAsMemberButton.js';
 import { PanelBackLink } from '../PanelBackLink.js';
 import { GrantAccessDrawer, useGrantSearch } from './GrantAccessDrawer.js';
 import { MemberAvatar, MemberStatusPill } from './MemberIdentity.js';
+
+const LazyMemberEmailReassignmentDialog = lazy(async () => ({ default: (await import('./MemberEmailReassignmentDialog.js')).MemberEmailReassignmentDialog }));
 
 const toIsoOrNull = (localValue: string): string | null =>
   localValue.trim() === '' ? null : new Date(localValue).toISOString();
@@ -151,6 +155,9 @@ const AccountSummary = ({ member }: { member: MemberWithProductIds }) => {
   );
 };
 
+const subscriptionListHeading = (subscriptions: readonly { status: string }[], t: Messages): string =>
+  subscriptions.every((subscription) => subscription.status === 'active') ? t.members.activeSubscriptionsHeading : t.members.subscriptionsHeading;
+
 const CommerceSummary = ({ memberId, mode }: { memberId: string; mode: 'all' | 'live' | 'test' }) => {
   const t = useTranslations();
   const { language } = useLanguage();
@@ -161,6 +168,9 @@ const CommerceSummary = ({ memberId, mode }: { memberId: string; mode: 'all' | '
   if (commerce.isError) {
     return <StatusView state={{ kind: 'error', message: localizePanelError(commerce.error, t), retry: { label: t.common.retry, onRetry: () => void commerce.refetch() } }} />;
   }
+
+  const subscriptions = commerce.data.activeSubscriptions.filter((subscription) => mode === 'all' || subscription.mode === mode);
+  const subscriptionsHeading = subscriptionListHeading(subscriptions, t);
 
   return (
     <Box sx={{ display: 'grid', gap: '1rem', alignItems: 'start', gridTemplateColumns: { xs: 'minmax(0, 1fr)', xl: 'repeat(2, minmax(0, 1fr))' } }}>
@@ -200,12 +210,12 @@ const CommerceSummary = ({ memberId, mode }: { memberId: string; mode: 'all' | '
         )}
       </SectionCard>
 
-      <SectionCard title={t.members.subscriptionsHeading}>
-        {commerce.data.activeSubscriptions.length === 0 ? (
+      <SectionCard title={subscriptionsHeading}>
+        {subscriptions.length === 0 ? (
           <StatusView state={{ kind: 'empty', title: t.members.subscriptionsEmpty }} />
         ) : (
           <TableContainer>
-            <Table size="small" aria-label={t.members.subscriptionsHeading}>
+            <Table size="small" aria-label={subscriptionsHeading}>
               <TableHead>
                 <TableRow>
                   <TableCell>{t.sales.product}</TableCell>
@@ -215,7 +225,7 @@ const CommerceSummary = ({ memberId, mode }: { memberId: string; mode: 'all' | '
                 </TableRow>
               </TableHead>
               <TableBody>
-                {commerce.data.activeSubscriptions.filter((subscription) => mode === 'all' || subscription.mode === mode).map((subscription) => (
+                {subscriptions.map((subscription) => (
                   <TableRow key={subscription.id} data-testid="member-subscription-row">
                     <TableCell>{subscription.productTitle} {subscription.mode === 'test' ? <Chip size="small" label={t.sales.testChip} /> : null}</TableCell>
                     <TableCell>
@@ -232,7 +242,10 @@ const CommerceSummary = ({ memberId, mode }: { memberId: string; mode: 'all' | '
                       </Stack>
                     </TableCell>
                     <TableCell>{t.members.providerLabels[subscription.provider]}</TableCell>
-                    <TableCell>{formatDate(subscription.currentPeriodEnd, language)}</TableCell>
+                    <TableCell>
+                      {formatDate(subscription.currentPeriodEnd, language)}
+                      {subscription.provider === 'stripe' ? <SubscriptionCancellation subscriptionId={subscription.id} /> : null}
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -520,6 +533,7 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
   const commerce = useQuery(actions.memberCommerce(member.id));
   const purchases = (commerce.data?.purchases ?? []).filter((item) => mode === 'all' || item.mode === mode);
   const subscriptions = (commerce.data?.activeSubscriptions ?? []).filter((item) => mode === 'all' || item.mode === mode);
+  const subscriptionsHeading = subscriptionListHeading(subscriptions, t);
   const hasCommerceRail = purchases.length > 0 || subscriptions.length > 0;
   const learning = useQuery(actions.memberLearningSummary(member.id));
   const hasRail = hasCommerceRail || (learning.data?.summary.courses.length ?? 0) > 0;
@@ -530,6 +544,9 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
   const [revoking, setRevoking] = useState<MemberGrant | null>(null);
   const [banReason, setBanReason] = useState('');
   const [confirmingBan, setConfirmingBan] = useState(false);
+  const [reassigning, setReassigning] = useState(false);
+  const [reassignRequested, setReassignRequested] = useState(false);
+  const [reassigned, setReassigned] = useState<string | null>(null);
 
   const refresh = async () => {
     await Promise.all([
@@ -570,7 +587,13 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
       >{t.members.allMembersBack}</PanelBackLink>}
     >
       {setBanned.isError ? <MutationError error={setBanned.error} /> : null}
-      <Menu anchorEl={menuAnchor} open={menuAnchor !== null} onClose={() => setMenuAnchor(null)}><MenuItem onClick={() => { setMenuAnchor(null); setConfirmingBan(true); }}>{member.bannedAt === null ? t.members.ban : t.members.unban}</MenuItem></Menu>
+      <Menu anchorEl={menuAnchor} open={menuAnchor !== null} onClose={() => setMenuAnchor(null)}>
+        <MenuItem onClick={() => { setMenuAnchor(null); setConfirmingBan(true); }}>{member.bannedAt === null ? t.members.ban : t.members.unban}</MenuItem>
+        {member.deletedAt === null ? (
+          <MenuItem onClick={() => { setMenuAnchor(null); setReassigned(null); setReassignRequested(true); setReassigning(true); }}>{t.members.reassignAction}</MenuItem>
+        ) : null}
+      </Menu>
+      {reassigned === null ? null : <Alert severity="success" onClose={() => setReassigned(null)}>{reassigned}</Alert>}
       {grantSearch.open && member.deletedAt === null ? <GrantAccessDrawer members={[member]} memberIds={[member.id]} onClose={() => grantSearch.setOpen(false)} /> : null}
       <Tabs value={tab} variant="scrollable" scrollButtons="auto" onChange={(_event, value: string) => setTab(value === 'emails' || value === 'progress' || value === 'timeline' || value === 'copies' ? value : 'overview')} aria-label={t.members.heading}>
         <Tab value="overview" label={t.members.accessTab} />
@@ -624,8 +647,8 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
             ) : grants.data.grants.length === 0 ? (
               <StatusView state={{ kind: 'empty', title: t.members.noGrants }} />
             ) : (
-              <TableContainer>
-                <Table size="small" aria-label={t.members.grantedProducts}>
+              <GrantsTableFrame>
+                <Table size="small" role="table" aria-label={t.members.grantedProducts}>
                   <TableHead>
                     <TableRow>
                       <TableCell>{t.members.colProduct}</TableCell>
@@ -635,23 +658,23 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
                       <TableCell align="right">{t.members.colActions}</TableCell>
                     </TableRow>
                   </TableHead>
-                  <TableBody>
+                  <TableBody role="rowgroup">
                     {grants.data.grants.filter((grant) => mode === 'all' || grant.mode === mode).map((grant) => (
-                      <TableRow key={grant.id} data-testid="grant-row">
-                        <TableCell>{grant.productName} {grant.mode === 'test' ? <Chip size="small" label={t.sales.testChip} /> : null}</TableCell>
-                        <TableCell>
+                      <TableRow key={grant.id} role="row" data-testid="grant-row">
+                        <TableCell role="cell" className="GrantsTable-product">{grant.productName} {grant.mode === 'test' ? <Chip size="small" label={t.sales.testChip} /> : null}</TableCell>
+                        <TableCell role="cell" data-label={t.members.colWindow}>
                           {formatDate(grant.startsAt, language)} –{' '}
                           {grant.expiresAt === null
                             ? t.members.perpetual
                             : formatDate(grant.expiresAt, language)}
                         </TableCell>
-                        <TableCell>{grantSourceLabel(grant.source, t)}</TableCell>
-                        <TableCell>
+                        <TableCell role="cell" data-label={t.members.colSource}>{grantSourceLabel(grant.source, t)}</TableCell>
+                        <TableCell role="cell" data-label={t.members.colStatus}>
                           <StatusPill tone={grant.active ? 'positive' : 'neutral'}>
                             {grant.active ? t.members.active : t.members.expired}
                           </StatusPill>
                         </TableCell>
-                        <TableCell align="right">
+                        <TableCell align="right" role="cell" className="GrantsTable-actions">
                           <Stack
                             direction="row"
                             useFlexGap
@@ -675,7 +698,7 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
                     ))}
                   </TableBody>
                 </Table>
-              </TableContainer>
+              </GrantsTableFrame>
             )}
             {revoke.isError ? <MutationError error={revoke.error} /> : null}
           </SectionCard>
@@ -717,7 +740,7 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
           <ProgressRailCard memberId={member.id} onDetails={() => setTab('progress')} />
           {hasCommerceRail ? (
             <RailCard sx={{ display: { xs: 'none', lg: 'flex' } }}>
-              {subscriptions.length > 0 ? <><div className="RailCard-header"><h2>{t.members.subscriptionsHeading}</h2></div>{subscriptions.map((item) => <Stack key={item.id}><Typography variant="body2">{item.productTitle} {item.mode === 'test' ? <Chip component="span" size="small" label={t.sales.testChip} /> : null}</Typography><Typography variant="caption">{t.members.subscriptionStatuses[item.status]}</Typography></Stack>)}</> : null}
+              {subscriptions.length > 0 ? <><div className="RailCard-header"><h2>{subscriptionsHeading}</h2></div>{subscriptions.map((item) => <Stack key={item.id}><Typography variant="body2">{item.productTitle} {item.mode === 'test' ? <Chip component="span" size="small" label={t.sales.testChip} /> : null}</Typography><Typography variant="caption">{t.members.subscriptionStatuses[item.status]}</Typography></Stack>)}</> : null}
               {purchases.length > 0 ? <><div className="RailCard-header"><h2>{t.members.purchasesHeading}</h2></div>{purchases.slice(0, 5).map((item) => <Button key={item.id} component={Link} to={`/panel/sales/${item.id}`} sx={{ justifyContent: 'flex-start' }}>{item.productTitle} · {formatPrice(item.amountCents, item.currency, language)} {item.mode === 'test' ? <Chip component="span" size="small" label={t.sales.testChip} /> : null}</Button>)}</> : null}
             </RailCard>
           ) : null}
@@ -763,6 +786,19 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
               ...(member.bannedAt === null && banReason.trim() !== '' ? { reason: banReason } : {}),
             })}
           />
+          {member.deletedAt === null && reassignRequested ? (
+            <Suspense fallback={null}>
+              <LazyMemberEmailReassignmentDialog
+                member={member}
+                open={reassigning}
+                onClose={() => setReassigning(false)}
+                onDone={(message) => {
+                  setReassigning(false);
+                  setReassigned(message);
+                }}
+              />
+            </Suspense>
+          ) : null}
     </PanelPage>
   );
 };

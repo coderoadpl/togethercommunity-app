@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ok, productSchema, salesLinkOfferSchema, salesLinkSchema, type Product, type ProductPrice } from '#core/domain/index.js';
 import type { SalesLinkDeps } from '../sales-link-ports.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
+import { selectSalesLinkVariants } from './checkout-selection.js';
 import { getPublicSalesLink, listPublicSalesLinks } from './sales-links.js';
 
 const now = '2026-10-08T12:00:00.000Z';
@@ -32,6 +33,36 @@ const setup = () => {
   };
   return { deps, products, prices, link, black, white, guide, listStock, listPublished };
 };
+
+describe('selectSalesLinkVariants', () => {
+  const { black, white, products } = setup();
+  const pair = (productId: string, variantProductId: string) => ({ productId, variantProductId });
+  const select = (selections: ReturnType<typeof pair>[], strict = false) =>
+    selectSalesLinkVariants([black, white], selections, (_, id) => products.find((product) => product.id === id && id !== 'guide'), strict);
+
+  it('reports no applied choice when it refuses the selection as a whole, also when a pair names the saved product', () => {
+    const colliding = [pair('black', 'white'), pair('white', 'white')];
+
+    expect(select(colliding)).toEqual({ ok: true, value: { products: [black, white], appliedSelections: [] } });
+    expect(select(colliding, true)).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+
+  it.each([
+    ['an unknown product', pair('white', 'unknown')],
+    ['a product the line does not offer', pair('white', 'guide')],
+    ['an unknown line', pair('unknown', 'white')],
+  ])('reports only the applied choice next to %s', (_name, ignored) => {
+    expect(select([ignored, pair('black', 'red')])).toMatchObject({
+      ok: true, value: { products: [{ id: 'red' }, { id: 'white' }], appliedSelections: [pair('black', 'red')] },
+    });
+  });
+
+  it('reports applied choices in line order, including a choice of the saved product', () => {
+    expect(select([pair('white', 'white'), pair('black', 'red')])).toMatchObject({
+      ok: true, value: { appliedSelections: [pair('black', 'red'), pair('white', 'white')] },
+    });
+  });
+});
 
 it('lists variants in repository creation order with one stock read and suppresses singleton groups', async () => {
   const h = setup();

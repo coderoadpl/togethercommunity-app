@@ -126,7 +126,7 @@ export const createAccountEmailChangeRepository = (db: Db): AccountEmailChangeRe
       .where(eq(accountEmailChangeRequests.tokenHash, tokenHash)).limit(1);
     return row === undefined ? null : { ...row, expiresAt: row.expiresAt.toISOString() };
   },
-  apply: (input) => db.transaction((tx) => applyInTransaction(tx, input)),
+  apply: (input) => db.transaction((tx) => applyInTransaction(tx, input), { isolationLevel: 'read committed' }),
   purgeExpiredBefore: async (cutoff) => {
     const purged = await db.delete(accountEmailChangeRequests)
       .where(lte(accountEmailChangeRequests.expiresAt, new Date(cutoff)))

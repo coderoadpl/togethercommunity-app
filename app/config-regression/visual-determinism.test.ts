@@ -84,7 +84,14 @@ describe('visual regression determinism', () => {
     expect(browserSetup).toContain('const nativeFrame = window.requestAnimationFrame.bind(window)');
     expect(browserSetup).toContain("window.addEventListener('visual:paint-request'");
     for (const capture of [harness, storybookCapture]) expect(capture).toContain('await waitForPaint(page)');
-    expect(browserSetup).toContain('for (const frame of page.frames()) await settleChildFrame(page, frame);');
+    expect(browserSetup).toContain('  await settleChildFrames(page, childFrames);\n  await waitForPaint(page);\n};');
+    for (const capture of [harness, storybookCapture]) {
+      expect(capture).toMatch(/settled\(page\);\n\s+await waitForVisibleFramePaints\(page\);\n\s+await waitForPaint\(page\);/u);
+    }
+    expect(harness).toContain('fullPage: false,');
+    expect(storybookCapture).toContain('onUnconfirmedFramePaint: (url) => { unconfirmedFramePaints.push(url); }');
+    expect(storybookCapture).toContain('unconfirmedFramePaints, diagnostics };');
+    expect(storybookCapture).toContain("throw new Error([file, failure, String(error)].filter(Boolean).join(': '), { cause: error })");
     expect(browserSetup).toContain("await frame.waitForLoadState('load', { timeout: 20000 });");
     expect(browserSetup).not.toMatch(/attempt|retry/iu);
   });
@@ -113,15 +120,14 @@ describe('visual regression determinism', () => {
     expect(clipCapture).toContain("await page.screenshot({ fullPage: false, animations: 'allow', caret: 'initial', scale: 'css', mask: options.mask });");
     expect(clipCapture).toContain("await page.screenshot({ fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: first.height }, animations: 'allow', caret: 'initial', scale: 'css', mask: options.mask });");
     expect(clipCapture).toContain('const bounds = clipBounds(size.width, size.height, viewport.height);');
-    expect(clipCapture).toContain('for (const clip of bounds.slice(1)) {');
-    const firstBand = clipCapture.indexOf('const firstPng = await page.screenshot(');
-    const afterFirst = clipCapture.indexOf('const afterFirst = await measurePage(page);');
+    expect(clipCapture).toContain('for (const clip of bounds) {');
+    const settlingShot = clipCapture.indexOf('  await page.screenshot({ fullPage: true, clip:');
+    const settledSize = clipCapture.indexOf('const settled = await measurePage(page);');
     const freeze = clipCapture.indexOf('const restore = await freezePositionedElements(page);');
-    expect(firstBand).toBeGreaterThan(-1);
-    expect(afterFirst).toBeGreaterThan(firstBand);
-    expect(freeze).toBeGreaterThan(afterFirst);
-    expect(clipCapture).toContain('validateClip(firstDecoded, { ...first, width: viewport.width });');
-    expect(clipCapture).toContain('size.width !== afterFirst.width || size.height !== afterFirst.height');
+    expect(settlingShot).toBeGreaterThan(-1);
+    expect(settledSize).toBeGreaterThan(settlingShot);
+    expect(freeze).toBeGreaterThan(settledSize);
+    expect(clipCapture).toContain('size.width !== settled.width || size.height !== settled.height');
     expect(clipCapture).toContain("window.scrollTo({ left: 0, top: y, behavior: 'instant' });");
     expect(clipCapture).toContain('await waitForPaint(page);');
     expect(clipCapture).toContain('top: clip.y - scrollY, width: clip.width, height: clip.height');
@@ -135,7 +141,7 @@ describe('visual regression determinism', () => {
     expect(clipCapture).toContain("error.name = 'UnsupportedCaptureLayoutError'");
     expect(clipCapture).not.toMatch(/attempt|retry|rasterizeFullDocument/iu);
     expect(harness).not.toContain('rasterizeFullDocument');
-    expect(harness).not.toContain('fullPage');
+    expect(harness).not.toContain('fullPage: true');
   });
 
   it('shares the request policy across capture paths', () => {

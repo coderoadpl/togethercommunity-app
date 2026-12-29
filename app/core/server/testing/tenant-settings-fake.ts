@@ -1,14 +1,21 @@
 import { ok, type TenantSettings } from '#core/domain/index.js';
 
-import type { TenantRepository, TenantSettingsPatch } from '../ports.js';
+import type { LockedWorkspaceReader, TenantRepository, TenantSettingsPatch } from '../ports.js';
+
+export const emptyLockedWorkspace: LockedWorkspaceReader = {
+  listSurfaceAssignments: async () => [],
+  findSpace: async () => null,
+  firstDestinationChoiceSaleDate: async () => null,
+};
 
 export const inMemoryChangeSettings = (
   read: (tenantId: string) => TenantSettings | null | Promise<TenantSettings | null>,
   write: (next: TenantSettings) => void = () => undefined,
+  locked: Partial<LockedWorkspaceReader> = {},
 ): TenantRepository['changeSettings'] => async (tenantId, change) => {
   const current = await read(tenantId);
   if (current === null) return null;
-  const changes = await change(current);
+  const changes = await change(current, { ...emptyLockedWorkspace, ...locked });
   if (!changes.ok) return changes;
   const next = { ...current, ...changes.value };
   write(next);

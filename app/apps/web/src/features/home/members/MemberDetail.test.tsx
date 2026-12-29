@@ -22,6 +22,7 @@ import { en } from '../../../i18n/en.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { MemberDetail } from './MemberDetail.js';
+import { PanelContextProvider } from '../panel-context.js';
 
 const member: MemberWithProductIds = {
   id: 'member-1',
@@ -129,11 +130,12 @@ const emailSends: EmailSendProjection[] = [
   },
 ];
 
-const setup = (sends = emailSends, modes: ('live' | 'test')[] = ['live']): { banBodies: unknown[]; grantBodies: unknown[]; revoked: string[] } => {
+const setup = (sends = emailSends, modes: ('live' | 'test')[] = ['live'], subscriptionStatuses: Partial<Record<'live' | 'test', 'active' | 'past_due' | 'canceled'>> = {}): { banBodies: unknown[]; grantBodies: unknown[]; revoked: string[] } => {
   const banBodies: unknown[] = [];
   const grantBodies: unknown[] = [];
   const revoked: string[] = [];
   server.use(
+    http.get('/api/subscriptions/:subscriptionId/cancellations', () => HttpResponse.json({ ok: true, data: { attempts: [], nextCursor: null, currentGrant: { id: null, startsAt: null, expiresAt: null, state: 'missing' }, effectiveAttempt: null } })),
     http.get('/api/download-copies', () => HttpResponse.json({ ok: true, data: { copies: [] } })),
     http.get('/api/members/:memberId/grants', () => HttpResponse.json({ ok: true, data: { grants } })),
     http.get('/api/members/:memberId/commerce', () => HttpResponse.json({
@@ -176,7 +178,7 @@ const setup = (sends = emailSends, modes: ('live' | 'test')[] = ['live']): { ban
           createdAt: '1998-07-08T10:00:00.000Z',
           updatedAt: '1998-07-08T10:00:00.000Z',
           productTitle: 'Full Course',
-        }].flatMap((item) => modes.map((mode, index) => ({ ...item, id: index === 0 ? item.id : `${item.id}-${mode}`, mode }))),
+        }].flatMap((item) => modes.map((mode, index) => ({ ...item, id: index === 0 ? item.id : `${item.id}-${mode}`, mode, status: subscriptionStatuses[mode] ?? item.status }))),
       },
     })),
     http.get('/api/members/:memberId/timeline', () => HttpResponse.json({
@@ -253,7 +255,7 @@ const renderMemberDetail = (value: MemberWithProductIds = member, search = '') =
   const detailRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/panel/members/$memberId',
-    component: () => <MemberDetail member={value} onBack={() => undefined} />,
+    component: () => <PanelContextProvider value={{ tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: 'owner', memberId: null }, email: 'owner@example.test', emailVerified: true }}><MemberDetail member={value} onBack={() => undefined} /></PanelContextProvider>,
   });
   const router = createRouter({
     routeTree: rootRoute.addChildren([detailRoute]),
@@ -262,7 +264,41 @@ const renderMemberDetail = (value: MemberWithProductIds = member, search = '') =
   return { router, ...renderWithProviders(<RouterProvider router={router} />) };
 };
 
+const expectSubscriptionHeadings = async (label: string) => {
+  expect(await screen.findByRole('table', { name: label })).toBeInTheDocument();
+  const rail = screen.getByRole('complementary');
+  expect(within(rail).getByRole('heading', { name: label })).toBeInTheDocument();
+  const tableHeadings = screen.getAllByRole('heading', { name: label }).filter((heading) => !rail.contains(heading));
+  expect(tableHeadings).toHaveLength(1);
+};
+
 describe('MemberDetail', () => {
+  it.each(['active', 'canceled', 'past_due'] as const)('uses the correct table heading, accessible name and rail heading with a second %s subscription', async (status) => {
+    setup(emailSends, ['live', 'test'], { test: status });
+    renderMemberDetail();
+    await expectSubscriptionHeadings(status === 'active' ? 'Active subscriptions' : 'Subscriptions');
+    expect(screen.getAllByTestId('member-subscription-row')).toHaveLength(2);
+    expect(screen.getAllByTestId('member-subscription-row')[1]).toHaveTextContent(en.members.subscriptionStatuses[status]);
+    expect(await screen.findAllByText(/Product access shared with other purchases/u)).toHaveLength(2);
+  });
+
+  it.each(['canceled', 'past_due'] as const)('derives all three subscription headings only from payment-mode-visible rows (%s)', async (status) => {
+    setup(emailSends, ['live', 'test'], { test: status });
+    const user = userEvent.setup(); renderMemberDetail();
+    await expectSubscriptionHeadings('Subscriptions');
+    await user.click(screen.getByLabelText(en.sales.mode));
+    await user.click(await screen.findByRole('option', { name: en.integrations.stripeLiveMode }));
+    await expectSubscriptionHeadings('Active subscriptions');
+    expect(screen.getAllByTestId('member-subscription-row')).toHaveLength(1);
+    expect(screen.getByTestId('member-subscription-row')).toHaveTextContent(en.members.subscriptionStatuses.active);
+    await user.click(screen.getByLabelText(en.sales.mode));
+    await user.click(await screen.findByRole('option', { name: en.integrations.stripeTestMode }));
+    await expectSubscriptionHeadings('Subscriptions');
+    expect(screen.getAllByTestId('member-subscription-row')).toHaveLength(1);
+    expect(screen.getByTestId('member-subscription-row')).toHaveTextContent(en.members.subscriptionStatuses[status]);
+    expect(await screen.findByText(/Product access shared with other purchases/u)).toBeInTheDocument();
+  });
+
   it('opens the grant drawer from the grant URL flag and keeps the other search parameters and the hash', async () => {
     setup();
     const { router } = renderMemberDetail(member, '?grant=1&source=palette#grant-access');
@@ -594,4 +630,94 @@ it('explains a refused Stripe adoption in the operator language', async () => {
   await user.click(await screen.findByRole('option', { name: 'New Workshop' }));
   await user.click(within(dialog).getByRole('button', { name: en.members.adoptSubscription }));
   expect(await within(dialog).findByText(en.members.adoptionRefusals['email-mismatch'])).toBeInTheDocument();
+});
+
+describe('member email reassignment', () => {
+  const openReassignment = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(await screen.findByRole('button', { name: en.members.colActions }));
+    await user.click(await screen.findByRole('menuitem', { name: en.members.reassignAction }));
+    return screen.findByRole('dialog', { name: en.members.reassignAction });
+  };
+
+  it('changes the address with the reason and lists what will happen first', async () => {
+    setup();
+    const bodies: unknown[] = [];
+    server.use(http.post('/api/members/email-change', async ({ request }) => {
+      bodies.push(await request.json());
+      return HttpResponse.json({ ok: true, data: { memberId: member.id } });
+    }));
+    const user = userEvent.setup();
+    renderMemberDetail();
+
+    const dialog = await openReassignment(user);
+    const confirm = within(dialog).getByRole('button', { name: en.members.reassignConfirmChange });
+    expect(confirm).toBeDisabled();
+    await user.type(within(dialog).getByRole('textbox', { name: en.members.reassignEmailLabel }), 'New.Student@example.test');
+    await user.type(within(dialog).getByRole('textbox', { name: en.members.reassignReasonLabel }), 'Typo at checkout');
+    expect(within(dialog).getByText(en.members.reassignChangeMoves({ from: member.email, to: 'new.student@example.test' }))).toBeInTheDocument();
+    expect(within(dialog).getByText(en.members.reassignChangeLocksOut)).toBeInTheDocument();
+    expect(within(dialog).getByText(en.members.reassignAuditNote)).toBeInTheDocument();
+    await user.click(confirm);
+
+    await waitFor(() => expect(bodies).toEqual([{ memberId: member.id, email: 'new.student@example.test', reason: 'Typo at checkout' }]));
+    expect(await screen.findByText(en.members.reassignChanged({ email: 'new.student@example.test' }))).toBeInTheDocument();
+  });
+
+  it('blocks an address in the reason before anything is sent', async () => {
+    setup();
+    const user = userEvent.setup();
+    renderMemberDetail();
+
+    const dialog = await openReassignment(user);
+    await user.type(within(dialog).getByRole('textbox', { name: en.members.reassignEmailLabel }), 'next@example.test');
+    await user.type(within(dialog).getByRole('textbox', { name: en.members.reassignReasonLabel }), 'was next@example.test');
+
+    expect(within(dialog).getByText(en.members.reassignReasonAddress)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: en.members.reassignConfirmChange })).toBeDisabled();
+  });
+
+  it('offers a transfer when the address already belongs to a member and sends it', async () => {
+    setup();
+    const transfers: unknown[] = [];
+    server.use(
+      http.post('/api/members/email-change', () => HttpResponse.json({ ok: false, error: {
+        code: 'member_email_exists', message: 'A member with this email already exists in this tenant',
+      } }, { status: 409 })),
+      http.post('/api/members/access-transfer', async ({ request }) => {
+        transfers.push(await request.json());
+        return HttpResponse.json({ ok: true, data: { fromMemberId: member.id, toMemberId: 'member-2', createdMember: false, movedGrants: 1 } });
+      }),
+    );
+    const user = userEvent.setup();
+    renderMemberDetail();
+
+    const dialog = await openReassignment(user);
+    await user.type(within(dialog).getByRole('textbox', { name: en.members.reassignEmailLabel }), 'partner@example.test');
+    await user.click(within(dialog).getByRole('button', { name: en.members.reassignConfirmChange }));
+    expect(await within(dialog).findByText(en.members.reassignEmailTaken)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: en.members.reassignOfferTransfer }));
+
+    expect(within(dialog).getByRole('radio', { name: en.members.reassignModeTransfer })).toBeChecked();
+    expect(within(dialog).getByText(en.members.reassignTransferSubscriptions)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: en.members.reassignConfirmTransfer }));
+
+    await waitFor(() => expect(transfers).toEqual([{ memberId: member.id, email: 'partner@example.test' }]));
+    expect(await screen.findByText(en.members.reassignTransferred({ email: 'partner@example.test' }))).toBeInTheDocument();
+  });
+
+  it.each(['subscription', 'recipient_access', 'recipient_subscription', 'recipient_live_record'] as const)('names the %s refusal of a transfer', async (reason) => {
+    setup();
+    server.use(http.post('/api/members/access-transfer', () => HttpResponse.json({ ok: false, error: {
+      code: 'conflict', message: 'The transfer was refused', details: { reason },
+    } }, { status: 409 })));
+    const user = userEvent.setup();
+    renderMemberDetail();
+
+    const dialog = await openReassignment(user);
+    await user.click(within(dialog).getByRole('radio', { name: en.members.reassignModeTransfer }));
+    await user.type(within(dialog).getByRole('textbox', { name: en.members.reassignEmailLabel }), 'partner@example.test');
+    await user.click(within(dialog).getByRole('button', { name: en.members.reassignConfirmTransfer }));
+
+    expect(await within(dialog).findByText(en.members.reassignRefusal[reason])).toBeInTheDocument();
+  });
 });

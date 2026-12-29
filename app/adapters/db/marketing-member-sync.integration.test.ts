@@ -1,17 +1,19 @@
 import { and, eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { memberTombstone } from '#core/domain/index.js';
 import { syncMarketingMemberContacts, upsertMarketingContact, uploadMarketingContactImport } from '#core/server/index.js';
 
+import { createLockWaitWatch, SESSION_DEFAULTS } from './lock-wait-test-helpers.js';
 import { createDirectoryFixture, directoryCtx, directoryWorkerCtx, directoryValue, DIRECTORY_NOW } from './marketing-contact-test-fixture.js';
 import { createMemberErasureRepository } from './repositories.js';
 import { members, user, marketingContacts, marketingMemberSyncJobs } from './schema.js';
 
 let fixture: Awaited<ReturnType<typeof createDirectoryFixture>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 beforeAll(async () => { fixture = await createDirectoryFixture(); fixture.setNow('2099-01-01T00:00:00.000Z'); }, 60_000);
 afterAll(async () => { await fixture?.close(); });
-const sync = () => syncMarketingMemberContacts(directoryWorkerCtx(), { maxJobs: 100, deadlineAt: '2099-01-01T00:01:00.000Z' }, fixture.deps);
+const sync = (deps = fixture.deps) => syncMarketingMemberContacts(directoryWorkerCtx(), { maxJobs: 100, deadlineAt: '2099-01-01T00:01:00.000Z' }, deps);
 const addMember = async (id: string, email: string) => {
   await fixture.db.insert(user).values({ id: `user-${id}`, email, name: 'Member' });
   await fixture.db.insert(members).values({ id, tenantId: 'directory-a', userId: `user-${id}`, email, displayName: 'Member', createdAt: DIRECTORY_NOW });
@@ -43,6 +45,19 @@ describe('member directory projection', () => {
     directoryValue(await sync());
     expect(await fixture.deps.contacts.findByEmail('directory-a', 'concurrent-member@example.test')).toMatchObject({ memberId: 'concurrent-member' });
     expect(await fixture.db.select().from(marketingContacts).where(and(eq(marketingContacts.tenantId, 'directory-a'), eq(marketingContacts.email, 'concurrent-member@example.test')))).toHaveLength(1);
+  });
+  it.each(SESSION_DEFAULTS)('keeps the contact Studio saved while the synchronization waited, with %s as the session default', async (sessionDefault) => {
+    const id = `studio-${sessionDefault.replace(' ', '-')}`;
+    const email = `${id}@example.test`;
+    directoryValue(await sync());
+    await addMember(id, email);
+    expect(await takeAfterHolderCommits({
+      databaseUrl: fixture.url,
+      sessionDefault,
+      hold: (tx) => upsertMarketingContact(directoryCtx(), { email, displayName: 'Studio name' }, fixture.depsOn(tx)).then(directoryValue),
+      take: (db) => sync(fixture.depsOn(db)),
+    })).toEqual({ ok: true, value: { processed: 1, pending: false } });
+    expect(await fixture.deps.contacts.findByEmail('directory-a', email)).toMatchObject({ displayName: 'Studio name', source: 'studio', memberId: id });
   });
   it('erases identifying directory metadata and keeps the original HMAC suppressed', async () => {
     const contact = await fixture.deps.contacts.findByEmail('directory-a', 'later@example.test');

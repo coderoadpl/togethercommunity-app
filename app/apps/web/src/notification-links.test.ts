@@ -42,7 +42,7 @@ const notification = (input: {
 it.each(['tenant-domain-verified', 'tenant-domain-error'] as const)('opens addresses from %s', (kind) => {
   const { result } = renderHook(() => useNotificationNavigation());
   result.current(notificationTarget(notification({ kind, contextKind: 'space', contextId: 's1', courseId: null })));
-  expect(navigate).toHaveBeenLastCalledWith({ to: '/panel/settings', hash: 'addresses' });
+  expect(navigate).toHaveBeenLastCalledWith({ href: '/panel/settings#addresses', replace: false });
 });
 
 describe('notificationTarget', () => {

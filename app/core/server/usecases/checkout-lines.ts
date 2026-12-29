@@ -43,12 +43,13 @@ export const buildCheckoutLines = async (
   const lines: OrderLine[] = selectedProducts.map((item) => {
     const vat = resolveProductVat(item, settings ?? null);
     const linePrice = productPrices?.find((selectedPrice) => selectedPrice.productId === item.id);
+    const priceId = linePrice?.id ?? price?.id;
     const snapshotVat = !vatRequired && item.vatRate == null ? null : vat;
     const quantity = selectionLineQuantity(selection, item.id);
     const personalization = selection.personalizations?.get(item.id);
     return {
       productId: item.id, name: item.title, productType: item.type,
-      ...(linePrice === undefined ? {} : { priceId: linePrice.id }),
+      ...(priceId === undefined ? {} : { priceId }),
       ...(selection.cartLines === undefined ? {} : { quantity }),
       ...splitProductGross(linePrice === undefined ? totalCents : linePrice.amountCents * quantity, vat?.kind === 'rate' ? vat.percent : 'exempt'),
       vatRate: snapshotVat === null ? null : snapshotVat.kind === 'rate' ? snapshotVat.percent : 'exempt',

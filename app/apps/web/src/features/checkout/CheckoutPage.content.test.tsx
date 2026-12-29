@@ -29,7 +29,7 @@ const courier = () => screen.getByRole('radio', { name: new RegExp(`^Courier —
 
 const product = (change: Record<string, unknown> = {}) => ({
   id: 'stand', type: 'physical', deliveryMethod: 'shipping', slug: 'stand', title: 'Printed stand', description: 'A small stand.',
-  coverUrl: null, priceCents: 4900, currency: 'PLN', prices: [], ...change,
+  coverUrl: null, priceCents: 4900, currency: 'PLN', prices: [{ id: 'price-configured', kind: 'one_time', interval: null, amountCents: typeof change['priceCents'] === 'number' ? change['priceCents'] : 4900, currency: 'PLN' }], ...change,
 });
 
 const coupon = {

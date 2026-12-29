@@ -497,8 +497,11 @@ const deps = (input: {
     },
     prices: {
       listByProduct: async () => [],
-      listActiveByProducts: async () => [],
-      findById: async () => null,
+      listActiveByProducts: async (tenantId, ids) => products.filter((item) => item.tenantId === tenantId && ids.includes(item.id)).map((item) => ({
+        id: `price-${item.id}`, tenantId, productId: item.id, kind: 'one_time', interval: null,
+        amountCents: item.priceCents, currency: item.currency, active: true, createdAt: item.createdAt,
+      })),
+      findById: async (tenantId, id) => (await appDeps.prices.listActiveByProducts(tenantId, products.map((item) => item.id))).find((price) => price.id === id) ?? null,
       create: async () => undefined,
       setActive: async () => null,
     },
@@ -11192,6 +11195,7 @@ describe('checkout consent ordering', () => {
       objectId: 'cs_webhook',
       checkoutSession: {
         email: 'webhook-buyer@together.dev',
+        amountTotalCents: order.amountCents,
         subscriptionId: null,
         paymentIntentId: 'pi_webhook',
         metadata: {

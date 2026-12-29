@@ -142,6 +142,54 @@ and save a live key here before accepting payments.
 
 Complete item 11 before accepting payments.
 
+#### Configured-price repair cutover
+
+Before accepting new purchases, configure an active, non-imported product price
+for every sellable product. An intentionally free product needs an explicit
+zero price; the legacy product amount is not a configured price. Use the
+read-only [unpriced-product inventory](predeploy-unpriced-products.sql) before
+cutover and the read-only [stale-session inventory](open-stale-sessions.sql)
+afterward; cross-check its results with the provider's session status.
+Adding a configured price before deployment does not rescue sessions opened
+before that price existed: expire those sessions and start a new checkout.
+After a demo reseed, wait one minute before a test purchase because seeded price
+creation timestamps can be a few seconds in the future.
+
+After the last old application instance stops, inventory its open provider
+sessions immediately. Expire invalid sessions and ask their buyers to start a
+new checkout. Include both stale positive product amounts and zero product
+amounts with paid delivery; a positive order total does not prove that the
+products were correctly priced. Catalogue price changes do not universally
+expire already open sessions. Observe the longest old-session expiry window,
+delayed settlements and webhook retries as well as the cutover itself.
+
+Every product line in a stored checkout snapshot must match a non-imported
+configured price in the same workspace, for that product and currency, including
+its quantity and pre-discount gross amount. The price row must have existed when
+the snapshot was captured. A recorded price ID can prove a valid original quote
+even after that price is deactivated and replaced: the buyer keeps that quoted
+price, not the current replacement price. Old lines without a price ID need an
+unambiguous matching active price, or a matching price ID recovered from the
+single-product checkout metadata. A stale or synthetic amount that was never
+configured is refused, even if it matches the snapshot and provider total.
+Fully discounted configured products and intentional configured zero prices
+remain valid, including a separate delivery charge. Paid historical events
+without a stored snapshot retain a separate provider-amount compatibility path;
+that path is not configured-price evidence.
+
+**OWNER ACTION:** Reconcile every configured-price refusal with the provider's
+payment status. A provider can collect payment before the webhook refuses a
+stale session. This refusal does not create its order, access grants or coupon
+redemption, and does not automatically refund the payment. Expire still-open
+invalid sessions and manually refund paid refused sessions through the provider.
+Search webhook validation logs for `Checkout does not match its configured
+prices`, `Checkout requires configured price evidence`, and
+`Stripe checkout metadata references an unknown price` (a single-product
+checkout's price row may have been removed). An event retry does not repair an
+invalid quote. Do not silently rewrite the captured amount or invent a historical
+price row to make it pass. Rolling back reopens the original
+price-integrity defect.
+
 ### 6. Production e-mail provider
 
 **STATUS:** enforced-by-env-schema

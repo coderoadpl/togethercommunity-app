@@ -123,7 +123,7 @@ import {
 } from '#core/server/index.js';
 
 import type { AppDeps } from './composition.js';
-import { withCheckoutShipping } from '#core/server/usecases/checkout-selection.js';
+import { checkoutProductPricing, withCheckoutShipping } from '#core/server/usecases/checkout-selection.js';
 import { unlockedCheckoutShippingRates } from '#core/server/usecases/coupon-checkout.js';
 import { readJson, requireJsonContentType } from './read-json.js';
 import { claimPublicBillingLookup } from './public-rate-limit.js';
@@ -893,6 +893,8 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       return respondPublic(err(internal('Coupon checkout is not configured')));
     }
     const price = selection.value.price;
+    const pricing = checkoutProductPricing(selection.value);
+    if (!pricing.ok) return respondPublic(pricing);
     const result = await validateCouponForCheckout(
       tenant.value.tenant.id,
       {
@@ -901,7 +903,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
         productId: selection.value.product.id,
         priceId: price?.id ?? null,
         priceKind: price?.kind ?? 'one_time',
-        amountCents: selection.value.productPrices?.reduce((sum, selectedPrice) => sum + selectedPrice.amountCents, 0) ?? price?.amountCents ?? selection.value.product.priceCents,
+        amountCents: pricing.value.totalCents,
         ...(selection.value.productPrices === undefined ? {} : { productIds: selection.value.productPrices.map((selectedPrice) => selectedPrice.productId), products: selection.value.productPrices.map((selectedPrice) => ({ productId: selectedPrice.productId, priceId: selectedPrice.id, amountCents: selectedPrice.amountCents })) }),
         currency: selection.value.productPrices?.[0]?.currency ?? price?.currency ?? selection.value.product.currency,
       },

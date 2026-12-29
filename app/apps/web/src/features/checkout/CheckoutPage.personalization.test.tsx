@@ -14,7 +14,7 @@ const engraving = { label: 'Add an engraving', description: 'Engraved by hand.',
 
 const monthly = { id: 'price-monthly', kind: 'recurring', interval: 'month', amountCents: 4900, currency: 'PLN' };
 
-const offer = (personalization: typeof engraving | null, prices: unknown[] = []) => ({
+const offer = (personalization: typeof engraving | null, prices: unknown[] = [{ id: 'price-configured', kind: 'one_time', interval: null, amountCents: 4900, currency: 'PLN' }]) => ({
   tenant: { slug: 'acme', name: 'Acme School' },
   contentVersion: 1,
   products: [{
@@ -33,7 +33,7 @@ const bundle = {
   tenant: { slug: 'acme', name: 'Acme School', defaultLanguage: 'en', signInNotice: { enabled: false, text: '' }, branding: {}, socialLinks: [], legal: { termsUrl: 'https://example.test/terms', privacyUrl: 'https://example.test/privacy' }, support: { url: null }, timezone: 'Europe/Warsaw' },
 };
 
-const serve = (personalization: typeof engraving | null, bodies: unknown[], prices: unknown[] = []) => {
+const serve = (personalization: typeof engraving | null, bodies: unknown[], prices: unknown[] = [{ id: 'price-configured', kind: 'one_time', interval: null, amountCents: 4900, currency: 'PLN' }]) => {
   server.use(
     anonymousMe(),
     http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: offer(personalization, prices) })),

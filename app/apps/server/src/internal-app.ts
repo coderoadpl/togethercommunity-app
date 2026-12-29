@@ -1,7 +1,7 @@
 import { tenantTeamAddSchema, tenantTeamRemoveSchema } from '#core/contract/index.js';
 import { listTenantTeam, addTenantAdmin, removeTenantAdmin } from '#core/server/index.js';
 import { safeErrorMessage } from '#core/server/log-safety.js';
-import { checkCheckoutHandoff, checkSelectedShippingCoupon } from '#core/server/usecases/checkout-selection.js';
+import { checkoutProductPricing, checkCheckoutHandoff, checkSelectedShippingCoupon } from '#core/server/usecases/checkout-selection.js';
 import { registerConsumerSalesRoutes } from './consumer-sales-routes.js';
 import { registerMetaCapiRoutes } from './meta-capi-routes.js';
 import { runMetaCapiDispatch } from './meta-capi-dispatch.js';
@@ -1252,6 +1252,8 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         if (!priced.ok) return respond(priced);
         const { selection: checkout } = priced.value;
         const { price, product, productPrices, salesLinkId } = checkout;
+        const pricing = checkoutProductPricing(checkout);
+        if (!pricing.ok) return respond(pricing);
         const products = checkout.products ?? [product];
         const validated = priced.value.coupon ?? await validateCouponForCheckout(
           tenant.value.tenant.id,
@@ -1262,7 +1264,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
             ...(productPrices === undefined ? {} : { productIds: products.map((item) => item.id), products: productPrices.map((selectedPrice) => ({ productId: selectedPrice.productId, priceId: selectedPrice.id, amountCents: selectedPrice.amountCents })) }),
             priceId: price?.id ?? null,
             priceKind: price?.kind ?? 'one_time',
-            amountCents: productPrices?.reduce((total, selectedPrice) => total + selectedPrice.amountCents, 0) ?? price?.amountCents ?? product.priceCents,
+            amountCents: pricing.value.totalCents,
             currency: productPrices?.[0]?.currency ?? price?.currency ?? product.currency,
           },
           {

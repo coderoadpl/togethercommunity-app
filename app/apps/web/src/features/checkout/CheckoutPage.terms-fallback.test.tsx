@@ -33,7 +33,7 @@ const serve = (sessions: unknown[], answers: (() => Response)[]) => {
       contentVersion: 1,
       products: [{
         id: 'course-1', type: 'physical', deliveryMethod: 'shipping', slug: 'intro-course', title: 'Intro Course', description: 'Start here.',
-        coverUrl: null, priceCents: 4900, currency: 'PLN', prices: [],
+        coverUrl: null, priceCents: 4900, currency: 'PLN', prices: [{ id: 'price-configured', kind: 'one_time', interval: null, amountCents: 4900, currency: 'PLN' }],
       }],
     } })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {

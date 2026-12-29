@@ -286,12 +286,11 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const currencySwitch = currencyPrices.length > 1 && (salesLinkSlug !== undefined ||
     (oneTimePrices.length === product?.prices.length && currencyPrices.length === oneTimePrices.length));
   const defaultResolution = resolveSellableOneTimePrice(oneTimePrices, requestedCurrency, product?.currency);
-  const defaultPrice = requestedCurrency === undefined
-    ? product?.prices[0]
-    : defaultResolution.kind === 'selected' ? defaultResolution.price : undefined;
+  const defaultPrice = defaultResolution.kind === 'selected' ? defaultResolution.price
+    : requestedCurrency === undefined && oneTimePrices.length === 0 ? product?.prices[0] : undefined;
   const chosenPrice = product?.prices.find((price) => price.id === selectedPriceId);
   const selectedPrice = (chosenPrice !== undefined && (requestedCurrency === undefined || chosenPrice.currency === requestedCurrency) ? chosenPrice : defaultPrice) ?? null;
-  const priceBlocked = salesLinkSlug === undefined && requestedCurrency !== undefined && selectedPrice === null;
+  const priceBlocked = salesLinkSlug === undefined && selectedPrice === null;
   const priceBlockedReason = !priceBlocked ? null : defaultResolution.kind === 'ambiguous' ? t.checkout.priceSelectionRequired : t.checkout.currencyUnavailable;
   const priceOptions = requestedCurrency !== undefined && oneTimePrices.length === product?.prices.length
     ? oneTimePrices.filter((price) => price.currency === requestedCurrency) : product?.prices ?? [];

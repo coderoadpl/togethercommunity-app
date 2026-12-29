@@ -744,3 +744,125 @@ it('hides archived courses from member navigation and restores them', async () =
   courses[0] = course('c1');
   expect(await getMemberNavigation(memberCtx(), d)).toMatchObject({ ok: true, value: { courses: [{ courseId: 'c1' }] } });
 });
+
+it('reads active member grants once even when multiple product-gated spaces exist', async () => {
+  let grantReads = 0;
+  const gatedSpaces = Array.from({ length: 6 }, (_entry, index) =>
+    space({
+      id: `s-gated-${String(index)}`,
+      slug: `s-gated-${String(index)}`,
+      visibility: 'product',
+      productIds: [`p-${String(index)}`],
+      position: index + 1,
+    }),
+  );
+  const base = deps({
+    ...entitledToModuleM1,
+    spaces: [space({ id: 's-open' }), ...gatedSpaces],
+  });
+  const countingDeps: MemberNavigationDeps = {
+    ...base,
+    grants: {
+      ...base.grants,
+      listActiveForMember: async (tenantId, memberId, now) => {
+        grantReads += 1;
+        return base.grants.listActiveForMember(tenantId, memberId, now);
+      },
+    },
+  };
+  const result = await getMemberNavigation(memberCtx(), countingDeps);
+  expect(result.ok).toBe(true);
+  expect(grantReads).toBe(1);
+});
+
+describe('active grants read once per request', () => {
+  const grantFor = (id: string, memberId: string, productId: string, over: Partial<ProductGrant> = {}): ProductGrant => ({
+    ...grant(id, productId), memberId, ...over,
+  });
+  const shared = (): MemberNavigationDeps => deps({
+    products: [pModuleM1, pCourseC2, { ...product('p-other', []), tenantId: 't2' }],
+    spaces: [
+      ...allSpaces,
+      space({ id: 's-other-gated', slug: 's-other-gated', tenantId: 't2', visibility: 'product', productIds: ['p-other'], position: 9 }),
+      space({ id: 's-other-open', slug: 's-other-open', tenantId: 't2', position: 10 }),
+    ],
+    grants: [
+      grantFor('g1', 'mem1', 'p-module-m1'),
+      grantFor('g2', 'mem2', 'p-course-c2'),
+      grantFor('g3', 'mem3', 'p-module-m1', { expiresAt: PAST }),
+      grantFor('g4', 'mem4', 'p-course-c2', { startsAt: '2027-01-01T00:00:00.000Z' }),
+      grantFor('g5', 'mem1', 'p-other', { tenantId: 't2' }),
+    ],
+  });
+  const summary = async (ctx: Ctx, d: MemberNavigationDeps) => {
+    const result = await getMemberNavigation(ctx, d);
+    if (!result.ok) throw new Error(result.error.message);
+    return {
+      spaces: result.value.spaces.map((entry) => entry.id),
+      locked: result.value.lockedSpaces.map((entry) => entry.id),
+      courses: result.value.courses.map((entry) => [entry.courseId, entry.accessibleLessonCount]),
+    };
+  };
+  const member = (memberId: string): Ctx => memberCtx({ memberId, userId: `u-${memberId}` });
+
+  it('answers overlapping requests of different members from each member own grants', async () => {
+    const d = shared();
+    const [first, second, expired, future, none, staff, again] = await Promise.all([
+      summary(member('mem1'), d), summary(member('mem2'), d), summary(member('mem3'), d), summary(member('mem4'), d),
+      summary(member('mem5'), d), summary(staffCtx(), d), summary(member('mem1'), d),
+    ]);
+    expect(first).toEqual({ spaces: ['s-open', 's-module'], locked: ['s-locked'], courses: [['c1', 3]] });
+    expect(second).toEqual({ spaces: ['s-open', 's-locked'], locked: ['s-module'], courses: [['c2', 1]] });
+    for (const without of [expired, future, none]) {
+      expect(without).toEqual({ spaces: ['s-open'], locked: ['s-module', 's-locked'], courses: [] });
+    }
+    expect(staff.spaces).toEqual(['s-open', 's-module', 's-locked']);
+    expect(again).toEqual(first);
+  });
+
+  it('keeps a member of another workspace inside that workspace', async () => {
+    const d = shared();
+    const holder = await summary(memberCtx({ tenantId: 't2', tenantSlug: 'globex', memberId: 'mem1' }), d);
+    expect(holder).toMatchObject({ spaces: ['s-other-gated', 's-other-open'], locked: [] });
+    const stranger = await summary(memberCtx({ tenantId: 't2', tenantSlug: 'globex', memberId: 'mem2' }), d);
+    expect(stranger.spaces).toEqual(['s-other-open']);
+    expect(JSON.stringify(await getMemberNavigation(member('mem1'), d))).not.toContain('s-other');
+  });
+
+  it('judges every space at the instant the request started', async () => {
+    const d = shared();
+    const instants: string[] = [];
+    let tick = 0;
+    const moving: MemberNavigationDeps = {
+      ...d,
+      clock: { nowIso: () => new Date(Date.parse(NOW) + (tick++) * 60_000).toISOString() },
+      grants: { ...d.grants, listActiveForMember: async (tenantId, memberId, now) => { instants.push(now); return d.grants.listActiveForMember(tenantId, memberId, now); } },
+    };
+    expect((await summary(member('mem1'), moving)).spaces).toEqual(['s-open', 's-module']);
+    expect(instants).toEqual([NOW]);
+  });
+});
+
+it('works with a grants adapter whose methods live on its prototype', async () => {
+  class GrantStore {
+    activeReads = 0;
+    readonly #source: ProductGrantRepository;
+    constructor(source: ProductGrantRepository) { this.#source = source; }
+    findById(...args: Parameters<ProductGrantRepository['findById']>) { return this.#source.findById(...args); }
+    findGrant(...args: Parameters<ProductGrantRepository['findGrant']>) { return this.#source.findGrant(...args); }
+    createGrant(...args: Parameters<ProductGrantRepository['createGrant']>) { return this.#source.createGrant(...args); }
+    setGrantWindow(...args: Parameters<ProductGrantRepository['setGrantWindow']>) { return this.#source.setGrantWindow(...args); }
+    revokeGrant(...args: Parameters<ProductGrantRepository['revokeGrant']>) { return this.#source.revokeGrant(...args); }
+    listForMemberWithProductNames(...args: Parameters<ProductGrantRepository['listForMemberWithProductNames']>) { return this.#source.listForMemberWithProductNames(...args); }
+    listActiveForMember(...args: Parameters<ProductGrantRepository['listActiveForMember']>) { this.activeReads += 1; return this.#source.listActiveForMember(...args); }
+    listGrantedProducts(...args: Parameters<ProductGrantRepository['listGrantedProducts']>) { return this.#source.listGrantedProducts(...args); }
+  }
+  const base = deps({ ...entitledToModuleM1, spaces: [...allSpaces, secondModuleSpace] });
+  const grants = new GrantStore(base.grants);
+
+  const result = await getMemberNavigation(memberCtx(), { ...base, grants });
+
+  expect(result).toEqual(await getMemberNavigation(memberCtx(), base));
+  expect(result).toMatchObject({ ok: true, value: { courses: [{ courseId: 'c1', accessibleLessonCount: 3 }] } });
+  expect(grants.activeReads).toBe(1);
+});

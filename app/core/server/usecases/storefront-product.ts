@@ -14,7 +14,7 @@ import type { StorefrontCatalogueDeps } from './storefront-catalogue.js';
 
 const offerOf = (tenant: Tenant, productRef: string, deps: StorefrontCatalogueDeps) => {
   const { courses, lessons, products, prices, tenants, stock } = deps;
-  return getPublicOffer(tenant, { courses, lessons, products, prices, tenants, stock }, productRef);
+  return getPublicOffer(tenant, { courses, lessons, products, prices, tenants, stock }, productRef, 'standalone', { includePreviewLessons: false });
 };
 
 export const getStorefrontGallery = async (

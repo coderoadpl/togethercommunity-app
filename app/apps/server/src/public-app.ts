@@ -455,11 +455,15 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const query = publicOfferQuerySchema.safeParse(c.req.query());
     if (!query.success) return respondPublic(err(validation('Invalid offer query')));
     const productRef = query.data.productRef;
-    const listedLinks = deps.salesLinkManagement === undefined || productRef !== undefined ? [] : (await deps.salesLinkManagement.salesLinks.list(tenant.value.tenant.id))
-      .filter((link) => link.listed && salesLinkAvailable(link, deps.clock.nowIso()));
+    const [allSalesLinks, publishedProducts] = await Promise.all([
+      deps.salesLinkManagement === undefined || productRef !== undefined
+        ? Promise.resolve([])
+        : deps.salesLinkManagement.salesLinks.list(tenant.value.tenant.id),
+      deps.products.listPublishedByTenant(tenant.value.tenant.id),
+    ]);
+    const listedLinks = allSalesLinks.filter((link) => link.listed && salesLinkAvailable(link, deps.clock.nowIso()));
     const linkVersions = listedLinks.map(({ id, revision, variantGroup, variantLabel, coverUrl }) => [id, revision, variantGroup, variantLabel, coverUrl]).sort();
     const linkVersion = linkVersions.length === 0 ? '' : `-${createHash('sha256').update(JSON.stringify(linkVersions)).digest('hex')}`;
-    const publishedProducts = await deps.products.listPublishedByTenant(tenant.value.tenant.id);
     const listedProductIds = new Set(listedLinks.flatMap((link) => link.productIds));
     const stockProductIds = publishedProducts.filter((product) => isStandalonePurchasable(product) || listedProductIds.has(product.id)).map((product) => product.id);
     const stockLevels = stockProductIds.length === 0 ? [] : await deps.stock.listByProducts(tenant.value.tenant.id, stockProductIds);
@@ -478,7 +482,14 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       definitions: deps.marketing?.definitions,
       documents: deps.marketing?.documents,
       stock: deps.stock,
-    }, productRef);
+    }, productRef, 'standalone', {
+      prefetched: {
+        tenantId: tenant.value.tenant.id,
+        publishedProducts,
+        stockLevels,
+        stockProductIds: new Set(stockProductIds),
+      },
+    });
     if (!result.ok) return respondPublic(result, etag);
     const salesLinks = deps.salesLinkManagement === undefined || productRef !== undefined ? [] : await listPublicSalesLinks(tenant.value.tenant.id, deps.salesLinkManagement, listedLinks);
     const parsed = publicOfferOutputSchema.safeParse({ ...result.value, salesLinks });
@@ -528,7 +539,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       return respondNotModified(publicHeaders(etag));
     }
 
-    const result = await getPublicCourseStructure(tenant.value.tenant, course.value.id, deps);
+    const result = await getPublicCourseStructure(tenant.value.tenant, course.value.id, deps, course.value);
     if (!result.ok) return respondPublic(result);
     const parsed = courseStructureOutputSchema.safeParse({ structure: result.value });
     if (!parsed.success) {
@@ -640,12 +651,13 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     );
     if (!result.ok) return respondPublic(result);
     const workspace = tenant.value.tenant;
-    const contexts = await Promise.all(result.value.lines.map(({ productId: productRef }) => getPublicOffer(workspace, {
+    if (result.value.lines.length === 0) return respondPublic(err(internal('Offer context is unavailable')));
+    const context = await getPublicOffer(workspace, {
       courses: deps.courses, products: deps.products, lessons: deps.lessons, prices: deps.prices, tenants: deps.tenants, definitions: deps.marketing?.definitions, documents: deps.marketing?.documents,
-    }, productRef, 'sales_link')));
-    const context = contexts[0];
-    if (context === undefined || !context.ok) return respondPublic(err(internal('Offer context is unavailable')));
-    const consents = contexts.flatMap((item) => item.ok ? item.value.products.flatMap((product) => product.marketingConsents) : []);
+    }, result.value.lines.map((line) => line.productId), 'sales_link', { includePreviewLessons: false });
+    if (!context.ok) return respondPublic(err(internal('Offer context is unavailable')));
+    const productsById = new Map(context.value.products.map((product) => [product.id, product]));
+    const consents = result.value.lines.flatMap(({ productId }) => productsById.get(productId)?.marketingConsents ?? []);
     const parsed = salesLinkContracts.getPublicSalesLink.output.safeParse({ ...result.value, tenant: { ...context.value.tenant, timezone: SALES_LINK_TIME_ZONE }, marketingConsents: consents.filter((consent, index) => consents.findIndex((item) => item.definitionId === consent.definitionId) === index) });
     return parsed.success ? respondPublic(ok(parsed.data)) : respondPublic(err(internal('Sales-link response does not match the contract')));
   });

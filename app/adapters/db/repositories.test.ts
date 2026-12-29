@@ -65,6 +65,7 @@ import {
   createMemberBlockRepository,
   createMemberSubscriptionRepository,
   createNotificationRepository,
+  createOnboardingStateRepository,
   createOrderRepository,
   createPaymentRefundRepository,
   createPostRepository,
@@ -117,6 +118,7 @@ import {
   couponCheckoutSessions,
   dmReports,
   coupons,
+  courseLessons,
   courses,
   devEmails,
   devMagicLinks,
@@ -5094,5 +5096,108 @@ describe('Stripe webhook ownership reader', () => {
     expect(await createStripeWebhookOwnershipReader(db).hasForeignOwner('local', {
       customer: 'local-customer', subscription: 'foreign-stripe-subscription',
     })).toBe(true);
+  });
+});
+
+describe('createOnboardingStateRepository', () => {
+  const createdAt = '2026-10-15T10:00:00.000Z';
+  const EMPTY = 'tenant-onboard-empty';
+  const OTHER = 'tenant-onboard-other';
+
+  beforeAll(async () => {
+    for (const tenantId of [EMPTY, OTHER]) {
+      await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Workspace', createdAt });
+    }
+    await db.insert(courses).values({ id: 'onb-other-course', tenantId: OTHER, name: 'Course', description: '', createdAt });
+    await db.insert(courseLessons).values({ id: 'onb-other-lesson', tenantId: OTHER, name: 'Lesson', createdAt });
+    await db.insert(products).values({
+      id: 'onb-other-prod', tenantId: OTHER, slug: 'onb-other-prod', title: 'Prod', description: '',
+      priceCents: 1000, currency: 'USD', published: true, createdAt,
+    });
+    await db.insert(productPrices).values({
+      id: 'onb-other-price', tenantId: OTHER, productId: 'onb-other-prod', kind: 'one_time',
+      amountCents: 1000, currency: 'USD', active: true, imported: false, createdAt,
+    });
+    await db.insert(members).values({
+      id: 'onb-other-member', tenantId: OTHER, userId: 'onb-other-user', email: 'other@onboard.test', createdAt,
+    });
+    await createOnboardingStateRepository(db).dismiss(OTHER, createdAt);
+  });
+
+  it('computes workspace-scoped onboarding signals and ignores inactive or imported prices', async () => {
+    const repo = createOnboardingStateRepository(db);
+    expect(await repo.findSignals?.(EMPTY)).toEqual({
+      dismissedAt: null,
+      hasCourse: false,
+      hasLesson: false,
+      hasPublishedProduct: false,
+      hasProductWithActivePrice: false,
+      hasMember: false,
+    });
+    expect(await repo.findSignals?.(OTHER)).toEqual({
+      dismissedAt: createdAt,
+      hasCourse: true,
+      hasLesson: true,
+      hasPublishedProduct: true,
+      hasProductWithActivePrice: true,
+      hasMember: true,
+    });
+
+    await db.insert(products).values({
+      id: 'onb-empty-prod', tenantId: EMPTY, slug: 'onb-empty-prod', title: 'Draft', description: '',
+      priceCents: 1000, currency: 'USD', published: false, createdAt,
+    });
+    await db.insert(productPrices).values([
+      {
+        id: 'onb-empty-inactive', tenantId: EMPTY, productId: 'onb-empty-prod', kind: 'one_time',
+        amountCents: 1000, currency: 'USD', active: false, imported: false, createdAt,
+      },
+      {
+        id: 'onb-empty-imported', tenantId: EMPTY, productId: 'onb-empty-prod', kind: 'one_time',
+        amountCents: 1000, currency: 'USD', active: false, imported: true, createdAt,
+      },
+    ]);
+    await db.insert(courses).values({ id: 'onb-empty-course', tenantId: EMPTY, name: 'Course', description: '', createdAt });
+
+    expect(await repo.findSignals?.(EMPTY)).toEqual({
+      dismissedAt: null,
+      hasCourse: true,
+      hasLesson: false,
+      hasPublishedProduct: false,
+      hasProductWithActivePrice: false,
+      hasMember: false,
+    });
+
+    await db.insert(courseLessons).values({ id: 'onb-empty-lesson', tenantId: EMPTY, name: 'Lesson', createdAt });
+    await db.insert(productPrices).values({
+      id: 'onb-empty-active', tenantId: EMPTY, productId: 'onb-empty-prod', kind: 'one_time',
+      amountCents: 1000, currency: 'USD', active: true, imported: false, createdAt,
+    });
+    await db.update(products).set({ published: true }).where(and(eq(products.tenantId, EMPTY), eq(products.id, 'onb-empty-prod')));
+    await db.insert(members).values({
+      id: 'onb-empty-member', tenantId: EMPTY, userId: 'onb-empty-user', email: 'empty@onboard.test', createdAt,
+    });
+    await repo.dismiss(EMPTY, createdAt);
+
+    expect(await repo.findSignals?.(EMPTY)).toEqual({
+      dismissedAt: createdAt,
+      hasCourse: true,
+      hasLesson: true,
+      hasPublishedProduct: true,
+      hasProductWithActivePrice: true,
+      hasMember: true,
+    });
+  });
+
+  it('returns false signals for an unknown tenant', async () => {
+    const repo = createOnboardingStateRepository(db);
+    expect(await repo.findSignals?.('tenant-does-not-exist')).toEqual({
+      dismissedAt: null,
+      hasCourse: false,
+      hasLesson: false,
+      hasPublishedProduct: false,
+      hasProductWithActivePrice: false,
+      hasMember: false,
+    });
   });
 });

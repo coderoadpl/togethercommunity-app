@@ -484,6 +484,29 @@ describe('createIfirmaInvoicing', () => {
       value: { diagnostic: 'iFirma accepted the username and faktura API key.' },
     });
   });
+
+  it.each([
+    { now: '2026-12-31T22:59:00.000Z', day: '2026-12-31' },
+    { now: '2026-12-31T23:01:00.000Z', day: '2027-01-01' },
+    { now: '2026-07-31T21:59:00.000Z', day: '2026-07-31' },
+    { now: '2026-07-31T22:01:00.000Z', day: '2026-08-01' },
+  ])('requests the invoice list at $now for $day, the issue date of an invoice created then', async ({ now, day }) => {
+    vi.useFakeTimers({ now: new Date(now), toFake: ['Date'] });
+    const listUrls: string[] = [];
+    const bodies: unknown[] = [];
+    const fetcher: typeof fetch = async (url, init) => {
+      if (String(url).includes('/faktury.json')) listUrls.push(String(url));
+      if (init?.method === 'POST') bodies.push(await new Response(init.body).json());
+      return Response.json({ response: { Kod: 0, Identyfikator: '1244512', PelnyNumer: 'FV/12/2026' } });
+    };
+    const invoicing = createIfirmaInvoicing(fetcher);
+
+    expect(await invoicing.issueInvoice(input)).toMatchObject({ ok: true });
+    expect(await invoicing.testConnection({ config: input.config })).toMatchObject({ ok: true });
+
+    expect(bodies).toEqual([expect.objectContaining({ DataWystawienia: day, DataSprzedazy: '2026-07-27' })]);
+    expect(listUrls).toEqual([`https://www.ifirma.pl/iapi/faktury.json?dataOd=${day}&dataDo=${day}`]);
+  });
 });
 
 it('sends one iFirma position per mixed-rate line', () => {

@@ -1819,11 +1819,12 @@ change invalidates a hold even when prices and submitted fields are unchanged.
 Matching content revisions are a browser consistency check, not a transactional
 server snapshot or a quote locked until payment. A change not yet observed by
 the browser can still happen after its last read; the server prepares checkout
-from its own current data. The API client has no application-level request
-timeout. A non-settling activation refresh can therefore keep Pay and cart
-editing disabled until the request settles, is aborted by the browser or the
-page is reloaded; failure/Retry is available only after rejection. A bounded
-request deadline and explicit cancellation/recovery are not implemented.
+from its own current data. The API client has no global application-level request timeout, but cart source
+activation refreshes have a 10-second deadline. At that deadline the cart
+cancels the affected query, leaves the form, and shows the existing Retry path;
+Pay and cart editing are not left disabled by a non-settling activation
+request. Other API calls retain their existing cancellation and timeout
+behavior.
 
 The page's other visible-form loading, price, delivery and payment conditions
 still apply. A failed refresh with cached data is not ready. The held

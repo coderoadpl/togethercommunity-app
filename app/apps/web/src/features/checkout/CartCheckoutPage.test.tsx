@@ -391,6 +391,24 @@ describe('inline payment attempt', () => {
     expect(confirmPayment).not.toHaveBeenCalled();
     vi.restoreAllMocks();
   });
+
+  it('keeps the inline card form when only stock changes after session creation', async () => {
+    const { retired } = serveInlineCheckout();
+    const { queryClient } = renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1`);
+    await userEvent.type(await screen.findByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+    await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    const card = await screen.findByTestId('card-fields');
+    await act(async () => {
+      queryClient.setQueryData<PublicOfferOutput>(actions.checkoutOffer(ebook).queryKey, (data) => data === undefined ? undefined : {
+        ...data,
+        products: data.products.map((product) => ({ ...product, stock: { ...product.stock, available: product.stock.available === null ? 9 : Math.max(0, product.stock.available - 1) } })),
+      });
+    });
+    expect(queryClient.getQueryData<PublicOfferOutput>(actions.checkoutOffer(ebook).queryKey)?.products[0]?.stock.available).not.toBeNull();
+    expect(screen.getByTestId('card-fields')).toBe(card);
+    expect(retired).toEqual([]);
+  });
 });
 
 it.each([
@@ -2283,6 +2301,26 @@ describe('hosted cart checkout', () => {
       expect(bodies).toEqual([]);
       await userEvent.click(pay);
       await waitFor(() => expect(bodies).toHaveLength(1));
+    });
+
+    it('shows Retry when a reactivated source never answers', async () => {
+      const fixture = await openReturningSourceCart(returningSourceCases[0]);
+      const schedule = vi.spyOn(window, 'setTimeout');
+      const release = fixture.holdReturning();
+      try {
+        fireEvent.click(fixture.add());
+        const deadline = await waitFor(() => {
+          const registered = schedule.mock.calls.find(([, delay]) => delay === 10_000)?.[0];
+          if (typeof registered !== 'function') throw new Error('Offer refresh deadline is missing');
+          return registered;
+        });
+        await act(async () => { deadline(); });
+        expect(await screen.findByRole('button', { name: en.common.retry })).toBeVisible();
+        expect(screen.queryByTestId('checkout-pay-cta')).not.toBeInTheDocument();
+      } finally {
+        schedule.mockRestore();
+        release();
+      }
     });
 
     it('does not start the cart payment when the price changes while the submit-time check runs', async () => {

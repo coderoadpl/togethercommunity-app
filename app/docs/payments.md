@@ -2200,21 +2200,21 @@ failures are `error`, with Stripe's message. `allOk` is true only when every row
 
 ## Cancelling one subscription
 
-There is no standalone staff cancellation action in Studio, the CLI or the API.
-Staff cancel one subscription in the Stripe Dashboard. Removing a member also
-attempts to cancel subscriptions but erases personal data, so it is not an
-alternative to this action. A full refund cancels a subscription only under the
-existing refund-webhook conditions; revoking a grant does not stop provider billing.
+Verified owners/admins cancel one Stripe subscription from Studio, the session
+API or CLI, without removing the member. Removing a member also attempts to
+cancel subscriptions but erases personal data, so it is not an alternative. A
+full refund cancels a subscription only under the existing refund-webhook
+conditions; revoking a grant does not stop provider billing.
 
-The [single-subscription cancellation proposal](staff-subscription-cancellation.md)
-puts a small form without a migration first. A short transaction locks member
-**FOR NO KEY UPDATE**, then subscription **FOR UPDATE**, and commits a typed
+The [single-subscription cancellation contract](staff-subscription-cancellation.md)
+implements the small event-backed form without a migration. A short transaction
+locks member **FOR NO KEY UPDATE**, then subscription **FOR UPDATE**, and commits a typed
 `member_events` request. The weaker member lock permits a webhook's member-event
 foreign-key check instead of deadlocking with its subscription update. Provider
 I/O runs outside every database transaction/lock, with a 10-second timeout and no
 SDK retries; a second short transaction in the same compatible lock order
-appends the immutable result. An operation table is only a later option. Neither
-form is implemented here.
+appends the immutable result. An operation table is only a later option; no
+dispatcher or automatic recovery is added.
 
 Read-only preview GET is separate from POST. After current authorization and
 tenant-scoped target validation, a same-key POST resolves immutable input and
@@ -2266,7 +2266,7 @@ one read and zero writes. The legacy adapter accepts `resource_missing`, 404 or
 matching already-canceled message text as settled, but none proves termination
 for the staff workflow; it needs a usable provider-object answer.
 
-The proposal reuses `order:refund` for provider preview and cancellation or
+The implementation reuses `order:refund` for provider preview and cancellation or
 observation POST, and `member:commerce:read` for local sanitized history, with
 separate cancellation rate limits and no new role. Validate Stripe row/id/mode,
 source identity and workspace ownership before exposing provider details and
@@ -2284,8 +2284,11 @@ Confirm provider period/effective cancellation date, `cancel_at`, flag and
 schedule state, not just `cancel_at_period_end`. Refuse custom, attached,
 ambiguous or unsupported schedules instead of replacing them. Compare the
 mutation response against the confirmed provider date separately from the
-displayed access bound. If renewal caused a later date, retain and display both
-dates, the mismatch and possible renewal, without automatic correction. Stripe
+displayed access bound. Results label the actual provider cancellation date and
+the observed provider period end separately; neither is a local access bound.
+If renewal caused a later date, retain and display the accepted provider period
+end, observed provider period end and actual cancellation date, the mismatch and
+possible renewal, without automatic correction. Stripe
 POST idempotency keys can replay stored responses/errors; they have no effect
 on immediate DELETE cancellation, whose handler deduplication uses the local
 ledger. Warn that cancellation can stop automatic collection of **other finalized
@@ -2309,7 +2312,10 @@ shorten or lengthen other dated access, including an upcoming grant's expiry,
 even to before its start. Lifetime access stays, expired access is not revived,
 and missing access is not created. Use separate active/upcoming/lifetime/expired/
 absent copy and show the invoice warning for every state. Provider acceptance
-alone never proves access loss. No access-computation change is proposed.
+alone never proves access loss. Existing access computation is unchanged. The
+active-access period-end qualification says: "If that date has passed, access
+may end when the provider change is
+applied; processing a stale message alone does not confirm an access change."
 
 ## Staff refunds
 

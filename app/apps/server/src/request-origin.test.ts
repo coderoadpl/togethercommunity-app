@@ -90,6 +90,13 @@ const harness = (config = deps()) => {
 };
 
 describe('exact tenant request origins', () => {
+  it('checks session origin before a single-subscription cancellation reaches its handler', async () => {
+    const h = harness(); const path = '/api/subscriptions/subscription-example/cancellations';
+    expect((await h.send(path, { cookie: 'session=valid', origin: 'https://studio.together.test' })).status).toBe(403);
+    expect(h.mutation).not.toHaveBeenCalled();
+    expect((await h.send(path, { cookie: 'session=valid', origin: 'https://acme.together.test' })).status).toBe(204);
+    expect(h.mutation).toHaveBeenCalledTimes(1);
+  });
   it.each([
     'https://acme.together.test',
     'https://start.together.test',

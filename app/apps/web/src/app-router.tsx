@@ -76,7 +76,7 @@ export const createAppRouter = (surfaces: HostSurfaces, options: { history?: Rou
   const cartCheckoutRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: HOSTED_CART_PATH,
-    component: lazyRouteComponent(checkout, 'CartCheckoutRoute'),
+    component: lazyRouteComponent(() => import('./features/checkout/CartCheckoutPage.js'), 'CartCheckoutPage'),
   });
   const checkoutRoute = createRoute({
     getParentRoute: () => rootRoute,

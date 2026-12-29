@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
 import { actions } from '../../api.js';
@@ -67,7 +67,7 @@ export const useLockerHold = (input: LockerHoldInput): { holding: boolean; faile
   const held = useRef<{ code: string; requestKey: string } | null>(null);
   const latest = useRef<LockerHoldInput | null>(input);
   useEffect(() => { setFailed(false); }, [input.requestKey, input.state.pickupPointCode]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = input;
     const hold = held.current;
     if (hold !== null && (!input.ready || input.requestKey !== hold.requestKey || deliveryPickupPointCode(input.delivery) !== hold.code)) {
@@ -75,9 +75,17 @@ export const useLockerHold = (input: LockerHoldInput): { holding: boolean; faile
       setHeldCode(null);
     }
   }, [input]);
-  useEffect(() => () => {
-    latest.current = null;
-    held.current = null;
+  useLayoutEffect(() => {
+    const endHold = () => {
+      held.current = null;
+      setHeldCode(null);
+    };
+    window.addEventListener('pagehide', endHold);
+    return () => {
+      window.removeEventListener('pagehide', endHold);
+      latest.current = null;
+      held.current = null;
+    };
   }, []);
   const submit = () => {
     if (held.current !== null || !input.ready) return;

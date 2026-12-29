@@ -1370,6 +1370,35 @@ number of times and then gives up, which does not undo the change, so the old
 address may not be told. The activity entry still records the actor, the time,
 the action and the member ids.
 
+## Staff subscription cancellation
+
+The account-host cancellation preview and write require verified owner/admin
+`order:refund`, a staff session and no impersonation. The write has the session
+origin policy; neither M2M subscription nor shop key scopes grant it. Reads and
+writes scope the local subscription/member/events to the resolved workspace and
+return not found for a foreign ID. Current account/role authorization precedes
+local same-key replay and is rechecked at admission. History requires
+`member:commerce:read` and never reads the provider.
+
+The preview confirmation binds target IDs, timing, source kind/reference/digest,
+mode, local/access/provider observations and the revision of ordered requests
+and results. It is not ownership evidence: the use case independently verifies
+the stored provider binding, provider ID/mode, non-conflicting metadata and the
+absence of foreign subscription/customer ownership. Missing metadata is allowed
+only with that unambiguous stored binding. An effective organization credential
+failure never falls back to a workspace key.
+
+Cancellation has independent actor/workspace rate buckets: previews 60/300 and
+writes 10/60 per minute. Same-key delivery checks immutable actor/input and
+returns the retained local answer before provider I/O; no automatic recovery or
+transaction-handler replay is enabled. Events retain stable staff IDs and keys
+after member erasure, without addresses, secrets, notes or raw provider errors.
+Public history exposes only opaque references, timing/mode/time, fixed results
+and observed dates, plus current access and historical proof. Raw payloads do
+not enter the general member timeline or telemetry. A retained erased member
+can receive this narrowly authorized billing cancellation without identity or
+access restoration. See [the full contract](staff-subscription-cancellation.md).
+
 ## Staff refunds
 
 Refunding money is the `order:refund` capability, held by the workspace

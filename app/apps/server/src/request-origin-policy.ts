@@ -74,6 +74,7 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.orderNoteAdd,
     API_ROUTES.contactNoteAdd,
     API_ROUTES.orderRefundCreate,
+    API_ROUTES.subscriptionCancellationCreate,
     API_ROUTES.orderShipAnyway,
     API_ROUTES.shipxRefresh,
     API_ROUTES.shipxCreate,

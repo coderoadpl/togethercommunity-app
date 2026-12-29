@@ -220,6 +220,8 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/public/terms-consent') return 'terms:accept';
   if (path === '/api/tenants' && method === 'POST') return 'tenant:create';
   if (path.startsWith('/api/dev/')) return method === 'GET' ? 'development:inspect' : 'development:mutate';
+  if (path === '/api/subscriptions/:subscriptionId/cancel-preview') return 'order:refund';
+  if (path === '/api/subscriptions/:subscriptionId/cancellations') return method === 'GET' ? 'member:commerce:read' : 'order:refund';
   if (path === '/api/m2m/subscriptions/adopt' || path === '/api/subscriptions/adopt') return 'subscriptions:adopt';
   if (path === '/api/m2m/subscriptions/stripe' || path === '/api/subscriptions/stripe') return 'subscriptions:read';
   if (path === '/api/m2m/enroll') return 'enrollment:create';

@@ -1,4 +1,5 @@
 export * from './result.js';
+export * from './subscription-cancellation.js';
 export * from './workspace-email-source.js';
 export * from './errors.js';
 export * from './identity.js';

@@ -14,6 +14,7 @@ import { PLATFORM_SIGN_IN_CLIENT_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES, SIGN_
 import { metaCapiConfigSchema } from '#core/domain/meta-capi.js';
 import { ORDER_FULFILMENT_ROUTES } from './order-fulfilment.js';
 import { STAFF_REFUND_ROUTES } from './staff-refunds.js';
+import { SUBSCRIPTION_CANCELLATION_ROUTES } from './subscription-cancellations.js';
 import { BUYER_TIMELINE_ROUTES } from './buyer-timeline.js';
 import { ORDER_CHANGE_ROUTES } from './order-changes.js';
 import { CROSS_BORDER_VAT_ROUTES } from './cross-border-vat-routes.js';
@@ -2182,6 +2183,7 @@ export const API_ROUTES = {
   ...ORDER_VERIFICATION_ROUTES,
   ...ORDER_FULFILMENT_ROUTES,
   ...STAFF_REFUND_ROUTES,
+  ...SUBSCRIPTION_CANCELLATION_ROUTES,
   ...ORDER_CHANGE_ROUTES,
   ...CROSS_BORDER_VAT_ROUTES,
   ...BUYER_TIMELINE_ROUTES,
@@ -2861,6 +2863,9 @@ export const API_PATHS = {
   membersExport: API_ROUTES.membersExport.path,
   memberGrants: API_ROUTES.memberGrants.path,
   memberCommerce: API_ROUTES.memberCommerce.path,
+  subscriptionCancelPreview: API_ROUTES.subscriptionCancelPreview.path,
+  subscriptionCancellationCreate: API_ROUTES.subscriptionCancellationCreate.path,
+  subscriptionCancellations: API_ROUTES.subscriptionCancellations.path,
   memberTimeline: API_ROUTES.memberTimeline.path,
   memberLearningSummary: API_ROUTES.memberLearningSummary.path,
   memberProgressReset: API_ROUTES.memberProgressReset.path,

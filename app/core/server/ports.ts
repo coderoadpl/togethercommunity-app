@@ -1,4 +1,6 @@
 import type { OrderVatDecisionRepository } from './cross-border-ports.js';
+import type { CancellationProviderOutcome, CancellationTiming } from '../domain/subscription-cancellation.js';
+import type { SubscriptionCancellationProvider } from './subscription-cancellation-ports.js';
 import type { EmailSendError, EmailSendFailure } from '../domain/email-send-failure.js';
 import type { ErasureBackfillCursor, ErasureBackfillEventPosition } from '../domain/erasure-backfill.js';
 import type { MarketingSesCorrelation } from '../domain/marketing-sns-erasure.js';
@@ -1654,6 +1656,7 @@ export interface StripeTermsCollection {
 }
 
 export interface PaymentProvider {
+  readSubscriptionForCancellation?: SubscriptionCancellationProvider['readSubscriptionForCancellation'];
   probeOrganizationStripePermissions?(input: {
     organizationId: string;
     restrictedKey: string;
@@ -1777,7 +1780,8 @@ export interface PaymentProvider {
     tenantId: string;
     providerSubscriptionId: string;
     idempotencyKey: string;
-  }, credential?: { restrictedKey: string }): Promise<Result<{ canceled: true; alreadySettled: boolean }, AppError>>;
+    timing?: CancellationTiming;
+  }, credential?: { restrictedKey: string }): Promise<Result<{ canceled: boolean; alreadySettled: boolean; outcome?: CancellationProviderOutcome }, AppError>>;
   createRefund?(input: {
     mode: 'live' | 'test';
     tenantId: string;

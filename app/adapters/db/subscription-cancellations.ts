@@ -36,7 +36,7 @@ const readAttempts = async (db: Db, tenantId: string, subscriptionId: string) =>
   }
   return { attempts: [...attempts.values()], decisionRevision };
 };
-const readState = async (db: Db, tenantId: string, subscriptionId: string, actorUserId: string): Promise<SubscriptionCancellationState | null> => {
+const readState = async (db: Db, tenantId: string, subscriptionId: string, actorUserId: string, databaseTime: typeof paymentDatabaseTime): Promise<SubscriptionCancellationState | null> => {
   const [row] = await db.select().from(memberSubscriptions).where(and(eq(memberSubscriptions.tenantId, tenantId), eq(memberSubscriptions.id, subscriptionId)));
   if (row === undefined) return null;
   const subscription = memberSubscriptionSchema.parse(row);
@@ -45,13 +45,13 @@ const readState = async (db: Db, tenantId: string, subscriptionId: string, actor
   const membership = await createTenantAccessReader(db).findStaffGrant(actorUserId, { tenantId });
   const account = await createAccountIdentityReader(db).findById(actorUserId);
   const sourceState = await createStripeWebhookSourcePort(db).read(tenantId, subscription.mode);
-  return { source: sourceState === null ? null : cancellationSourceIdentity(sourceState, tenantId), databaseNow: await paymentDatabaseTime(db), subscription, grant: grant === undefined ? null : productGrantSchema.parse(grant),
+  return { source: sourceState === null ? null : cancellationSourceIdentity(sourceState, tenantId), databaseNow: await databaseTime(db), subscription, grant: grant === undefined ? null : productGrantSchema.parse(grant),
     ...await readAttempts(db, tenantId, subscriptionId),
     actor: { role: membership?.tenant.status === 'active' ? membership.staffRole : null, emailVerified: account?.emailVerified ?? false } };
 };
 
-export const createSubscriptionCancellationRepository = (db: Db): SubscriptionCancellationRepository => ({
-  read: (tenantId, subscriptionId, actorUserId) => readState(db, tenantId, subscriptionId, actorUserId),
+export const createSubscriptionCancellationRepository = (db: Db, databaseTime = paymentDatabaseTime): SubscriptionCancellationRepository => ({
+  read: (tenantId, subscriptionId, actorUserId) => readState(db, tenantId, subscriptionId, actorUserId, databaseTime),
   change: (tenantId, subscriptionId, actorUserId, decide) => db.transaction(async (tx) => {
     const [reference] = await tx.select({ memberId: memberSubscriptions.memberId }).from(memberSubscriptions)
       .where(and(eq(memberSubscriptions.tenantId, tenantId), eq(memberSubscriptions.id, subscriptionId)));
@@ -63,9 +63,9 @@ export const createSubscriptionCancellationRepository = (db: Db): SubscriptionCa
       .where(and(eq(memberSubscriptions.tenantId, tenantId), eq(memberSubscriptions.id, subscriptionId))).for('update');
     if (subscription === undefined) return err(notFound('Subscription was not found'));
     if (subscription.memberId !== member.id) return err(appError('conflict', 'The subscription member changed'));
-    const state = await readState(tx, tenantId, subscriptionId, actorUserId);
+    const state = await readState(tx, tenantId, subscriptionId, actorUserId, databaseTime);
     if (state === null) return err(notFound('Subscription was not found'));
-    const decision = decide(state, await paymentDatabaseTime(tx));
+    const decision = decide(state, await databaseTime(tx));
     if (!decision.ok) return decision;
     if (decision.value.event !== undefined) {
       const event = decision.value.event;

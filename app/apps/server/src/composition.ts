@@ -1310,6 +1310,7 @@ export const createDeps = (
   const tenantSecrets = createTenantSecretRepository(db);
   const ids = { nextId: () => randomUUID() };
   const clock = options.clock ?? { nowIso: () => new Date().toISOString() };
+  const visualDatabaseTime = env.NODE_ENV === 'production' ? undefined : env.TOGETHER_VISUAL_CLOCK;
   const secretCrypto = createSecretCrypto(env.SECRETS_MASTER_KEY);
   const emailHmac = createEmailHmac(env.SECRETS_MASTER_KEY);
   const telemetryStore: TelemetryStoreDeps = {
@@ -2031,7 +2032,7 @@ export const createDeps = (
     orderRefundJobs: createOrderRefundJobRepository(db),
     freeCheckoutFulfilments,
     orderStaffRefunds: createOrderStaffRefundRepository(db),
-    subscriptionCancellations: createSubscriptionCancellationRepository(db),
+    subscriptionCancellations: createSubscriptionCancellationRepository(db, visualDatabaseTime === undefined ? undefined : async () => visualDatabaseTime),
     subscriptionCancellationCredentials: createSubscriptionCancellationCredentials(createStripeWebhookSourcePort(db), secretCrypto),
     orderVerification: createOrderVerificationRepository(db),
     metaCapi: { repository: createMetaCapiRepository(db, metaCapiReaders, (tenantId) => surfaceLink(tenantId, 'checkout'), logger), tenants, clock, hash: contentHash, logger,

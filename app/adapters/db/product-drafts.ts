@@ -43,5 +43,5 @@ export const createProductDraftRepository = (db: Db): ProductDraftRepository => 
     await tx.delete(productPrices).where(and(eq(productPrices.tenantId, tenantId), eq(productPrices.productId, productId)));
     await tx.delete(products).where(and(eq(products.tenantId, tenantId), eq(products.id, productId)));
     return { kind: 'deleted', assets: assets.map((asset) => productDownloadAssetSchema.parse(asset)) };
-  }),
+  }, { isolationLevel: 'read committed' }),
 });

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { CAPABILITIES, PRINCIPALS, capabilitiesForPrincipal, signInClientHostsSchema, type Identity } from '#core/domain/index.js';
+import {
+  CAPABILITIES, PRINCIPALS, capabilitiesForPrincipal, SIGN_IN_CLIENT_DNS_ACTIVATION_HOST_MAX_LENGTH, signInClientHostsSchema, type Identity,
+} from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
 import { createInMemorySignInClientRepository } from '../testing/sign-in-client-fakes.js';
@@ -118,6 +120,20 @@ describe('sign-in client lifecycle use-cases', () => {
     expect(await createSignInClient(owner, input, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden', details: { reason } } });
     expect(h.generateSecret).not.toHaveBeenCalled();
     expect(h.storage.events()).toEqual([]);
+  });
+
+  it('refuses a new host whose activation record name would exceed the DNS limit', async () => {
+    const hostOfLength = (length: number) => `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(length - 192)}`;
+    const longest = hostOfLength(SIGN_IN_CLIENT_DNS_ACTIVATION_HOST_MAX_LENGTH);
+    const tooLong = hostOfLength(SIGN_IN_CLIENT_DNS_ACTIVATION_HOST_MAX_LENGTH + 1);
+    const refused = harness(`${workspace}=${tooLong}`);
+    expect(await createSignInClient(owner, { ...input, redirectUris: [`https://${tooLong}/`] }, refused.deps)).toMatchObject({
+      ok: false, error: { code: 'validation', details: { reason: 'host_too_long_for_dns_activation' } },
+    });
+    expect(refused.generateSecret).not.toHaveBeenCalled();
+    expect(refused.storage.events()).toEqual([]);
+    const accepted = harness(`${workspace}=${longest}`);
+    expect(await createSignInClient(owner, { ...input, redirectUris: [`https://${longest}/`] }, accepted.deps)).toMatchObject({ ok: true });
   });
 
   it('allows listing and terminal disable with an empty allow-list, but not rotation', async () => {

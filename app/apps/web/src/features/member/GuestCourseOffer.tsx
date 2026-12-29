@@ -8,6 +8,7 @@ import type { CourseStructureWithAccess } from '#core/domain/index.js';
 import { actions } from '../../api.js';
 import { Cover } from '../../components/ui/Cover.js';
 import { useLanguage, useTranslations } from '../../i18n/index.js';
+import { useCheckoutLink } from './checkout-link.js';
 import { formatOfferPrice } from '../../lib/format.js';
 import { EmberCtaLink } from '../../theme.js';
 import { courseTotals, formatTotalDuration } from './CourseRail.js';
@@ -27,12 +28,13 @@ const useGuestOffer = (course: CourseStructureWithAccess): GuestOffer => {
   const offer = course.offer;
   const product = offer?.product;
   const salesUrl = offer?.salesUrl;
+  const checkout = useCheckoutLink()(product?.id);
   const amount = product ? formatOfferPrice(product.priceCents, product.currency, language, t.common.free) : null;
   const price = amount === null ? null : product?.interval === 'month'
     ? t.anon.monthlyPrice({ price: amount })
     : product?.interval === 'year' ? t.anon.yearlyPrice({ price: amount }) : amount;
-  const cta = (testId: string) => product ? (
-    <EmberCtaLink component={Link} to={`/checkout/${encodeURIComponent(product.id)}`} variant="contained" data-testid={testId} fullWidth>
+  const cta = (testId: string) => checkout !== null ? (
+    <EmberCtaLink component={Link} to={checkout} variant="contained" data-testid={testId} fullWidth>
       {t.anon.unlockCta}
     </EmberCtaLink>
   ) : salesUrl ? (
@@ -134,15 +136,18 @@ const useReservedScrollPadding = (node: HTMLElement | null, active: boolean) => 
 const CourseFacts = ({ course }: { course: CourseStructureWithAccess }) => {
   const t = useTranslations();
   const totals = courseTotals(course);
+  const total = course.modules.every((module) => module.lessonCount !== undefined)
+    ? course.modules.reduce((sum, module) => sum + (module.lessonCount ?? 0), 0)
+    : undefined;
   return (
     <Stack direction="row" useFlexGap sx={{ flexWrap: 'wrap', columnGap: '1.25rem', rowGap: '0.5rem' }} data-testid="guest-course-facts">
-      <Stack direction="row" useFlexGap sx={{ alignItems: 'center', gap: '0.5rem' }} data-testid="guest-course-lessons">
+      {total === undefined ? null : <Stack direction="row" useFlexGap sx={{ alignItems: 'center', gap: '0.5rem' }} data-testid="guest-course-lessons">
         <StatLessonsIcon />
         <Typography variant="body2" component="span">
-          {t.courseOverview.lessonCount({ count: totals.total })}
+          {t.courseOverview.lessonCount({ count: total })}
         </Typography>
-      </Stack>
-      {totals.totalMinutes > 0 ? (
+      </Stack>}
+      {total === totals.total && totals.totalMinutes > 0 ? (
         <Stack direction="row" useFlexGap sx={{ alignItems: 'center', gap: '0.5rem' }} data-testid="guest-course-duration">
           <StatClockIcon />
           <Typography variant="body2" component="span">

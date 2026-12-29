@@ -4,6 +4,7 @@ import {
   integrationUnavailable,
   ok,
   stripeModeFromKey,
+  stripePublishableKeyMode,
   validation,
   type AppError,
   type ConfigureStripeInput,
@@ -35,8 +36,12 @@ export const configureStripe = async (
   if (mode === null || mode !== parsed.data.mode) {
     return err(validation(`The Stripe ${parsed.data.mode} slot requires a ${parsed.data.mode} restricted key`));
   }
+  if (parsed.data.publishableKey !== undefined && stripePublishableKeyMode(parsed.data.publishableKey) !== parsed.data.mode) {
+    return err(validation(`The Stripe ${parsed.data.mode} slot requires a ${parsed.data.mode} publishable key`));
+  }
   return configureStripeSlot(
-    { tenantId: tenant.value, tenantSlug: ctx.identity.tenantSlug, mode, restrictedKey: parsed.data.restrictedKey },
+    { tenantId: tenant.value, tenantSlug: ctx.identity.tenantSlug, mode, restrictedKey: parsed.data.restrictedKey,
+      ...(parsed.data.publishableKey === undefined ? {} : { publishableKey: parsed.data.publishableKey }) },
     deps,
   );
 };
@@ -61,7 +66,7 @@ export const removeStripeTestMode = async (
     });
     if (!removed.ok) return removed;
   }
-  for (const secret of ['stripe.testRestrictedKey', 'stripe.testWebhookSecret', 'stripe.testWebhookEndpointId', 'stripe.testLastEventAt'] as const) {
+  for (const secret of ['stripe.testRestrictedKey', 'stripe.testPublishableKey', 'stripe.testWebhookSecret', 'stripe.testWebhookEndpointId', 'stripe.testLastEventAt'] as const) {
     await deps.tenantSecrets.delete(tenant.value, secret);
   }
   return ok({ removed: true });

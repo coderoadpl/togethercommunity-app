@@ -544,6 +544,8 @@ invoices can be checked locally.
 - [@storybook/react-dom-shim@10.5.4](https://github.com/storybookjs/storybook/tree/next/code/lib/react-dom-shim) - MIT
 - [@storybook/react-vite@10.5.4](https://github.com/storybookjs/storybook/tree/next/code/frameworks/react-vite) - MIT
 - [@storybook/react@10.5.4](https://github.com/storybookjs/storybook/tree/next/code/renderers/react) - MIT
+- [@stripe/react-stripe-js@8.0.1](https://github.com/stripe/react-stripe-js#readme) - MIT
+- [@stripe/stripe-js@10.5.1](https://stripe.com/docs/js) - MIT
 - [@tanstack/eslint-plugin-query@5.101.4](https://tanstack.com/query) - MIT
 - [@tanstack/history@1.162.5](https://tanstack.com/router) - MIT
 - [@tanstack/query-core@5.101.4](https://tanstack.com/query) - MIT

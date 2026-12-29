@@ -234,23 +234,52 @@ const paymentForms: ReadonlyMap<string, string> = new Map([
   ['7', 'mobilna'],
 ]);
 
-const vatSummaryLines = (xml: string, rows: ReadonlyArray<{ vat: string }>): Array<[string, string | null]> => {
+const centsOf = (amount: string): number => {
+  const [whole = '0', fraction = ''] = amount.replace('-', '').split('.');
+  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0').slice(0, 2));
+  return amount.startsWith('-') ? -cents : cents;
+};
+
+const amountOf = (cents: number): string =>
+  `${cents < 0 ? '-' : ''}${String(Math.floor(Math.abs(cents) / 100))}.${String(Math.abs(cents) % 100).padStart(2, '0')}`;
+
+const destinationRateSummaries = (rows: ReadonlyArray<{ destinationRate: string; net: string }>, currency: string): Array<[string, null]> => {
+  const netByRate = new Map<string, number>();
+  for (const row of rows) {
+    if (row.destinationRate !== '') netByRate.set(row.destinationRate, (netByRate.get(row.destinationRate) ?? 0) + centsOf(row.net));
+  }
+  return [...netByRate].map(([rate, cents]): [string, null] => [`OSS ${rate}%: netto ${amountOf(cents)} ${currency}`, null]);
+};
+
+const vatSummaryLines = (xml: string, rows: ReadonlyArray<{ vat: string; destinationRate: string; net: string }>, currency: string): Array<[string, string | null]> => {
   const totals = section(xml, 'Fa').replace(/<FaWiersz>[\s\S]*?<\/FaWiersz>/gu, '');
   const has = (field: string) => values(totals, `P_13_${field}`).length > 0;
+  const inPln = (field: string) => {
+    const pln = value(totals, `P_14_${field}W`);
+    return currency === 'PLN' || pln === '' ? '' : ` (${pln} PLN)`;
+  };
   return [
     ...taxedSummaries.filter(({ field }) => has(field)).map(({ field, rates }): [string, string] => [
-      `Netto: ${value(totals, `P_13_${field}`)} PLN`,
-      `VAT ${rows.find((row) => rates.some((rate) => rate === row.vat))?.vat ?? rates[0]}%: ${value(totals, `P_14_${field}`)} PLN`,
+      `Netto: ${value(totals, `P_13_${field}`)} ${currency}`,
+      `VAT ${rows.find((row) => rates.some((rate) => rate === row.vat))?.vat ?? rates[0]}%: ${value(totals, `P_14_${field}`)} ${currency}${inPln(field)}`,
     ]),
-    ...otherSummaries.filter(({ field }) => has(field)).map(({ field, label, vat }): [string, string | null] => [
-      `${label}: ${value(totals, `P_13_${field}`)} PLN`,
-      vat === null ? null
-        : vat === 'zw' ? 'VAT: 0.00 PLN'
-          : vat === '0%' ? 'VAT 0%: 0.00 PLN'
-            : vat === 'np' || vat === 'oo' ? `VAT: ${vat}`
-              : `VAT: ${value(totals, vat)} PLN`,
+    ...otherSummaries.filter(({ field }) => has(field)).flatMap(({ field, label, vat }): Array<[string, string | null]> => [
+      [
+        `${label}: ${value(totals, `P_13_${field}`)} ${currency}`,
+        vat === null ? null
+          : vat === 'zw' ? `VAT: 0.00 ${currency}`
+            : vat === '0%' ? `VAT 0%: 0.00 ${currency}`
+              : vat === 'np' || vat === 'oo' ? `VAT: ${vat}`
+                : `VAT: ${value(totals, vat)} ${currency}`,
+      ],
+      ...(field === '5' ? destinationRateSummaries(rows, currency) : []),
     ]),
   ];
+};
+
+const rateLabel = (row: { vat: string; destinationRate: string }): string => {
+  if (row.destinationRate !== '') return `${row.destinationRate}% OSS`;
+  return /^\d+(\.\d+)?$/u.test(row.vat) ? `${row.vat}%` : row.vat;
 };
 
 const paymentLines = (xml: string): string[] => {
@@ -366,13 +395,23 @@ export const createKsefInvoicePdf = (): KsefInvoicePdf => ({
       netUnit: value(row, 'P_9A'),
       net: value(row, 'P_11'),
       vat: value(row, 'P_12'),
+      destinationRate: value(row, 'P_12_XII'),
     }));
     const exempt = rows.some((row) => row.vat === 'zw');
-    const summaries = vatSummaryLines(xml, rows);
+    const currency = value(section(xml, 'Fa'), 'KodWaluty') || 'PLN';
+    const summaries = vatSummaryLines(xml, rows, currency);
     const payment = paymentLines(xml);
     const buyerNip = value(buyer, 'NIP');
+    const buyerVatUe = `${value(buyer, 'KodUE')}${value(buyer, 'NrVatUE')}`;
+    const buyerIdentifier = buyerNip ? `NIP: ${buyerNip}` : buyerVatUe ? `VAT UE: ${buyerVatUe}` : 'bez NIP';
+    const exchangeRateNote = sections(xml, 'DodatkowyOpis').find((entry) => value(entry, 'Klucz') === 'Kurs waluty');
+    const currencyLines = currency === 'PLN' ? [] : wrapSized(
+      `Waluta: ${currency}${exchangeRateNote === undefined ? '' : `; kurs: ${value(exchangeRateNote, 'Wartosc')}`}`,
+      300,
+      8,
+    ).slice(0, 2).map((text, index): TextLine => ({ x: 45, y: 740 - index * 9, text, size: 8 }));
     const sellerBlock = partyBlock(45, 255, 'SPRZEDAWCA', value(seller, 'Nazwa'), `NIP: ${value(seller, 'NIP')}`, partyAddress(seller));
-    const buyerBlock = partyBlock(310, 240, 'NABYWCA', value(buyer, 'Nazwa') || 'Konsument', buyerNip ? `NIP: ${buyerNip}` : 'bez NIP', partyAddress(buyer));
+    const buyerBlock = partyBlock(310, 240, 'NABYWCA', value(buyer, 'Nazwa') || 'Konsument', buyerIdentifier, partyAddress(buyer));
     const partyExtra = Math.max(sellerBlock.extraHeight, buyerBlock.extraHeight);
     const firstRowY = 600;
     let nextRowY = firstRowY - partyExtra;
@@ -390,7 +429,7 @@ export const createKsefInvoicePdf = (): KsefInvoicePdf => ({
         ...stackedText(name, 75, y),
         { x: 315, y, text: `${row.quantity} ${row.unit}` },
         { x: 370, y, text: row.netUnit },
-        { x: 440, y, text: row.vat === 'zw' ? 'zw' : `${row.vat}%` },
+        { x: 440, y, text: rateLabel(row) },
         { x: 495, y, text: row.net },
       ];
     });
@@ -404,6 +443,7 @@ export const createKsefInvoicePdf = (): KsefInvoicePdf => ({
       { x: 45, y: 765, text: `Numer: ${value(xml, 'P_2')}`, size: 11, bold: true },
       { x: 360, y: 765, text: `Data wystawienia: ${value(xml, 'P_1')}` },
       ...(saleDate === '' ? [] : [{ x: 360, y: 735, text: `Data sprzedaży: ${saleDate}` }]),
+      ...currencyLines,
       ...sellerBlock.lines,
       ...buyerBlock.lines,
       { x: 45, y: 625 - partyExtra, text: 'Lp.', bold: true },
@@ -431,7 +471,7 @@ export const createKsefInvoicePdf = (): KsefInvoicePdf => ({
         { x: 45, y: summaryTop, text: 'Płatność', size: 11, bold: true },
         ...payment.map((text, index) => ({ x: 45, y: summaryTop - 22 - index * paymentLineStep, text })),
       ]),
-      { x: 330, y: footerTop + 24, text: `${summaries.length === 1 && exempt ? 'Razem' : 'Razem brutto'}: ${value(xml, 'P_15')} PLN`, size: 12, bold: true },
+      { x: 330, y: footerTop + 24, text: `${summaries.length === 1 && exempt ? 'Razem' : 'Razem brutto'}: ${value(xml, 'P_15')} ${currency}`, size: 12, bold: true },
       ...(exempt
         ? [{
             x: 45,

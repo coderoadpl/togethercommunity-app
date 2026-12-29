@@ -313,7 +313,7 @@ const liveCourseRenames = (items: readonly GroupItemFacts[]): [string, RenamedCo
   const id = item.operation === 'course.update' ? stringField(item.input, 'id') : null;
   const name = stringField(item.input, 'name');
   return id === null || name === null || isChangeProposalReference(id) ? [] : [[id, { name, position: item.groupPosition ?? index + 1 }]];
-}).toSorted(([, left], [, right]) => left.position - right.position);
+}).sort(([, left], [, right]) => left.position - right.position);
 
 export const groupReferences = (
   items: readonly GroupItemFacts[],
@@ -421,7 +421,7 @@ const FILES_FIELD = 'files';
 
 const latestOf = (files: readonly ProposalFile[], lineageId: string): ProposalFile | null => {
   const lineage = files.filter((file) => file.lineageId === lineageId);
-  return lineage.find((file) => file.latest) ?? lineage.toSorted((left, right) => right.versionNumber - left.versionNumber)[0] ?? null;
+  return lineage.find((file) => file.latest) ?? [...lineage].sort((left, right) => right.versionNumber - left.versionNumber)[0] ?? null;
 };
 
 const differsOnlyInLatest = (left: ProposalFile, right: ProposalFile): boolean => {

@@ -23,3 +23,12 @@ export const CopiesLightDesktop: Story = copiesStory('light', 'desktop');
 export const CopiesLightMobile: Story = copiesStory('light', 'mobile');
 export const CopiesDarkDesktop: Story = copiesStory('dark', 'desktop');
 export const CopiesDarkMobile: Story = copiesStory('dark', 'mobile');
+
+export const LongGrantsPhone: Story = {
+  parameters: { fixture: { ...fixture, calls: { ...fixture.calls,
+    'listMemberGrants:["member-studio-active"]': { ok: true, value: { grants: fixture.calls['listMemberGrants:["member-studio-active"]'].value.grants.map((grant, index) => index === 0
+      ? { ...grant, active: false, mode: 'test', expiresAt: '2026-06-20T12:00:00.000Z', productName: 'JavaScript Course - full access with live workshops, code reviews and the complete recording archive' }
+      : grant) } },
+  } } },
+  globals: { viewport: { value: 'mobile' } },
+};

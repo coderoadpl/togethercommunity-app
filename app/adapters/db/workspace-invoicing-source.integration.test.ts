@@ -104,6 +104,7 @@ describe('organization invoicing over the database', () => {
       configSources,
       ids: { nextId: () => globalThis.crypto.randomUUID() },
       clock: { nowIso: () => at },
+      crossBorder: null,
       ksef: {
         environment: 'production',
         credentials: createEffectiveKsefCredentialResolver(configSources, crypto),
@@ -268,6 +269,7 @@ describe('organization invoicing over the database', () => {
         ids: { nextId: () => 'id-dispatch' },
         clock: { nowIso: () => '2026-12-18T11:00:00.000Z' },
         retry: { baseMs: 1000, capMs: 60_000, jitter: () => 0 },
+        logger: { warn: () => undefined },
       });
       expect(dispatched).toMatchObject({ ok: true, value: { processed: true } });
       const [waitingJob] = await db.select().from(ksefSubmissionJobs)

@@ -22,12 +22,14 @@ import {
   TableHead,
   TableRow,
   TextField,
+  Tooltip,
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router';
 
 import {
+  isReservedRedirectPath,
   normalizeRedirectPath,
   headingIds,
   TENANT_REDIRECT_PAGE_SIZE,
@@ -477,6 +479,11 @@ export const RedirectsPanel = () => {
                     <Stack useFlexGap spacing="0.35rem" sx={{ alignItems: 'flex-start' }}>
                       <PathText title={redirect.fromPath} aria-label={redirect.fromPath}>{shortenedPath(redirect.fromPath)}</PathText>
                       {redirect.locked ? <Chip size="small" label={t.redirects.locked} /> : null}
+                      {isReservedRedirectPath(redirect.fromPath) ? (
+                        <Tooltip title={t.redirects.sourceConflictHint} describeChild>
+                          <Chip size="small" color="warning" label={t.redirects.sourceConflict} />
+                        </Tooltip>
+                      ) : null}
                     </Stack>
                   </TableCell>
                   <TableCell>

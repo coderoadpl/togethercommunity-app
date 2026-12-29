@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { ImpersonationView } from '#core/domain/index.js';
 
 import { actions } from '../../api.js';
+import { useSurfaceLink } from '../../host-surfaces.js';
 
 export type ViewerKind = 'pending' | 'anonymous' | 'member';
 
@@ -13,6 +14,11 @@ export const useImpersonation = (): ImpersonationView | null =>
 export const useCanOpenStudio = (): boolean => {
   const tenant = useQuery(actions.me).data?.tenant ?? null;
   return tenant !== null && tenant.staffRole !== null;
+};
+
+export const useStudioLink = (path = '/panel'): string | null => {
+  const surfaceLink = useSurfaceLink();
+  return useCanOpenStudio() ? surfaceLink(path) : null;
 };
 
 /**

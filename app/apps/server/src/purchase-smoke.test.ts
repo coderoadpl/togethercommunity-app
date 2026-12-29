@@ -14,6 +14,7 @@ import type { PurchaseSmokeDeps } from '#core/server/usecases/purchase-smoke.js'
 import { buildApp } from './app.js';
 import { createDeps } from './composition.js';
 import { envSchema } from './env.js';
+import { INTERNAL_ROUTE_PATTERN } from './internal-route-source.js';
 import { purchaseSmokeRoutes } from './purchase-smoke-routes.js';
 import { shopCatalogRoutes } from './shop-catalog-routes.js';
 import { shopOrderRoutes } from './shop-order-routes.js';
@@ -471,9 +472,11 @@ it('enumerates the mounted application surface and authorizes exactly the two cl
     ['/*', 'middleware:telemetry'],
     ['/api/*', 'middleware:shop-key-switch'],
     ['/*', 'middleware:body-limit'],
+    [INTERNAL_ROUTE_PATTERN, 'middleware:unproxied-internal-routes'],
     ['/*', 'middleware:sign-in-timing'],
     ['/*', 'middleware:public-rate-limit'],
     ['/api/*', 'middleware:route-existence'],
+    ['/api/*', 'middleware:host-class'],
     [API_PATHS.memberProductDownload, 'middleware:member-download-navigation'],
     ['/api/*', 'middleware:request-origin'],
     [API_PATHS.operatorTenantProvision, 'middleware:operator-secret'],
@@ -488,6 +491,7 @@ it('enumerates the mounted application surface and authorizes exactly the two cl
     [API_PATHS.publicOffer, 'middleware:public-cors'],
     [API_PATHS.getPublicSalesLink, 'middleware:public-cors'],
     [API_PATHS.publicNavigation, 'middleware:public-cors'],
+    [API_PATHS.publicSurfaces, 'middleware:public-cors'],
     [API_PATHS.publicCourseStructure, 'middleware:public-cors'],
     [API_PATHS.publicSpaceFeed, 'middleware:public-cors'],
     [API_PATHS.publicSpaceThread, 'middleware:public-cors'],
@@ -502,6 +506,7 @@ it('enumerates the mounted application surface and authorizes exactly the two cl
     [API_PATHS.checkoutSession, 'middleware:public-cors'],
     [API_PATHS.authConfig, 'middleware:public-cors'],
     [API_PATHS.authResolve, 'middleware:tenant-cors'],
+    ['/api/*', 'middleware:storable-query'],
     ['/api/*', 'middleware:session-identity'],
     ['/api/*', 'handler:auth-or-not-found'],
     ['/*', 'middleware:tenant-redirect'],

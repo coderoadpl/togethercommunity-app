@@ -15,12 +15,15 @@ and `LANG=C` alone do not override them. Empty coupon validity fields must show
 `dd/mm/yyyy, --:--`; an `mm/dd/yyyy` placeholder with an AM/PM field indicates
 native locale drift, not a changing default date.
 
-The catalogue currently covers 250 captures in Shadcn, including the contact
-detail screen and KSeF invoice preview at desktop and mobile widths. Shadcn is
+The catalogue currently covers 300 captures in Shadcn, including the contact
+detail screen, KSeF invoice preview and running or unchecked subscription refund
+dialogs at desktop and mobile widths. Shadcn is
 the maintained base theme described in the [Storybook reference](storybook.md#supported-scope). Other themes and synthetic
 states remain available for review without separate committed PNG baselines.
 
 Lesson player captures derive long text in the page story from the unchanged recorded fixture and show the full page, including the centred reading preview, its control, and the discussion below it at desktop and both mobile widths.
+
+The `lesson-long-module` capture derives two long modules from the same recorded fixture and opens the lesson in the dark scheme with the course tree scrolled to the active lesson, in the desktop rail and the mobile program sheet. Its settled step fails when the pinned module header leaves a row visible above it or cut below it, when the header is translucent, when the active lesson or a keyboard-focused row is hidden by it, or when scrolling the tree scrolls the document.
 
 ## Rasterization pin
 
@@ -36,6 +39,24 @@ stop when `msaa_is_slow_2` is missing, so a browser version that drops or
 renames the workaround fails the job instead of comparing on an unpinned path.
 `measurements.json` records `driverBugWorkarounds` and `featureStatus`
 alongside `browserVersion`.
+
+## Monospace font pin
+
+Elements that the browser styles with the bare `monospace` keyword (`code`,
+`kbd`, `pre`, `samp`, `textarea`, `tt`) have no font of their own when the
+application sets none. On macOS two settings compete for that keyword: Chrome's
+preference is Menlo, and the browser library replaces it with Courier once per
+page. When Chrome applies its preferences again after that, Menlo returns for
+the rest of the page. The demo account line of `login--shadcn--mobile`, the
+first capture of its browser context, was rendered in Menlo this way in one of
+55 CI runs of one day, against a Courier golden.
+
+The Storybook capture therefore names Courier for these elements in every
+viewport capture, right after navigation. The rule has zero specificity, so any
+font the application sets still wins. Full-page captures are not pinned: their
+document-sized screenshot always makes Chrome apply its preferences again, so
+they end in Menlo on every run and their goldens show Menlo. The pin changes no
+golden.
 
 ## Storybook
 
@@ -102,10 +123,17 @@ story must finish its fixture calls and queries before capture; fonts and
 image decoding also settle, every attached child frame showing an `http` or
 `https` document finishes loading within 20 seconds or fails the capture (a
 frame that detaches during the wait is skipped, and nothing is retried), then a
-paint is requested in it and awaited for at most two seconds without failing
-the capture (Chrome does not run animation frames in a hidden cross-origin
-frame, so a paint cannot always be confirmed), and
-data grids finish sizing their content to their measured rows before screenshots.
+paint is requested in it. A frame that will appear in the capture has 20 seconds
+to confirm that paint, or the capture fails with an error that names the frame's
+URL. A frame counts as appearing when it is rendered, not hidden by visibility
+or opacity, and part of it lies inside the viewport without being clipped away;
+a full-page capture first scrolls the document to a frame outside the viewport
+and scrolls back afterwards. Any other frame is awaited for at most two seconds
+without failing the capture, because Chrome does not run animation frames in a
+hidden or off-screen cross-origin frame. After a screen's own settle step the
+frames then inside the viewport must confirm a paint again under the same
+20-second limit. Data grids also finish sizing their content to their measured
+rows before screenshots.
 Before a full-page Storybook capture, after those waits and after the screen's
 own settle step, the page is scrolled from the top down one visible height at a
 time to the bottom with a paint wait at each stop, then returned to its previous
@@ -118,24 +146,25 @@ editor left blank below the first viewport); frames taken after the pass matched
 the baselines. The pass removes that observed cause but does not make a
 differing frame impossible, so the comparison limit is unchanged and nothing is
 retried. A full-page capture of a page taller than its viewport starts at the
-document origin, awaits paint, and captures band 0 through the document screenshot
-path with a viewport-sized clip. This settles layout into the recorded geometry;
-the first band is part of the final image, not a discarded warm-up. Its size is
-validated and the page size is checked again before positioned elements are
-frozen. Later bands are scrolled into the real viewport, await paint, and use
-plain viewport screenshots. The final viewport's overlapping rows are trimmed
-before the RGBA bands are joined and encoded into one PNG. No clip extends beyond
-the viewport: those could return a content-less band under pressure.
-After band 0, visible sticky and fixed elements are temporarily pinned to their
+document origin, awaits paint, and takes one document screenshot with a
+viewport-sized clip. This settles layout into the recorded geometry; its picture
+is not used, because Chrome can drop an embedded frame that has already painted
+from a document screenshot. The page size is checked again before positioned
+elements are frozen. Every band, including band 0, is then scrolled into the real
+viewport, awaits paint, and uses a plain viewport screenshot. The final viewport's
+overlapping rows are trimmed before the RGBA bands are joined and encoded into one
+PNG. No clip extends beyond the viewport: those could return a content-less band
+under pressure.
+Before band 0, visible sticky and fixed elements are temporarily pinned to their
 rendered document positions instead of repeating them in later bands. Their CSS
 positioning and stacking contexts remain unchanged: viewport-relative insets
 are offset by the scroll distance, while sticky elements inside nested
 scrollports are untouched. Their exact inline styles and the scroll position at
-band 0 are restored afterwards, including on failure. A positioned box that
+the origin are restored afterwards, including on failure. A positioned box that
 cannot be preserved, or a document whose width differs from the viewport, fails
-with `UnsupportedCaptureLayoutError`. A band 0 of unexpected size, a later
-screenshot too small to hold its band, or a page size change after band 0 or
-after the later bands also fails. Once all bands have been
+with `UnsupportedCaptureLayoutError`. A viewport screenshot too small to hold its
+band, or a page size change after the document screenshot or after the bands also
+fails. Once all bands have been
 captured, visible content geometry is measured once; the content-less band check
 covers every band, including band 0. A band expected to contain controls, images
 or text that is uniformly the page background fails with
@@ -155,12 +184,48 @@ that bar, and repeated runs left its outlined previous-lesson button one pixel
 apart. The differences were seen only in the mobile captures, so the repaint runs
 below 900 px. The telemetry overview story repaints its whole container for the
 same reason, because repeated runs left its alert icons and rounded card corners
-in one of two antialias states. Each repaint
+in one of two antialias states. The desktop storefront settings capture
+repaints the sticky panel sidebar after its final scroll: the sidebar kept a
+raster from before the scroll, so its menu labels landed in one of several
+states for the same geometry. The desktop Studio sales grid capture repaints the
+same sidebar, because one CI run drew its menu labels one pixel higher than the
+baseline while the rest of the page matched. That page is taller than the
+viewport, so this repaint runs in the `beforeShot` step, not in the settle step:
+the raster pass and the document screenshot still scroll and resize the page
+after the settle step. `beforeShot` runs right before the first screenshot whose
+picture is used; in a banded capture that is after the document screenshot and
+before positioned elements are frozen for band 0. It is skipped when an earlier
+step of that capture has already failed, so the failing page is still
+photographed. The desktop Studio courses capture repaints the
+"New course" tile once the course covers have loaded: covers that finished in
+separate frames left the dashes on the tile's top edge in a different antialias
+state than covers that finished together. The difference was seen only in the
+desktop capture, so that repaint runs from 900 px up. Each repaint
 first waits for its target, so a selector that stops matching fails the capture
 instead of silently skipping the re-raster.
+The storefront captures reload the picture of every `<img>` element in the
+storefront document from a `data:` URL before decoding it. This includes a file
+the browser chose through `srcset` or a `<picture>` source: the step copies the
+chosen file and puts the copy in place of that candidate. The capture fails when
+a picture still shows a network address after the step, or when the copy changes
+the natural size of a picture that has `srcset` or a `<picture>` source. CSS
+backgrounds, SVG `<image>` elements and video posters are not covered. Chrome
+decodes a lossy WebP to slightly different colours, and keeps doing so for that
+loaded picture, once it has painted the picture before its response ended; a
+repaint or another `decode()` does not change that. A `data:` URL is complete
+before its first paint, so the picture always takes the route the goldens show.
 The mobile long-curriculum capture moves the pointer off the program button and
 blurs the trigger after dismissing its sheet, then asserts that it is neither
 hovered nor focused, so prior interactions cannot change its captured background.
+The four sales link offer captures wait for the open "Details and VAT" toggle
+that the story's scripted click expands, move the pointer off it and blur it,
+then assert that it is neither hovered nor focused and that no other element
+holds focus: the scripted click left the toggle focused, and CI runs that did
+not change the page captured it both with and without a focus ring.
+The redirect edit capture waits until the dialog's course and lesson selects show
+a value and its anchor select shows the lesson heading option; the dialog opens
+before the course, module and lesson queries resolve, and a capture that fired
+earlier recorded empty selects and the raw stored anchor.
 The email integration story preserves the initial font-loading sequence used
 by its recorded tab-underline measurement through `preloadFonts: false`.
 The Meta settings capture fires a window resize and waits until the autosized
@@ -199,10 +264,16 @@ per-capture counts, byte equality, fixture hashes and diagnostics to
 `out/visual/measurements.json`. CI uploads this directory as the `visual`
 artifact, whose top level holds `current/`, `diff/` and `measurements.json`,
 also when the capture fails; a job that stops before the capture step leaves
-nothing to upload. A capture whose readiness wait fails or whose screenshot is
-at or below its size floor records the reason in the `failure` field of its
-measurement, with the queries still fetching when there are any; a capture
-without such a failure has no `failure` field.
+nothing to upload. A capture whose story interaction or readiness wait fails, or
+whose screenshot is at or below its size floor, records the reason in the
+`failure` field of its measurement, with the queries still fetching when there
+are any; a capture without such a failure has no `failure` field.
+When the screenshot itself fails, the run stops with an error that names the
+capture and includes any earlier failure of its story interaction or readiness
+wait.
+Each measurement lists in `unconfirmedFramePaints` the URLs of the child frames
+whose two-second paint wait expired; the list is empty when none did.
+`visual:app` logs such a frame instead.
 Each capture log names the condition that failed the gate: `missing fixture
 calls: [...]` for calls the story made that its fixture does not hold, `fixture
 expectation issues: [...]` for the opposite problem (an unexercised expectation,
@@ -222,6 +293,37 @@ pnpm exec tsx scripts/storybook-capture.ts out/visual-debug login,lesson
 
 The optional output directory and comma-separated screen list are diagnostic
 controls. The default `pnpm run visual` always captures the full catalogue.
+
+## Story interactions
+
+A story can carry a `play` function that clicks or types its way to the state to
+capture. Storybook catches an error thrown there, writes it to the browser
+console and leaves the story as the interaction left it. The page raises no
+error, so the capture has to ask for the outcome.
+
+`.storybook/preview.tsx` sets how long an interaction waits for its element:
+`storyInteractionWaitMs` in `scripts/story-play-outcome.ts`, 20 seconds. It replaces
+the testing library's default of one second for every `findBy*` query and
+`waitFor` call in every story, and equals the 20 seconds a screen's readiness
+condition has to become visible. A `timeout` passed to a single call in a story
+still takes precedence for that call.
+
+The preview records the outcome in the `data-story-play` attribute of the
+document. After navigation the capture waits for it, for at most twice the
+interaction wait (40 seconds), before it checks the screen's own readiness.
+A failed `play` skips the readiness and settle steps, and the capture's log line
+names the story and the error, for example:
+
+```text
+panel-storage-wizard-connection--shadcn--desktop: 487474 px differ (…); byte-identical=false; Error: Story panel-storage-wizard-connection--shadcn--desktop play function failed: TestingLibraryElementError: Unable to find an element by: [data-testid="…"]; fetching queries: []; held calls: []
+```
+
+The error message is reduced to one line of at most 500 characters without the
+testing library's DOM dump. A story that never reports an outcome fails with
+`Story … did not finish rendering and playing`. Both fail the run even when the
+image matches its golden, stop `visual:update` from writing baselines, and are
+recorded in the `failure` field of the measurement. The screenshot is still
+taken, to show where the interaction stopped, and nothing is retried.
 
 ## Visual Review (local only)
 

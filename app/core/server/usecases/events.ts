@@ -230,38 +230,23 @@ export const createEvent = async (
 export const updateEvent = async (
   ctx: Ctx,
   input: unknown,
-  deps: EventsDeps,
+  deps: Pick<EventsDeps, 'events' | 'eventRsvps' | 'clock'>,
 ): Promise<Result<PublicSpaceEvent, AppError>> => {
   const staff = requireActor(ctx, 'event:write');
   if (!staff.ok) return staff;
   const parsed = updateEventInputSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid event update payload', parsed.error.flatten()));
-  const event = await deps.events.findById(staff.value.tenantId, parsed.data.eventId);
-  if (event === null || event.deletedAt !== null) return err(notFound('Event not found'));
-  const record = spaceEventSchema.safeParse({
-    ...event,
-    title: parsed.data.title ?? event.title,
-    description: parsed.data.description === undefined ? event.description : parsed.data.description,
-    startsAt: parsed.data.startsAt ?? event.startsAt,
-    endsAt: parsed.data.endsAt ?? event.endsAt,
-    location: parsed.data.location === undefined ? event.location : parsed.data.location,
-    url: parsed.data.url === undefined ? event.url : parsed.data.url,
-    liveEmbedUrl:
-      parsed.data.liveEmbedUrl === undefined ? event.liveEmbedUrl : parsed.data.liveEmbedUrl,
-    replayUrl: parsed.data.replayUrl === undefined ? event.replayUrl : parsed.data.replayUrl,
-    updatedAt: deps.clock.nowIso(),
-  });
-  if (!record.success) return err(validation('Invalid event update payload', record.error.flatten()));
-  const updated = await deps.events.update(staff.value.tenantId, record.data);
-  if (updated === null) return err(notFound('Event not found'));
-  return projectEvent(staff.value.tenantId, staff.value.userId, updated, deps);
+  const { eventId, ...change } = parsed.data;
+  const updated = await deps.events.update(staff.value.tenantId, eventId, change, deps.clock.nowIso());
+  if (!updated.ok) return updated;
+  return projectEvent(staff.value.tenantId, staff.value.userId, updated.value, deps);
 };
 
 /** Soft delete keeps RSVPs, notifications and the discussion thread resolvable. */
 export const deleteEvent = async (
   ctx: Ctx,
   input: unknown,
-  deps: EventsDeps,
+  deps: Pick<EventsDeps, 'events' | 'clock'>,
 ): Promise<Result<{ eventId: string }, AppError>> => {
   const staff = requireActor(ctx, 'event:write');
   if (!staff.ok) return staff;

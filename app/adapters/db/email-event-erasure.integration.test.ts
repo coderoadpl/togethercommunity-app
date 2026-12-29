@@ -2,7 +2,7 @@ import { orderedEmailTransports } from '#core/server/testing/email-transport-fak
 import { and, eq, isNull } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, capabilitiesForApiKey, emailEventSchema, memberTombstone, ok, type TenantApiKey } from '#core/domain/index.js';
 import { marketingSnsJsonValue, parseMarketingSesEvents, storedSnsEnvelopeSchema, type VerifiedSesEvent } from '#core/domain/marketing-sns-inbox.js';
@@ -18,6 +18,7 @@ import { createSignedSnsNotification } from '../crypto/sns-test-fixture.js';
 import { createContentHash } from '../crypto/content-hash.js';
 import { createEmailHmac } from '../crypto/email-hmac.js';
 import { repairErasedEmailEvents, lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-erasure.js';
+import { createLockWaitWatch, SESSION_DEFAULTS } from './lock-wait-test-helpers.js';
 import { createMarketingDeliveryRepos, createMarketingDeliveryTransaction } from './marketing-delivery-transactions.js';
 import { createMemberErasureRepository } from './repositories.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
@@ -37,6 +38,7 @@ const now = '2026-11-01T12:00:00.000Z';
 const address = 'private@example.test';
 const hmac = createEmailHmac(Buffer.alloc(32, 7).toString('base64'));
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 const types = ['delivered', 'bounced', 'complained', 'opened', 'clicked', 'failed', 'uncertain'] as const;
 const meta = {
   classification: 'hard', error: 'Private Person <private@example.test>',
@@ -98,6 +100,21 @@ it('scrubs linked provider payloads without a literal address and preserves anot
   expect(JSON.stringify(await rows('untouched'))).toContain('Private Person');
   const bounce = (await rows('erased')).find((row) => row.type === 'bounced');
   expect(bounce?.meta).toMatchObject({ classification: 'hard', rawProviderPayload: { bounce: { bounceType: 'Permanent', bounceSubType: 'General' } } });
+});
+
+it.each(SESSION_DEFAULTS)('repairs the events of a member erased while the repair waited, with %s as the session default', async (sessionDefault) => {
+  const tenantId = `repair-${sessionDefault.replace(' ', '-')}`;
+  await seed(tenantId);
+  const repaired = await takeAfterHolderCommits({
+    databaseUrl: database.url,
+    sessionDefault,
+    hold: async (tx) => {
+      await lockEmailEventErasure(tx, tenantId);
+      await tx.update(members).set({ deletedAt: now }).where(eq(members.id, `${tenantId}-member`));
+    },
+    take: (db) => repairErasedEmailEvents(db, tenantId, hmac, false),
+  });
+  expect(repaired.matched).toEqual(Object.fromEntries(types.map((type) => [type, 1])));
 });
 
 it('scrubs events with more marked send IDs than PostgreSQL bind parameters', async () => {

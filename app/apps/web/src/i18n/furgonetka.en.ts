@@ -21,6 +21,8 @@ export const furgonetkaEn = {
   connectDenied: 'Authorization was declined. Any existing connection was kept.',
   mapHeading: 'Checkout map key', configured: 'A map key is saved for this address.',
   recovery_required: 'Find the map client in Furgonetka and paste its key here.',
+  origin_changed: 'The checkout moved to a new address. The map stays off until you save a map key for the new checkout address.',
+  registrationRenew: 'Studio moved to a new address. Add the redirect URI above to your Furgonetka OAuth app, then connect again.',
   createMap: 'Create map key', mapKey: 'Map key for the verified checkout address', saveMap: 'Save map key',
   webhookHeading: 'Tracking notifications', webhookUrl: 'Secret webhook URL', copyWebhook: 'Copy webhook URL',
   webhookHelp: 'Paste this URL in Furgonetka under Settings → Notifications and select JSON. Keep the URL private.',

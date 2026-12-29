@@ -21,8 +21,11 @@ import {
   createTenantRepository,
   createTenantTeamRepository,
 } from './repositories.js';
+import { createSurfaceAssignmentRepository } from './surface-assignment-repository.js';
 import { account, passkey, session, tenantAdmins, tenantAuditEvents, tenants, twoFactor, user, verification } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
+
+const localSurfaceRouting = { appBaseUrl: 'http://localhost:48730', baseDomain: 'localhost', singleTenantMode: false };
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 
@@ -171,7 +174,7 @@ it('activates invitations only after invalidating pre-proof passwords, passkeys,
   expect(await addTenantAdmin({ identity: owner.value }, { email: 'invitee@example.test' }, {
     ...identityDeps,
     team,
-    appBaseUrl: 'http://localhost:48730',
+    surfaceOrigins: { ...localSurfaceRouting, tenantDomains: identityDeps.tenantDomains, surfaceAssignments: createSurfaceAssignmentRepository(database.db) },
   })).toEqual({ ok: true, value: { status: 'invitation_sent' } });
   expect(await team.list('acme')).toContainEqual(expect.objectContaining({
     userId: 'invitee', name: null, role: 'admin', status: 'invited',
@@ -334,7 +337,8 @@ it('preserves the password and sessions on email verification and activates invi
   }, tenantRequest, identityDeps);
   if (!owner.ok) throw new Error('Owner identity could not be resolved');
   expect(await addTenantAdmin({ identity: owner.value }, { email }, {
-    ...identityDeps, team, appBaseUrl: 'http://localhost:48730',
+    ...identityDeps, team,
+    surfaceOrigins: { ...localSurfaceRouting, tenantDomains: identityDeps.tenantDomains, surfaceAssignments: createSurfaceAssignmentRepository(database.db) },
   })).toEqual({ ok: true, value: { status: 'invitation_sent' } });
   expect(await team.list('akademia')).toContainEqual(expect.objectContaining({
     userId: registrant.userId, role: 'admin', status: 'invited',

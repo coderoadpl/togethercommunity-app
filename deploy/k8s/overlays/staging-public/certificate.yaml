@@ -1,0 +1,18 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: together-app-tls
+  namespace: together
+  labels:
+    app.kubernetes.io/name: together-app
+    app.kubernetes.io/part-of: together
+spec:
+  secretName: together-app-tls
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: letsencrypt
+  dnsNames:
+    - base-domain
+    - acme.base-domain
+    - start.base-domain

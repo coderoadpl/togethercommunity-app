@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { Identity, StaffGrantSource, StaffRole, TenantAuditEventInput, TenantTeamMember, TenantTeamOrganization } from '#core/domain/index.js';
 
-import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
+import { NO_CUSTOM_DOMAIN, SURFACE_SCENARIOS, type SurfaceScenario } from '../testing/surface-origin-fakes.js';
 
 import { addTenantAdmin, listTenantTeam, removeTenantAdmin, type TenantTeamDeps } from './tenant-team.js';
 
@@ -33,7 +33,7 @@ const holding: TenantTeamOrganization = {
   members: [{ userId: 'org-admin', email: 'org-admin@acme.test', name: 'Org admin', role: 'admin', source: 'organization' }],
 };
 
-const harness = () => {
+const harness = (routing: SurfaceScenario = NO_CUSTOM_DOMAIN) => {
   const members: TenantTeamMember[] = [
     { userId: 'owner-1', email: 'owner@acme.test', name: 'Owner', role: 'owner', status: 'active' },
     { userId: 'admin-1', email: 'admin@acme.test', name: null, role: 'admin', status: 'active' },
@@ -80,10 +80,7 @@ const harness = () => {
     tenants: { findSettings: async () => null },
     ids: { nextId: () => 'id-1' },
     clock: { nowIso: () => '2026-10-13T12:00:00.000Z' },
-    tenantDomains: createInMemoryTenantDomainRepository(),
-    appBaseUrl: 'https://app.together.test',
-    baseDomain: 'together.test',
-    singleTenantMode: false,
+    surfaceOrigins: routing.origins('tenant-1', { appBaseUrl: 'https://app.together.test', baseDomain: 'together.test', singleTenantMode: false }),
   };
   const linkOrganization = (value: TenantTeamOrganization) => { organization = value; };
   return { deps, members, audit, ensured, requestMagicLink, linkOrganization };
@@ -142,14 +139,20 @@ describe('tenant team', () => {
     });
   });
 
-  it('uses the verified custom domain for the sign-in email', async () => {
-    const h = harness();
-    h.deps.tenantDomains = createInMemoryTenantDomainRepository([
-      tenantDomainFixture({ id: 'domain-1', tenantId: 'tenant-1', domain: 'community.acme.test', verified: true }),
-    ]);
+  it.each(SURFACE_SCENARIOS)('sends the invitation to Studio with member branding: $name', async (scenario) => {
+    const h = harness(scenario);
+    h.deps.tenants.findSettings = async () => ({
+      name: 'Acme', socialLinks: [], signInNotice: { enabled: false, text: '' }, billingPortalUrl: null,
+      bunnyStreamLibraryId: null, bunnyStreamCdnHostname: null, logoUrl: '/logo.png', logoDarkUrl: null,
+      accentColor: null, accentLight: null, faviconUrl: null, ogTitle: null, ogDescription: null, ogImageUrl: null,
+      supportEmail: null, supportUrl: null, termsUrl: null, privacyUrl: null, defaultHomeSpaceId: null,
+    });
     await addTenantAdmin({ identity: identity() }, { email: 'new@acme.test' }, h.deps);
+    const studio = `https://${scenario.host('studio', 'acme.together.test')}/`;
     expect(h.requestMagicLink).toHaveBeenCalledWith(expect.objectContaining({
-      callbackURL: 'https://community.acme.test/', baseUrl: 'https://community.acme.test/',
+      callbackURL: studio,
+      baseUrl: studio,
+      branding: expect.objectContaining({ logoUrl: `https://${scenario.host('member', 'acme.together.test')}/logo.png` }),
     }));
   });
 

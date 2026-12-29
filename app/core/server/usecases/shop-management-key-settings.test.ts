@@ -86,16 +86,6 @@ const harness = () => {
         throw new Error('not used');
       },
     },
-    spaces: {
-      list: async () => [],
-      findById: async () => null,
-      findBySlug: async () => null,
-      create: async () => undefined,
-      update: async () => null,
-      setArchived: async () => null,
-      delete: async () => false,
-      stats: async () => new Map(),
-    },
     products: { bumpContentVersion: async () => undefined },
     personalisationMaxBytes: 1024,
   };
@@ -161,6 +151,20 @@ describe('shop management key settings allow-list', () => {
     })).toMatchObject(forbidden);
     expect(await updateTenantSettings(keyCtx, { logoUrl: null }, h.deps, {
       shopManagementKeyGrant: { operation: 'shop-settings:branding-asset-upload', fields: ['logoUrl'] },
+    })).toMatchObject(forbidden);
+    expect(h.writes).toEqual([]);
+  });
+
+  it('refuses a key ctx the storefront setting even with the settings write scope', async () => {
+    expect(Object.keys(SHOP_MANAGEMENT_KEY_SETTINGS_FIELDS)).not.toContain('storefront');
+    expect(shopManagementKeyMayWriteSetting('storefront')).toBe(false);
+    const h = harness();
+    const storefront = { mode: 'external' as const, externalOrigin: 'https://shop.example.test' };
+    expect(await updateTenantSettings(keyCtx, { storefront }, h.deps, {
+      shopManagementKeyGrant: { operation: 'shop-settings:update', fields: ['storefront'] },
+    })).toMatchObject(forbidden);
+    expect(await updateTenantSettings(keyCtx, { name: 'Renamed', storefront }, h.deps, {
+      shopManagementKeyGrant: { operation: 'shop-settings:update', fields: ['name'] },
     })).toMatchObject(forbidden);
     expect(h.writes).toEqual([]);
   });

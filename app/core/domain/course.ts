@@ -385,11 +385,20 @@ const courseStructureLessonSchema = z.object({
 
 export type CourseStructureLesson = z.infer<typeof courseStructureLessonSchema>;
 
+const lessonCountSchema = z.number().int().nonnegative();
+
+export const previewLessonCounts = (lessons: readonly Pick<CourseStructureLesson, 'lessonId' | 'isPreview'>[]) => ({
+  lessonCount: lessons.length,
+  previewLessonCount: lessons.filter((lesson) => lesson.isPreview === true).length,
+});
+
 const courseStructureChapterSchema = z.object({
   id: z.string(),
   name: z.string(),
   accessStatus: accessStatusSchema,
   completionStatus: completionStatusSchema,
+  lessonCount: lessonCountSchema.optional(),
+  previewLessonCount: lessonCountSchema.optional(),
   lessons: z.array(courseStructureLessonSchema),
 });
 
@@ -400,10 +409,18 @@ const courseStructureModuleSchema = z.object({
   name: z.string(),
   accessStatus: accessStatusSchema,
   completionStatus: completionStatusSchema,
+  lessonCount: lessonCountSchema.optional(),
+  previewLessonCount: lessonCountSchema.optional(),
   chapters: z.array(courseStructureChapterSchema),
 });
 
 export type CourseStructureModule = z.infer<typeof courseStructureModuleSchema>;
+
+const completeLessonCounts = <T extends { lessonCount?: number | undefined; previewLessonCount?: number | undefined }>(row: T, lessons: readonly CourseStructureLesson[]) => ({
+  ...row,
+  lessonCount: row.lessonCount ?? lessons.length,
+  previewLessonCount: row.previewLessonCount ?? (lessons.every((lesson) => lesson.isPreview !== undefined) ? previewLessonCounts(lessons).previewLessonCount : undefined),
+});
 
 export const courseStructureWithAccessSchema = z.object({
   offer: z.object({
@@ -423,7 +440,13 @@ export const courseStructureWithAccessSchema = z.object({
   accessStatus: accessStatusSchema,
   completionStatus: completionStatusSchema,
   modules: z.array(courseStructureModuleSchema),
-});
+}).transform((structure) => structure.offer === undefined ? {
+  ...structure,
+  modules: structure.modules.map((module) => completeLessonCounts({
+    ...module,
+    chapters: module.chapters.map((chapter) => completeLessonCounts(chapter, chapter.lessons)),
+  }, module.chapters.flatMap((chapter) => chapter.lessons))),
+} : structure);
 
 export type CourseStructureWithAccess = z.infer<typeof courseStructureWithAccessSchema>;
 

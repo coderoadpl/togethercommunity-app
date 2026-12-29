@@ -62,6 +62,13 @@ describe('contact campaign lifecycle authorization', () => {
     expect(await scheduleMarketingContactCampaign(ctx, { campaignId: 'campaign', sendAt: deps.clock.nowIso() }, deps)).toMatchObject({ ok: true });
     expect(deps.contactCampaigns.schedule).toHaveBeenCalledExactlyOnceWith('tenant-a', { campaignId: 'campaign', sendAt: deps.clock.nowIso(), asOf: deps.clock.nowIso() });
   });
+  it.each(['tenant', 'campaign'] as const)('rejects a supplied campaign read with a mismatched %s before scheduling', async (mismatch) => {
+    const stored = { ...draft(), audienceVersion: 2 as const, audience };
+    const deps = fixture(stored);
+    const read = { ...stored, ...(mismatch === 'tenant' ? { tenantId: 'tenant-b' } : { id: 'another-campaign' }) };
+    expect(await scheduleMarketingContactCampaign(marketingContactCtx(), { campaignId: stored.id, sendAt: deps.clock.nowIso() }, deps, read)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(deps.contactCampaigns.schedule).not.toHaveBeenCalled();
+  });
   it('schedules legacy overlapping audiences after normalizing include lists', async () => {
     const stored = { ...audience, includeLists: ['keep', 'overlap'], excludeLists: ['overlap'] };
     const deps = fixture({ ...draft(), audienceVersion: 2, audience: stored });

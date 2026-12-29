@@ -56,8 +56,10 @@ export const listMemberTimeline = async (
   const member = await deps.members.findById(tenantId.value, input.memberId);
   if (member === null) return err(notFound('Member was not found'));
 
-  const events: MemberTimelineSourceEvent[] = await (deps.memberEvents.listForTimeline?.(tenantId.value, member.id)
+  const stored = await (deps.memberEvents.listForTimeline?.(tenantId.value, member.id)
     ?? deps.memberEvents.listForMember(tenantId.value, member.id));
+  const events: MemberTimelineSourceEvent[] = stored.filter((event) =>
+    event.type !== 'subscription-cancellation-requested' && event.type !== 'subscription-cancellation-result');
   const productIds = events.flatMap((event) => {
     const productId = productIdFor(event);
     return productId === null ? [] : [productId];

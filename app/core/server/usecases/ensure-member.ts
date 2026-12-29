@@ -1,4 +1,4 @@
-import { appError, err, normalizeEmail, ok, type AppError, type Member, type Result } from '#core/domain/index.js';
+import { appError, err, forbidden, normalizeEmail, ok, type AppError, type Member, type Result } from '#core/domain/index.js';
 
 import type { AuthPort, Clock, IdGenerator, MemberRepository } from '../ports.js';
 import { requireLiveMember } from './member-status.js';
@@ -21,7 +21,7 @@ export const ensureMember = async (
   email: string,
   deps: MemberProvisioningDeps,
   displayName?: string | null,
-  options: { requireNew?: boolean } = {},
+  options: { requireNew?: boolean; requireExisting?: boolean } = {},
 ): Promise<Result<Member, AppError>> => {
   const normalizedEmail = normalizeEmail(email);
   const existing = await deps.members.findByEmail(tenantId, normalizedEmail);
@@ -30,6 +30,7 @@ export const ensureMember = async (
     const live = requireLiveMember(existing, existing.id);
     return live.ok ? duplicateMember() : live;
   }
+  if (options.requireExisting) return err(forbidden('This purchase cannot create a member'));
 
   const { userId } = await deps.authPort.ensureUser(normalizedEmail);
   const member: Member = {

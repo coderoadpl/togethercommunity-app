@@ -34,6 +34,21 @@ export const lockNotAvailable = (cause: unknown): boolean => pgError(cause)?.['c
 
 export const deadlockDetected = (cause: unknown): boolean => pgError(cause)?.['code'] === '40P01';
 
+export const serializationFailure = (cause: unknown): boolean => pgError(cause)?.['code'] === '40001';
+
+const CONCURRENT_SESSION_CODES: ReadonlySet<unknown> = new Set(['40001', '40P01', '55P03']);
+const LONGEST_CAUSE_CHAIN = 10;
+
+export const endedByConcurrentSession = (error: unknown): boolean => {
+  let link = error;
+  for (let depth = 0; depth < LONGEST_CAUSE_CHAIN; depth += 1) {
+    if (typeof link !== 'object' || link === null) return false;
+    if (CONCURRENT_SESSION_CODES.has(Reflect.get(link, 'code'))) return true;
+    link = Reflect.get(link, 'cause');
+  }
+  return false;
+};
+
 export const undefinedRelation = (cause: unknown): boolean => {
   const code = pgError(cause)?.['code'];
   return code === '42P01' || code === '3F000';

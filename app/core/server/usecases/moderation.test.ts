@@ -388,7 +388,6 @@ const makeDeps = (
       findById: async () => null,
       findByIds: async () => [],
       create: async () => undefined,
-      update: async () => null,
       delete: async () => false,
     },
     modules: {
@@ -396,7 +395,6 @@ const makeDeps = (
       findById: async () => null,
       findByIds: async () => [],
       create: async () => undefined,
-      update: async () => null,
       delete: async () => false,
     },
     lessons: {
@@ -406,7 +404,6 @@ const makeDeps = (
       findById: async () => null,
       findByIds: async () => [],
       create: async () => undefined,
-      update: async () => null,
       delete: async () => false,
     },
     tenantAccess: {

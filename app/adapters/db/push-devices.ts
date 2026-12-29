@@ -60,7 +60,7 @@ export const createPushDeviceRepository = (db: Db): PushDeviceRepository => ({
       .limit(maxPerUserTenant);
     await tx.delete(pushDevices).where(and(owned, notInArray(pushDevices.token, newest)));
     return 'registered';
-  }),
+  }, { isolationLevel: 'read committed' }),
   removeForUser: async (userId, token) => {
     await db.delete(pushDevices).where(and(eq(pushDevices.token, token), eq(pushDevices.userId, userId)));
   },

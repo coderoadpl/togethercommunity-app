@@ -6,6 +6,7 @@ import type { MarketingOutboxRepository, MarketingUncertainScope, MarketingUncer
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
+import { createTenantSesSettingsRepository, nextRunNumber } from './marketing-repositories.js';
 import { campaignSends, campaigns, emailEvents, marketingOutbox, marketingSnsInbox, tenants } from './schema.js';
 
 const iso = (value: string | null): string | null => value === null ? null : new Date(value).toISOString();
@@ -97,7 +98,7 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
     await db.transaction(async (tx) => {
       await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
       await tx.insert(marketingOutbox).values(marketingOutboxSchema.parse({ ...row, tenantId }));
-    });
+    }, { isolationLevel: 'read committed' });
   },
   claim: async (tenantId, input) => db.transaction(async (tx) => {
     const [row] = await tx.select().from(marketingOutbox).where(and(
@@ -110,22 +111,27 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
       lockedBy: input.workerId, lockedUntil: input.lockedUntil, claimVersion: row.claimVersion + 1,
     }).where(and(eq(marketingOutbox.tenantId, tenantId), eq(marketingOutbox.id, row.id))).returning();
     return claimed === undefined ? null : parse(claimed);
-  }),
-  save: async (tenantId, row) => (await db.update(marketingOutbox).set({ ...marketingOutboxSchema.parse(row), tenantId }).where(and(
+  }, { isolationLevel: 'read committed' }),
+  save: async (tenantId, row) => db.transaction(async (tx) => (await tx.update(marketingOutbox).set({ ...marketingOutboxSchema.parse(row), tenantId }).where(and(
     eq(marketingOutbox.tenantId, tenantId), eq(marketingOutbox.id, row.id), eq(marketingOutbox.claimVersion, row.claimVersion),
-  )).returning({ id: marketingOutbox.id })).length > 0,
+  )).returning({ id: marketingOutbox.id })).length > 0, { isolationLevel: 'read committed' }),
   recoverExpired: async (tenantId, now) => db.transaction(async (tx) => {
+    const expired = await tx.select({ id: marketingOutbox.id }).from(marketingOutbox)
+      .where(and(eq(marketingOutbox.tenantId, tenantId), eq(marketingOutbox.status, 'dispatching'), lte(marketingOutbox.lockedUntil, now)))
+      .for('update', { skipLocked: true });
+    if (expired.length === 0) return 0;
     const rows = await tx.update(marketingOutbox).set({
       status: 'uncertain', lockedBy: null, lockedUntil: null, updatedAt: now, uncertainAt: now, uncertainCause: 'lease_expired',
       claimVersion: sql`${marketingOutbox.claimVersion} + 1`, lastError: 'Worker lease expired after dispatch began',
-    }).where(and(eq(marketingOutbox.tenantId, tenantId), eq(marketingOutbox.status, 'dispatching'), lte(marketingOutbox.lockedUntil, now))).returning();
+    }).where(and(eq(marketingOutbox.tenantId, tenantId), inArray(marketingOutbox.id, expired.map(({ id }) => id)))).returning();
     for (const row of rows) await tx.insert(emailEvents).values({
       id: `${row.id}:uncertain:${String(row.claimVersion)}`, tenantId, mailKind: 'marketing', refId: row.campaignSendId,
       type: 'uncertain', meta: { error: row.lastError ?? 'Worker lease expired after dispatch began', cause: 'lease_expired' }, occurredAt: now, createdAt: now,
     });
     return rows.length;
-  }),
+  }, { isolationLevel: 'read committed' }),
   expireUncertain: async (tenantId, input) => db.transaction(async (tx) => {
+    await lockEmailEventErasure(tx, tenantId);
     const due = await tx.select({ id: marketingOutbox.id }).from(marketingOutbox).where(and(
       eq(marketingOutbox.tenantId, tenantId), eq(marketingOutbox.status, 'uncertain'),
       sql`coalesce(${marketingOutbox.uncertainAt}, ${marketingOutbox.updatedAt}) <= ${input.cutoff}`,
@@ -146,7 +152,7 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
       meta: { error: 'acceptance_unconfirmed', resolution: 'expired' }, occurredAt: input.now, createdAt: input.now,
     })));
     return closed.length;
-  }),
+  }, { isolationLevel: 'read committed' }),
   listTenantIds: async (input) => (await db.select({ tenantId: marketingOutbox.tenantId }).from(marketingOutbox)
     .groupBy(marketingOutbox.tenantId).having(input?.uncertainBefore === undefined
       ? sql`bool_or(${marketingOutbox.status} IN ('pending', 'retry', 'dispatching'))`
@@ -178,18 +184,18 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
       }).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, send.campaignId)));
     }
     await tx.insert(emailEvents).values(event);
-  }),
+  }, { isolationLevel: 'read committed' }),
   uncertainSummary: async (tenantId, campaignId, input) => summarize(db, tenantId, campaignId, input),
   markNotSent: async (tenantId, campaignId, input) => db.transaction(async (tx) => {
     await lockEmailEventErasure(tx, tenantId);
-    const open = await countOpen(tx, tenantId, campaignId);
-    if (open === 0) return err('none_eligible');
-    if (open !== input.expectedCount) return err('count_mismatch');
-    const picked = await tx.select({ id: marketingOutbox.id }).from(marketingOutbox).innerJoin(campaignSends, sendJoin)
+    const open = await tx.select({ id: marketingOutbox.id }).from(marketingOutbox).innerJoin(campaignSends, sendJoin)
       .where(and(campaignRows(tenantId, campaignId), eq(marketingOutbox.status, 'uncertain')))
-      .orderBy(asc(marketingOutbox.uncertainAt), asc(marketingOutbox.id)).limit(OPERATOR_BATCH)
-      .for('update', { of: marketingOutbox, skipLocked: true });
-    const closed = picked.length === 0 ? [] : await tx.update(marketingOutbox).set({
+      .orderBy(asc(marketingOutbox.uncertainAt), asc(marketingOutbox.id))
+      .for('update', { of: marketingOutbox });
+    if (open.length === 0) return err('none_eligible');
+    if (open.length !== input.expectedCount) return err('count_mismatch');
+    const picked = open.slice(0, OPERATOR_BATCH);
+    const closed = await tx.update(marketingOutbox).set({
       status: 'failed', resolution: 'operator_not_sent', resolvedAt: input.now, resolvedBy: input.actor, lastError: 'operator_not_sent',
       claimVersion: sql`${marketingOutbox.claimVersion} + 1`, lockedBy: null, lockedUntil: null, updatedAt: input.now,
     }).where(and(eq(marketingOutbox.tenantId, tenantId), inArray(marketingOutbox.id, picked.map((row) => row.id)), eq(marketingOutbox.status, 'uncertain')))
@@ -205,10 +211,15 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
       })));
     }
     return ok({ affected: closed.length, remaining: await countOpen(tx, tenantId, campaignId) });
-  }),
+  }, { isolationLevel: 'read committed' }),
   retryUncertain: async (tenantId, campaignId, input) => db.transaction(async (tx) => {
+    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
     await lockEmailEventErasure(tx, tenantId);
-    const summary = await summarize(tx, tenantId, campaignId, input);
+    const settings = await createTenantSesSettingsRepository(tx).findByTenant(tenantId);
+    const stillConfirmed = settings !== null && settings.snsSubscriptionConfirmedAt !== null;
+    const summary = await summarize(tx, tenantId, campaignId, {
+      ...input, subscriptionConfirmed: input.subscriptionConfirmed && stillConfirmed,
+    });
     const gate = marketingUncertainRetryGate(summary);
     if (gate !== null) return err(gate);
     if (summary.retryEligible !== input.expectedCount) return err('count_mismatch');
@@ -231,11 +242,12 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
       failed: sql`greatest(${campaigns.failed} - ${reopened}, 0)`,
       status: sql`case when ${campaigns.status} = 'finished' then 'running' else ${campaigns.status} end`,
       finishedAt: sql`case when ${campaigns.status} = 'finished' then null else ${campaigns.finishedAt} end`,
+      runNumber: sql`case when ${campaigns.status} = 'finished' then ${nextRunNumber} else ${campaigns.runNumber} end`,
     }).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId)));
     await insertEvents(tx, retried.map((row) => ({
       id: `${row.id}:operator-retry:${String(row.claimVersion)}`, tenantId, mailKind: 'marketing', refId: row.campaignSendId, type: 'retried',
       meta: { error: 'operator_retry', actor: input.actor }, occurredAt: input.now, createdAt: input.now,
     })));
     return ok({ affected: retried.length, remaining: await countOpen(tx, tenantId, campaignId) });
-  }),
+  }, { isolationLevel: 'read committed' }),
 });

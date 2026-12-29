@@ -17,17 +17,128 @@ host as the relying party. Non-local authentication origins are HTTPS-only. HTTP
 for `localhost` and its subdomains, and boot rejects an HTTP `APP_BASE_URL`
 outside local development.
 
-Passkey registration and sign-in accept the configured platform origin and
-origins trusted explicitly for the request. On a host one label under the base
-domain, they also accept that host's own origin at the configured scheme and
-port when an existing workspace wildcard already covers it. A wildcard does
-not make other workspace origins eligible for that ceremony. The added entry
-comes from the host of the request being served, not the `Origin` header or the
-origin the credential reports. A verified custom domain's own origin is trusted
-explicitly; no workspace origin is synthesized for that request. WebAuthn
-verifies the relying-party ID as well as the origin, so a credential for the
-shared base-domain relying party cannot be used for a custom domain's relying
-party, or the other way around.
+The relying party of a passkey request comes from the host of the request
+being served, never from a client value. The platform host and hosts one label
+under the base domain get the shared base-domain relying party by the
+base-domain rule. Any other host gets a relying party only when the workspace
+domain lookup resolves it to a verified custom domain of an active workspace
+and that domain is an account host, one that serves Studio or the Member area
+(see [Surface assignments](custom-domains.md#surface-assignments)); that domain
+is then its own relying party. The domain lookup runs on each passkey request,
+so removing a domain or suspending its workspace reaches passkey requests at
+once. Whether the domain serves an account surface comes from the per-process
+surface cache described under [Account host origins](#account-host-origins).
+A ceremony on a custom domain also needs that domain's own origin in the
+trusted-origin list, which reads the same cache. Any
+other host — a pending or failing domain, a public host, a domain of an
+inactive workspace, a deeper subdomain or an unrelated host — gets no relying
+party: in the sign-in adapter the passkey registration and sign-in ceremonies
+and the passkey list answer `403` with `PASSKEY_UNAVAILABLE_ON_HOST`. On a
+public host a request never gets that far: at the application boundary every
+`/api/auth/*` path is an account route, which answers `404` there before the
+adapter runs (see [API host classes](#api-host-classes)). The application's
+request-origin check also runs before the sign-in adapter and refuses a
+state-changing request from a host and origin it does not admit with its own
+`403` and `forbidden` code, so on a removed custom domain verifying a
+registration or a sign-in, renaming and deleting never reach the sign-in
+adapter. Renaming and deleting a passkey are not scoped to a relying party;
+they act on one of the signed-in member's own passkeys by its ID on any host
+the application admits. Deleting, like registering, also needs a signed proof
+cookie that the password check sets for five minutes, and every passkey change
+is refused in an impersonated view.
+
+Passkey registration and sign-in check the origin together with the relying
+party. On the shared relying party they accept the configured platform origin
+and origins trusted explicitly for the request that fall inside the base
+domain. On a host one label under the base domain, they also accept that host's
+own origin at the configured scheme and port when an existing workspace
+wildcard already covers it. A wildcard does not make other workspace origins
+eligible for that ceremony. The added entry comes from the host of the request
+being served, not the `Origin` header or the origin the credential reports. On
+a custom domain only that domain's own trusted origin is accepted; the platform
+origin and other workspace origins are not. This narrowing applies only to the
+origins a passkey ceremony expects in the credential; the general origin check
+of auth requests uses the unchanged trusted-origin list on every route.
+
+Each passkey records the relying party it was registered under (`rp_id`).
+Registration excludes, and sign-in offers, only passkeys of the current
+relying party, and a sign-in that presents a passkey of another relying party
+answers `401` with `PASSKEY_NOT_FOUND` before any verification. Passkeys
+registered before the column existed have no recorded relying party; WebAuthn
+still binds each of them to the relying party it was created for, and its
+first successful sign-in records that relying party. A new passkey is stored
+with its relying party in the same insert that creates it; a registration
+whose request has no relying party stores nothing.
+
+A custom domain's relying party also accepts only passkeys registered while
+its current domain record existed: a passkey whose creation time is earlier
+than the creation time of the verified domain record serving the host, or
+unknown, is treated like a passkey of another relying party. Removing a domain
+deletes its record, and adding the domain again, by the same workspace or by
+another one, creates a new record, so a passkey registered under the earlier
+record never signs in again, and never signs in to a workspace that verifies
+the domain after another workspace removed it. Members register a new passkey
+on that host instead. When this rule is first deployed, it stops every passkey
+on a custom domain whose creation time is earlier than the creation time of
+that domain's current record, both after a domain was removed and added again
+and where a domain record's creation time was written later than the record
+really came into being; such a member signs in another way and registers a new
+passkey on that host.
+
+When a custom domain is removed, its record loses its verification through a
+change made outside the application, the domain no longer serves Studio or the
+Member area, or its workspace becomes inactive, the passkeys registered under it keep that relying party and cannot
+sign anyone in, because no host serves that relying party. A passkey that no
+host can use any more stays in its holder's passkey list on every host that
+serves the list, marked as no longer working; deleting it is the only action
+the Security panel offers for it. The list holds at most 100 passkeys of an
+account, the page size the sign-in library applies when it reads them in no
+defined order, and the marking applies to those rows only; a member with more
+passkeys sees further ones after removing listed ones. The list shows a
+passkey of a relying party that another host can still use only on that
+host. If the same domain record
+becomes a verified account host of an active workspace again, its passkeys work
+again; a domain that was removed and added again keeps its earlier passkeys
+unusable, as described above.
+
+A passkey without a recorded relying party is never marked as no longer
+working, even when it was registered on a custom domain that has since been
+removed. The platform host and hosts one label under the base domain list it
+as working, and its holder can delete it there after a fresh password check.
+The host of a verified custom domain that is an account host of an active
+workspace lists it as working only when its creation time is not earlier than the creation time of
+that host's domain record, and does not list it otherwise. A host without a
+relying party, such as the removed domain itself, serves no list.
+
+A custom domain serves only the surfaces assigned to it, as listed in
+[Surfaces a host serves](custom-domains.md#surfaces-a-host-serves). When the
+request reaches the server, a public host, one that serves neither Studio nor
+the Member area, answers `/panel` and paths below it, including encoded and
+mixed-case forms, with `404` and no `Location` header, so the answer does not
+reveal or link to the Studio address. On legacy Vercel deployments only the
+paths that `app/vercel.json` forwards reach the server; for other paths, `/panel`
+among them, the web app answers there instead of this rule. Dot segments that
+the URL itself resolves (`/panel/../legal`, `/panel/%2e%2e/legal`) are resolved
+first. The path is then percent-decoded up to three times, with `\` read as `/`;
+a path that still holds a `..` segment, for example through an encoded
+separator (`/panel/..%2Flegal`, `/panel/..%5Clegal`) or a doubly encoded dot
+segment (`/panel/%252E%252E/x`), answers `404` on every host. A run of escapes
+that is not valid UTF-8, such as `%FF`, keeps its escapes above `%7F` as written
+while the rest of the path is still decoded, so `/%70anel/%FF` belongs to
+Studio. A document on a host that does not serve it is redirected only to an origin resolved from the workspace's own
+surface assignments, with the request path appended to that origin. While the latest scheduled check of
+the Studio override host failed, the platform subdomain
+[serves Studio itself](custom-domains.md#recover-studio-when-its-address-breaks)
+instead of redirecting, or instead of the `404` it answers as a public host when
+the Member area has its own domain too; sign-in, sessions and capabilities there are the ones the
+platform subdomain always has, no other host changes what it serves, and the
+check never changes a domain's verified state. During such a failure the anonymous
+surface map of the platform subdomain lists `studio` among its surfaces, but
+still leaves the Studio address out if it does so while Studio is reachable.
+Studio reads the failing address from the surface assignments,
+`GET /api/tenant/surfaces`, which require `tenant:domain:read`. These
+redirects and `404` answers carry `Cache-Control: no-store`. API routes are
+outside this rule.
 
 An ordinary sign-up or resend verification link carrying an account ID is
 refused if that ID does not match the account holding the address when the link
@@ -46,6 +157,12 @@ and `revokeMyOtherAccountSessions` in `apps/server/src/internal-app.ts`). Those
 routes revoke the stored sessions through `revokeSessions` in
 `adapters/auth/create-auth.ts` and do not send an expiry cookie; that behaviour
 is unchanged.
+
+On every API route, a path or query parameter that decodes to a NUL, which
+PostgreSQL cannot store, keeps the text `%00`: permission checks run as for any
+other value, then the route answers as for any unknown value. A list cursor or
+tag list that a route decodes again, and a course, lesson, module or coupon id on
+a shop management route, is refused with `400` instead.
 
 ## Session tokens and browsers
 
@@ -148,10 +265,11 @@ exemption and no exemption based on a credential-shaped header alone.
 
 For cookie-authorized operations, `Origin` must be an exact HTTP(S) origin from
 the request target's trust set: the configured application/platform origin,
-the target tenant's generated subdomain, and all its currently verified custom
-domains, including canonical and noncanonical aliases. Scheme and effective port
-matter. Domain verification is read on each decision, without a stale allowlist
-cache. Host routing takes precedence over `X-Tenant`; an unknown host cannot
+the target tenant's generated subdomain, and its verified custom domains that
+are account hosts (see [Account host origins](#account-host-origins)). Scheme
+and effective port matter. Domain verification is read on each decision,
+without a stale allowlist cache; only which verified domain is an account host
+comes from the surface cache. Host routing takes precedence over `X-Tenant`; an unknown host cannot
 become trusted by supplying that header. Account/authentication endpoints on the
 platform host do not expand their trust set using a tenant header. A configured
 application, platform or deployment authentication host that does not resolve to
@@ -190,9 +308,10 @@ Better Auth browser mutations, including sign-in, password recovery, passkeys an
 two-factor challenges, remain protected even when a bearer header is supplied.
 CLI authentication POSTs already send their canonical API Origin, including
 provisional two-factor cookie requests. Better Auth's own CSRF and callback
-validation remain enabled; its broad trusted-origins list is not the tenant trust
-set. Safe OAuth/magic-link GET callbacks retain their protocol validation. A new
-POST callback needs an individually reviewed protocol exception, not a wildcard.
+validation remain enabled; its trusted-origins list, which keeps the configured
+base-domain wildcards, is not the tenant trust set. Safe OAuth/magic-link GET
+callbacks retain their protocol validation. A new POST callback needs an
+individually reviewed protocol exception, not a wildcard.
 
 Guest checkout and survey submissions that carry no credentials, or credentials
 that resolve to no signed-in user, pass the guard from any origin, including a
@@ -216,6 +335,333 @@ act with the cookie while the page is open, but apart from the remaining gaps
 listed in [Session tokens and browsers](#session-tokens-and-browsers) it cannot
 read the session token from auth responses or take a stored Google ID token to
 mint a new session.
+
+### Account host origins
+
+An **account host** of a workspace is a verified custom domain whose surface set
+contains Studio or the Member area; a public host (see
+[API host classes](#api-host-classes)) is not one. In a workspace without
+surface assignments every verified custom domain is an account host, as before
+surface assignments existed. A pending domain, a domain of another workspace and
+an unregistered sibling subdomain are never account hosts, even when the
+browser treats them as the same site.
+
+The request origin check above, the sign-in library's trusted origins and the
+passkey host check all take the surface assignments from the one per-process
+surface cache that the host-class guard uses. They differ in where the verified
+domains come from:
+
+- The trust set of the request origin check contains the platform origins, the
+  workspace's generated subdomain and its account hosts. The check reads the
+  workspace's verified custom domains from the database on each decision and
+  uses the cached assignments only to decide which of them are account hosts.
+  It refuses the origin
+  of a public host of the same workspace, including a checkout return origin,
+  of a sibling subdomain that is not an account host, of another workspace's
+  domain and of a pending domain. The same trust set applies to every
+  origin-checked route class (`account`, `checkout` and `any`): a public host
+  is never in it, so a request that needs an allowed origin and targets a public
+  host is refused. On a public host the host-class guard has already removed
+  the cookie, so guest checkout passes as a request without credentials.
+- The trusted origins of the sign-in library are computed for each request from
+  the request host: the configured origins and the account hosts of the
+  workspace that host resolves to; a host that resolves to no workspace gets
+  the configured origins only, and `X-Tenant` does not change the result.
+  Without a request (server-side calls) the list is the configured origins.
+  The account hosts in the list come from the surface cache, verified domains
+  included.
+- A custom domain gets a passkey relying party only when it is an account host.
+  The domain lookup runs on each request; whether the domain serves an account
+  surface comes from the surface cache.
+
+When a lookup fails, each of the three refuses, adds no origin, and the next
+request reads again. How the refusal reaches the client differs by path:
+
+- The request origin check rejects when either the domain list or the surface
+  assignments cannot be read, and the request ends in `500` through the server
+  error seam, or in a retryable `503` for a lock error on a request that is safe
+  to repeat ([Answers to lock errors](data-atomicity.md#answers-to-lock-errors)).
+- When the trusted-origin list cannot be computed as the sign-in handler
+  starts, the handler rejects and the request also ends in `500` through the
+  server error seam.
+- The passkey host check and the sign-in library's own origin check run inside
+  the library's router. A failure there ends in the router's own `500`
+  response, which does not pass through the server error seam; no passkey
+  challenge, credential or session cookie is issued.
+
+Only a session holding `tenant:settings:write` (the workspace owner) changes
+surface assignments; the [Surfaces card](custom-domains.md#surfaces-card) in
+Studio shows other staff a read-only view and the routes refuse them with
+`forbidden`. When a change moves Studio off the host in the browser, the card
+leaves with a full document navigation to the new Studio origin, which comes
+from the workspace's own verified domains as listed by the routing view; no
+session or token travels with it, so the owner signs in again there.
+
+Session cookies stay host-only on every verified custom domain (no `Domain`
+attribute). That decision reads only whether the host is a verified custom
+domain and does not depend on surface assignments. The base domain and its
+workspace subdomains never reach this lookup. Any other host that is not a verified custom domain is
+looked up again on every request, because a negative answer is never kept, so
+every sign-in request that reaches the sign-in adapter on a domain after its
+verification gets a host-only cookie. A positive answer is kept per process for up to five seconds:
+after a removal or an unverification the cookie decision can stay host-only for
+up to five seconds, while the passkey host check that follows it reads the
+domain again and refuses at once.
+
+Stated limits: the surface cache keeps a workspace's verified domains and
+assignments for up to 60 seconds per process. The process that commits a
+verification, a removal or an assignment change clears its entry at once.
+For the request origin check, whether a domain is verified is never cached: in
+every process, the origin of a removed or no longer verified domain is refused
+on the next request. What another process can keep for up to 60 seconds is
+which verified domain is an account host: after an assignment change it can
+keep accepting the origin of a host that has just become public, and keep
+refusing the origin of a host that has just become an account host. The sign-in
+library's trusted origins also take the verified domains from the cache, so
+another process keeps trusting the origin of a removed domain on the
+workspace's other hosts for up to 60 seconds. The passkey host check refuses a
+removed domain at once. A request to a domain verified in another process does
+not reach it when this process's surface cache entry for the workspace was
+filled before the verification: that entry has no row for the domain, so the
+host class guard answers `404` for every `/api/auth/*` path there for as long as
+the entry lives, up to 60 seconds. A process that holds no entry for the
+workspace reads the domains and assignments on that request and treats the
+domain like the committing process. A host that has just become public stays an account host for the host
+class guard and the passkey host check for up to 60 seconds. A direct database change outside the
+application has the same windows in every process.
+
+In the first moments after a verification, the process that commits it serves
+the domain on the next request when the domain is an account host, that is when
+its surface set contains Studio or the Member area: sign-in and passkeys work
+there, its origin is trusted for sign-in and every session cookie it sets there
+is host-only. When the surface set contains neither, the domain is a public host
+and that process answers `404` at the application boundary for every
+`/api/auth/*` path on it, as on every public host. Another process whose
+surface cache entry for the workspace was filled before the verification
+answers `404` at the application boundary for every `/api/auth/*` path on the
+domain, passkey ceremonies and sign-in included, for as long as that entry
+lives, up to 60 seconds, and issues no session cookie there in that time; after
+that it behaves like the committing process. A process that holds no entry for
+the workspace reads the domains and assignments on the first request and
+behaves like the committing process at once.
+In every process, the request origin check accepts the domain's origin on a
+request to another account host of the workspace as soon as the assignments in
+the process's surface cache make the domain an account host.
+
+## Unverified custom-domain reservations
+
+A new custom-domain attachment without proof is eligible for expiry 14 days
+after creation. A final ownership check in the selected provider mode can preserve
+it; an unavailable check defers cleanup. Ambiguous provider-verified flags from
+older releases are preserved conservatively, not treated as fresh proof for new
+attachments. A new attachment reclaims an expired name atomically under the old workspace and
+domain locks, with removal evidence in the old workspace; the scheduled check
+also removes at most 25 expired reservations per run. A domain with a successful
+ownership proof, including TXT ownership without working HTTP routing, never
+expires under this rule. Pending names remain excluded from host routing,
+sign-in origins, passkey relying parties, surface assignments and certificate
+admission. Re-adding a DNS name creates a new attachment and token. Neither a
+stale verification nor expiry can change a replacement attachment. The refusal
+for a name still held reveals neither its holder nor its deadline.
+See [Pending reservations expire](custom-domains.md#pending-reservations-expire)
+for the audit, cache and rolling-release behaviour.
+
+## API host classes
+
+Every `/api/*` registration with a concrete method has a declared host class
+in `apps/server/src/route-host-class.ts`. All-method registrations under
+`/api/` are limited to the mounts named there (`ALL_METHOD_API_MOUNTS`): the
+middleware mounts and the terminal fallback that serves the sign-in paths and
+the unknown-route answer. The fallback's sign-in paths, every path under
+`/api/auth/`, are classified by that prefix as `account`. Building the
+application throws, in the same way as for an unsafe route without an origin
+policy, when a registration with a concrete method has no class, when a class
+is declared for a route that is not registered, when an all-method registration
+under `/api/` is not a named mount and when a named mount is not registered.
+The [route table](route-table.md) lists the class of each route.
+
+| Class | Answers on | Routes |
+| --- | --- | --- |
+| `any` | Every host | Public reads, the public checkout routes, survey submission, the marketing signup submission and its preflight, the e-mail change confirmation, the free lesson reader, health, and the machine-key routes under `/api/m2m/` and `/api/reports/` |
+| `checkout` | Hosts that serve Checkout | Direct sales-link checkout, the analytics consent decision, the [test purchase link](#test-purchases-on-a-separate-checkout-host) exchange |
+| `account` | Account hosts | Every path under `/api/auth/`, every session route, sign-in discovery (`/api/public/auth-config`, `/api/public/auth-resolve`), terms consent, workspace creation |
+| `platform` | Every host | Provider webhooks, `/api/internal/*` operator and scheduler routes, local development routes |
+
+Provider webhooks and scheduler calls keep the addresses they were issued with:
+Stripe and SES addresses on the platform host or platform subdomain, ShipX and
+Furgonetka addresses on the canonical origin, which can be a custom domain, and
+scheduler calls on the deployment or cluster host. They authenticate with a
+signature, a path token or a secret, never with a session.
+
+The host class guard (`apps/server/src/host-class-guard.ts`) decides every
+`/api/*` request that reaches it, before the origin guard, impersonation,
+identity resolution and every handler. Five checks are registered before it
+and run in this order: the sign-in provider boundary (`/api/oauth2/*` and the
+sign-in client routes), the shop management keys switch, the body-size limit,
+the public rate limiter and the unknown-route check. Their answers, for example
+the rate limiter's `429` or the body-size refusal, come first on every host, so
+the `404` of this section is the answer to a request those checks admit. When
+it resolves the host, it uses the `Host` header and the `x-tenant` header with
+the same function as every route (`resolveTenant`); the next paragraph says
+when it resolves the host. A verified custom domain resolves from `Host`
+alone, so `x-tenant` cannot change its class. The guard never reads
+`X-Forwarded-Host` or `Forwarded`.
+
+The guard resolves the host for every `account` and `checkout` route (a route
+without a declared class counts as `account`). For an `any` or `platform` route
+it resolves the host only when the request carries a header it would remove on
+a public host (`Cookie`, and for an `any` route also `Authorization`), or, after
+the handler, when the response sets `Set-Cookie` or `set-auth-token`. For every
+other request the guard makes no lookup. A liveness request of
+`GET /api/health/live` that carries `Cookie` or `Authorization` is resolved
+like any other; the [liveness probe](kubernetes.md#probes) sends neither.
+
+A **public host** is a verified custom domain whose surface set (see
+[Surface assignments](custom-domains.md#surface-assignments)) contains neither
+Studio nor the Member area. The surface set decides the API class only on a
+verified custom domain. The platform host, a platform subdomain, a host
+resolved through `x-tenant` or in single-tenant mode, and a host that resolves
+to no workspace (an unknown host, a pending domain, an inactive workspace)
+answer every API class whatever the surface map lists for them, also when every
+surface has its own domain: the surface map's list for the platform subdomain
+describes documents, not API routes. A host that resolves to no workspace is
+then handled by the route as before. A workspace without surface assignments
+has no public host, so its routes answer as before on every host.
+
+On a public host:
+
+- an `account` route and every path under `/api/auth/` answer `404` with the
+  same body as a path that matches no route; the eight `/api/oauth2/*` routes
+  instead answer their own `404` with `OAuth endpoint not found` on every host
+  except the issuer host, because that check runs before the guard, and the
+  four platform sign-in client routes also require the issuer host, whether
+  the provider is on or off; the two workspace activation routes answer the
+  same way while the provider is off;
+- the request reaches every other route without its `Cookie` header, so the
+  session cookie, the impersonation cookie and the staff checkout test-mode
+  cookie are not seen, and every route that is not `platform` also loses its
+  `Authorization` header, a `checkout` route answered on a public host
+  included, so a bearer session is not seen; optional-session routes run as
+  anonymous; on a host whose surface set contains Checkout, the
+  [test-purchase marker](#test-purchases-on-a-separate-checkout-host) is the
+  one cookie that stays;
+- a `platform` route keeps `Authorization` for operator and scheduler secrets,
+  and every route keeps `x-api-key`, so tenant API keys, shop management keys,
+  application keys and the purchase smoke key work as on other hosts; because
+  the browser credentials are already removed, their refusal of a request that
+  also carries a cookie or `Authorization` does not apply there;
+- the response, an error answer included, leaves without `Set-Cookie` and
+  `set-auth-token`, except the test-purchase marker's own `Set-Cookie` on a
+  host whose surface set contains Checkout.
+
+A `checkout` route answers the same `404` on a verified custom domain whose
+surface set does not contain Checkout. On a verified custom domain whose surface
+set contains Studio or the member area but not Checkout, only the test-purchase
+marker is removed, from the request's `Cookie` header and, as its own
+`Set-Cookie`, from the response, and every other credential is kept in both
+directions.
+
+When the surface lookup fails, an `account` or `checkout` route answers `500`
+(or the retryable `503` of [Answers to lock errors](data-atomicity.md#answers-to-lock-errors))
+and never reaches its handler. An `any` or `platform` route that needs the
+lookup is then handled as on a public host, so health checks and webhooks keep
+answering.
+
+The guard reads the same per-process surface cache as the surface map
+([Surface assignments](custom-domains.md#surface-assignments)). After an
+assignment change, a verification or a removal, the process that commits it
+sees the new host classes at once; other processes see them within 60 seconds.
+In another process, a domain verified after that process filled its cache
+entry is a public host until the entry expires.
+
+### Test purchases on a separate Checkout host
+
+When Studio and Checkout are on different hosts, the staff test-mode cookie,
+which belongs only to the host where it was set, never reaches the Checkout
+host. The staff session reaches it only where it is valid there: a session
+signed in on a platform host of a multi-tenant installation is scoped to the
+platform's base domain and also
+reaches a Checkout host that is the workspace's platform subdomain, a session
+signed in on a verified custom domain is host-only, and a custom domain that
+serves Checkout without Studio or the member area receives no cookie but the
+test-purchase marker. Where the staff session reaches the Checkout host, a
+staff test-mode cookie set on that host decides the mode before the marker. A staff member starts a
+test purchase from the product editor instead. The `account` route
+`POST /api/checkout/test-purchase-token` requires a signed-in owner or admin
+with `product:write`, refuses impersonation and every key, and mints a random
+256-bit token only where the Checkout host the workspace resolves differs from
+the Studio host the request arrived on; on a shared host, and for a request
+whose `Host` is missing or unreadable, it refuses with a `validation` error,
+and on a shared host the product editor offers no **Test purchase** button.
+The token is bound to the workspace, to the name of the Checkout host the
+workspace resolves at that moment and to the minting account. Like any
+same-origin session write, the request must come from the Studio page's own
+origin: a request whose `Origin` is not the host it arrived on is refused with
+the origin guard's `403`, whatever its credential. A verified bearer session
+without an `Origin` still mints. The token is valid for 10
+minutes and can be redeemed once. The database stores only its SHA-256 digest;
+the plain value appears in no log line, telemetry attribute or error text.
+
+The token travels in the URL fragment of the Checkout link
+(`#test_purchase_token=…`). Browsers never send a fragment to a server, so the
+token does not reach access logs, the edge, the `Referer` header or analytics.
+The web app removes the token from the address bar and history when it starts,
+before error telemetry and the router read the address, and the checkout page
+then sends it once, in the JSON body of a same-origin
+`POST /api/public/checkout/test-purchase`. A request body is acceptable for the
+same reason as a password form: it is encrypted in transit and request bodies
+are not logged.
+
+The exchange route is a `checkout` route, rate-limited like the other public
+writes, and requires an `Origin` equal to the request host. It marks the row
+redeemed in one conditional database update, so of two concurrent exchanges
+exactly one succeeds. An expired, used, unknown, malformed, other-workspace or
+other-host token and a cross-origin request all get the same `404` answer.
+
+A successful exchange sets the test-purchase marker: an encrypted, host-only
+cookie (`__Host-together_checkout_test` over HTTPS) that is `HttpOnly`,
+`SameSite=Strict` and `Path=/`, has no `Domain` and lasts one hour. It names the
+workspace, the host and the minting account and grants payment test mode for
+that workspace's checkout on that host and nothing else: it is not a session
+and signs nobody in. Every use checks again that the minting account still holds
+a staff grant. The marker and the staff test-mode cookie are both cleared when a redirect
+test checkout session is created; for an inline payment form it stays until the test payment is
+confirmed as paid, and otherwise it lapses after its hour. Without a valid marker a public host always
+runs live mode; a live purchase neither needs nor accepts the token, and a
+token cannot turn a live checkout into a test one by itself. Where Studio and
+Checkout share a host, the staff switch works as before and needs no token.
+A marker can still sit on such a host, for example one set before the
+workspace moved Checkout onto the Studio host; turning the switch off clears
+the marker too, so selecting live runs live. Every single-product, sales-link
+and cart checkout request of the web app names the mode the page displays
+(`expectedMode`); a server that resolves another mode refuses it with
+`Checkout mode changed` and creates no session, and the page reads the mode
+again. This also holds after the browser's Back button: the redirect test
+session cleared the marker, so a page restored in test mode is refused instead
+of opening a live session. A server whose cart request schema predates the field
+refuses a cart request that names it, so during a rolling deploy from such a
+release, or after a rollback to it, a cart page of the newer release gets a
+validation error and starts no payment until a retry reaches a newer server or
+a reload brings the older page. The server still accepts a request that names no
+mode.
+Stored tokens are removed by the scheduled purge one day after they expire.
+
+### Absolute links between surfaces
+
+The web app builds an absolute link to another surface only from the origin the
+server published for that surface in `GET /api/public/surfaces`, never from user
+input, a query parameter or the page's own host. The helper accepts only a path
+that starts with one `/` followed by neither `/` nor a backslash and that holds
+no tab or line break, which browsers strip from a URL before they read it, and
+it keeps the result only when its origin equals the published origin. A public host is never
+given a Studio origin, so it can link to no Studio address
+([Links between surfaces](custom-domains.md#links-between-surfaces)).
+
+The address of an external storefront is workspace data. The server publishes it
+only when it is an `https` origin whose host no other workspace has registered,
+and the web app puts it in a link only after the web-address filter of the
+storefront pages, which accepts `http` and `https` addresses and drops any other
+scheme.
 
 ## Account and delivery boundaries
 
@@ -253,6 +699,23 @@ Caddy proxy overwrites `X-Forwarded-For` and uses `x-forwarded-for`; other
 proxies must overwrite the selected header. Vercel uses the platform-written
 `x-vercel-forwarded-for` header. Missing, malformed, and multi-hop configured
 values are not treated as client addresses and emit one diagnostic per process.
+
+A non-production deployment reachable without an access wall in front of it
+sets `DEPLOYMENT_EXPOSURE=public`. Seeding and the demo reseeds then refuse, the
+platform data reset is not composed, and the smoke-tenant reseed requires
+configured non-demo passwords, deletes the password credential of every seeded
+account that still accepts the shared demo password, ends the sessions of
+seeded accounts and refuses if any seeded account still accepts it. The staging
+publication command refuses to apply its public Ingress unless a read-only
+count in each app pod finds no seeded account accepting the shared demo
+password. Becoming public does not end existing sessions: they end at sign-out
+or revocation, or when seven days pass without a renewal
+(`AUTH_POLICY.sessionExpiresInSeconds` in `adapters/auth/create-auth.ts`), and
+use renews them. The smoke-tenant reseed ends the sessions of seeded accounts at
+once, so the operator runs one before the first publication. With
+`INTERNAL_ROUTES=unproxied-only`, `/api/internal/*` answers 404 to every request
+carrying the configured proxy header, so operator routes stay reachable only
+around the proxy, for example through a port-forward.
 
 Unauthenticated write routes carry their own PostgreSQL fixed-window limiter in
 `rate_limit_buckets`: checkout session creation, sales-link checkout, coupon
@@ -319,6 +782,23 @@ owner can set a password through the e-mailed reset flow and enroll new
 authenticators. Invitation activation errors are logged without blocking
 sign-in.
 
+A magic link is consumed before the user is looked up or created and before the
+session is written. When one of those steps fails with an infrastructure error
+(not a refusal), the same unexpired link is stored again so the buyer can retry
+it; a failed restore is logged with `reason=restore_failed` and only the name
+and code of the error. Once the session exists, the link stays consumed. The
+address comparisons under the account lock are refusals: when one finds that the
+account moved to another address or no longer exists, the answer redirects with
+`error=INVALID_TOKEN` and the link stays consumed; see
+[the transaction guide](data-atomicity.md).
+
+A zero-value checkout never reaches the payment provider, so nothing would
+redeliver its completion. The checkout stores the synthetic event before it
+records the order and redelivers it with the same event id on the retry
+schedule of the stored event, for at most 8 attempts; see
+[the payments guide](payments.md#terms-acceptance-on-the-together-checkout-page).
+Once the stored event is final, the buyer e-mail is removed from it.
+
 Each endpoint has separate IP and normalized email-hash buckets: production
 defaults are 60 requests per minute per IP and 10 per 10 minutes per email,
 with magic links limited to 5 per 10 minutes per email. Existing public auth
@@ -375,6 +855,9 @@ not depend on which matching entry takes precedence: the catch-all excludes
 entry below lists `status=success` under `missing`. All other header entries
 retain the baseline policy, except the checkout form entries below.
 
+On Kubernetes, Node answers these documents and its policy stands: the generated
+edge rules add a content security policy only to an answer that has none.
+
 Checkout form documents — `/checkout/<productRef>` and the hosted cart page
 `/checkout/cart/pay` without `status=success`, `/offer/<slug>?checkout=together`
 and `/offer/<slug>?status=cancelled` — add
@@ -386,7 +869,11 @@ of that change: each document keeps its base value, `'self' https:` on
 `'self' https://*.sentry.io` on `/offer/*` server responses. On a
 server-rendered `/offer/*` form document the map may therefore fail to reach
 InPost's API; the buyer then enters the locker code in the typed input, which
-the delivery step always offers. The page injects the map script and stylesheet only
+the delivery step always offers. On Kubernetes the same possibility covers the
+form documents that the Checkout host serves for `checkout=together` and
+`status=cancelled`: Node answers them, so they carry the server's `connect-src`
+and not the static hosting value. Whether that value stops the map has not been
+verified. The page injects the map script and stylesheet only
 when the workspace has a Geowidget token, the buyer has chosen a parcel locker
 option and opened the parcel locker picker, the checkout runs in live mode and the viewer holds no staff session
 (owner or admin) for the workspace (owner decision 2026-11-05), so the map code
@@ -400,9 +887,177 @@ For the InPost map no other directive changes: `connect-src` and
 unchanged. Enabling the Furgonetka provider does not add any CSP source or
 serve a buyer map key. Checkout still verifies typed Furgonetka pickup-point
 codes through the server. See [the separate map proposal](shop.md#furgonetka-points-map).
+The inline payment form is available only in local development and automated
+tests. On the same three checkout form document kinds, the server middleware
+conditionally lists `https://js.stripe.com` and `https://*.js.stripe.com` in
+`script-src`, `https://api.stripe.com` in `connect-src`, and `https://js.stripe.com`,
+`https://*.js.stripe.com` and `https://hooks.stripe.com` in `frame-src`, only when
+`STRIPE_ELEMENTS_ENABLED=true`. No other directive or document changes. The flag
+defaults to false; environment validation refuses true everywhere else:
+`NODE_ENV` must not be `production` and `APP_ENV` must be unset, empty or `development`.
+With it off, every document keeps its existing policy, including the parcel-locker
+map allowance. Static hosting headers and the default policies in the generated
+edge routes list no Stripe origin. The edge keeps a policy that the server sent.
+Regression tests cover the flag and document scope as well as both static policy
+files. No owner approval of these origins for any deployment is recorded.
+Enabling the form on any deployment requires a separate change that links the
+owner's recorded approval and accepts the residual base-domain session-cookie
+exposure described in `app/CLAUDE.md`.
+The page requests Stripe.js only when the local/test server enables the inline form,
+the workspace has a verified publishable key and the buyer has submitted a
+payable order; once requested, leaving the document becomes a full document
+navigation. When a policy blocks Stripe.js, the page offers hosted checkout in
+its place. For the limits of that fallback, see
+[the inline payment form](payments.md#inline-payment-form).
 Static headers cannot resolve tenant settings, test mode or cookie consent.
 Their script allowance does not load either library: the client still requires a
 configured ID, a live success return and the consent rule before loading.
+
+Storefront documents — the shop pages, the sales-link page, the storefront not-found page and
+`/brand.css` that the server renders while the [built-in
+storefront](shop.md#built-in-storefront) is on — replace the whole policy
+instead of extending it:
+`default-src 'self'; script-src 'self' 'nonce-<nonce>'; style-src 'self' 'nonce-<nonce>'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self' <Checkout origin>; frame-ancestors 'none'`.
+Two redirects (302) to the Checkout origin carry the same policy: the
+`/offer/<slug>` one that a Storefront host without Checkout answers with for
+`status=success` and `status=cancelled`, and the one that answers "Buy now" on the
+product page.
+No third-party source of any kind is listed, no `data:` or `https:` scheme is
+allowed, and the only address outside the document's own origin is the
+workspace's Checkout origin as a form target. The pages carry no
+inline style attribute and no event handler; their only inline stylesheet
+carries the request nonce. Only the product page and the cart carry an executable
+script, one inline element with the same nonce, which on the product page stands
+beside its structured data block: it contains no workspace data, requests only
+`/p/<slug>` and `/cart` addresses and `GET /api/public/offer` of its own origin,
+writes what the offer answers as text and never executes scripts from
+the page it loads. The offer state it compares with is public offer data in escaped
+data attributes. The cart in the browser's local storage is untrusted input. The
+script keeps only lines whose product id is a UUID and whose quantity is within the
+limits of the hosted cart, and sends them to `/cart`. The server parses them again
+with the hosted cart's own rule, renders the products from the public offer with
+HTML escaping, and builds the checkout and return addresses from the workspace's
+own origins. The return address of a buyer on another host of the workspace
+names that host in the `host` parameter of `/cart` on the Storefront origin.
+`/cart` answers the parameter with a redirect (302) only when it names another
+host that serves this workspace's storefront according to its domains and
+surface assignments, which the server can hold for up to 60 seconds after a
+change, and takes the host of the target from the workspace's stored domains or
+its platform address, never from the parameter as written; any other value is
+ignored, so the parameter cannot send a buyer outside the workspace. The script
+itself opens another origin in one case: when the browser is not at the origin
+the server wrote into the page, which comes from the same stored domains or
+platform address and never from the request as written. Before it moves, it
+writes only a note to the session storage of the tab, whose key holds the path
+and query of the page. While the note is there, the tab does not move from the
+same path and query at that origin again, whatever fragment the address carries,
+and when the note cannot be kept the page does not move. The note is never
+sent anywhere and only decides whether the page moves. The cart holds no
+address, title or price, and `status` in the address of the cart only selects a
+message (for `sold_out`, together with `product`, about a line that is already in
+the cart) and, for `paid`, empties the cart of that browser when the address
+carries the id that the browser stored when the buyer last followed a checkout
+link there and the cart has not been opened since. The server makes a random id
+each time it renders the cart with a checkout link, and the return address
+carries it in `handoff`. The id belongs to the link of that one rendered cart
+page: two openings of the same link share it, and if the browser stored it and
+unless the cart was opened or another checkout link was followed in between, the
+first paid return of either empties the cart, also while the other checkout is
+still open. The script records the id of the followed link in a second local
+storage value, in place of an earlier one, compares it with `handoff` and
+removes it on every visit to `/cart` on the host that keeps the cart. When the
+browser cannot store the id, an earlier one or none stays and the paid return of
+that checkout keeps the cart, unless the earlier one is the same id. A link with
+`status=paid` alone, or with an id other than the stored one, keeps the cart,
+but like every such visit it removes the stored id, so the paid return of a
+checkout that is open at that moment then keeps the cart too, unless the link of
+that checkout is followed again after that visit. The id grants no access. The
+server keeps it as part of the return address stored with the checkout and
+decides nothing from it. The origin of that stored address is checked again when
+the paid page reads the session status: once the workspace no longer accepts it,
+the buyer gets no return link. A match proves only that this checkout link was
+followed in this browser, not that a checkout opened from it was paid. The
+product identifiers and quantities of a cart are therefore part of request
+addresses and can appear in request logs.
+
+The checkout sends a buyer back to the cart after a stock refusal only when the
+`return` parameter it was opened with, once decoded, has exactly the form the cart
+writes: `/cart` on the workspace's own Storefront origin with a non-empty `handoff`,
+alone or after a non-empty `host`. The comparison uses the parameter as received, so an
+address with a further parameter or a fragment is refused.
+The checkout builds the new address from that origin and the refused product, and
+copies nothing but the value of `host`, URL-encoded; the cart then applies the
+rule for `host` described above.
+
+The server renders the catalogue and the product page for every request, and every
+answer with a page carries a new nonce. Only the browser that asked may keep the
+answer, for 30 seconds (`Cache-Control: private, max-age=30`); a shared cache must not
+store it, so no copy with its nonce reaches a second browser that way. The browser
+reuses its own copy with the nonce of that copy. The 30 seconds are the time until it
+has to ask the server again: when the page is the same at that moment, a `304` makes
+the same copy fresh for another 30 seconds. The answer to a submitted "Buy now" form,
+the cart, the sales-link page, the not-found page and the redirects stay `no-store`.
+
+The entity tag names the copy, and the application sends a `304` for these pages
+without a policy. A browser stores the headers of a `304` over those of its copy, so a
+policy added on the way would replace the one that names the nonce of the copy and
+block its script. When the application answers for these pages without a policy, the
+Caddy edge in this repository adds its default policy, except to a `304`, so the
+browser keeps the policy its copy came with. An error the edge raises itself, such as
+a `502` when the application does not answer or a `413` for a request body that is too
+large, carries neither this policy nor the other headers of the generated rules. In a
+deployment without this edge the browser keeps the policy of its copy only while no
+other proxy adds a policy to a `304`.
+
+The "Buy now" form targets the page itself, and the server builds the address of
+the redirect to the Checkout origin from the product and the workspace's own
+origins, never from an address in the request. The storefront responses never set a cookie, also when the
+request carries a session cookie, and their content does not depend on it.
+Workspace-controlled text
+is HTML-escaped, product titles and page tags included. The exceptions are the
+description on the sales-link page, which is the sanitised Markdown the checkout
+page shows, and the description and safety warnings on the product page, which
+pass the server's HTML sanitizer.
+Each output format has one escaping function: `escapeHtml` in
+`apps/server/src/storefront-markup.ts` for markup, and `escapeXmlText` for the
+sitemap and `serializeJsonForScript` for the structured data block, both in
+`core/domain/markup-escape.ts`. The last one writes `<`, `>` and `&` as JSON
+escapes, so a value cannot close the script element; the block has the type
+`application/ld+json`, which browsers do not execute, and carries the request
+nonce. Slugs are percent-encoded in addresses. Logo, favicon, cover and product
+gallery addresses, also as preview images, are kept only
+when they are paths on the request host:
+the host name must match without regard to letter case and the port must be the
+same, where a missing port counts as 443 for the request host and an `https:`
+address and as 80 for an `http:` address. `img-src 'self'` also stops an image
+whose address redirects to another origin. Images held in the workspace's file
+storage are answered from the request host by [`/shop/images/*`](shop.md#stored-images),
+so the policy lists no storage origin. That route takes a product identifier or a
+fixed branding name, never a storage key or an address, and for a product page image
+its position in the gallery; it reads only the cover and gallery images of
+a product in the public offer of the request host's workspace and that workspace's
+own logo and favicon, within the 5 MB image limit. It serves raster types
+recognised from the file's bytes, never SVG, with `X-Content-Type-Options: nosniff`
+and the policy `default-src 'none'; frame-ancestors 'none'; sandbox`, so an image
+opened directly cannot run anything; a `304` keeps that policy. An image request
+reads at most one product, scoped to the workspace, and at most one file. The
+`storefront-image:ip` bucket allows 600 of them per five minutes and client address
+in production, the window of the checkout status read. It is spent after the
+workspace, its stored redirects and the surface that owns the path are known, only
+for a path that names an image the built-in storefront answers on that host, and
+answers `429` with `Retry-After` before a product or a file is read. A redirect and
+the not-found page of any other path under `/shop/images/` spend nothing and stay
+the same once the limit is reached. A storage failure answers without the storage
+address or key. The catalogue, the product page, the sales-link page and the
+sitemap use only fields that the public offer and public sales-link routes answer
+for the same workspace; product descriptions and safety warnings pass the
+server's HTML sanitizer, which keeps no script, style, event handler or image;
+legal, support and social links and the safety instructions link on the product
+page are kept only with an `http:` or `https:`
+scheme and are rendered as plain links; and the accent colours in
+`/brand.css` pass the same `#rrggbb` validation as the settings, falling back
+to the default accent otherwise. The checkout document policies above are
+unchanged.
 
 The platform never loads tenant-authored scripts: checkout analytics is limited
 to Google's GA4 `gtag.js` and Meta's `fbevents.js` libraries for tenant-configured
@@ -560,6 +1215,189 @@ link changes nothing, that a confirmed change signs every session out and
 notifies the old address with the new one masked, that the used link is
 refused, that the old address no longer reaches the account by password or
 magic link, and that the new address does.
+
+## Staff e-mail change and access transfer
+
+Workspace staff can point a member at another address from the member card or
+the CLI (`member change-email`, `member transfer-access`). Both routes
+(`POST /api/members/email-change`, `POST /api/members/access-transfer`) need
+the `member:email:reassign` capability, held by the workspace `owner` and
+`admin` only, with a verified e-mail address, in the same tier as banning and
+removing members. They take session credentials only and answer `404
+not_found` for a member of another workspace. Staff never change the global
+account address (`user.email`): an account can belong to several workspaces,
+and only its holder changes it, through the self-service flow above.
+
+Changing the e-mail re-points the membership. In one transaction, under the
+workspace's member lock, it locks the member row, finds or creates the account
+of the new address and moves the member's `user_id` and address to it. Data
+keyed by the member moves with it to the account of the new address: orders,
+invoices and billing snapshots, grants, member subscriptions, coupon
+redemptions, member events, download copies, course progress and the member
+profile. Data keyed by the account stays with the old account: posts, direct
+messages, notifications, blocks and reports, and consents. Marketing consents
+are read by e-mail address and stay with the old address. Re-pointing
+`user_id` fires the membership trigger, which deletes the member's sign-in
+proofs and rotates the membership's sign-in incarnation. The old account's
+sessions, passkeys and second factor are unchanged, and it keeps its other
+workspaces but has no membership here any more, so it loses member access to
+this workspace, and an application-key entitlement check of the old address
+finds no member. The new account signs in with its own credentials, and
+entitlement checks report it as signed in only after that sign-in. The change
+is refused when the new address already belongs to a member of this workspace
+(the dialog offers a transfer instead), when either account holds a staff
+seat here or is the acting staff member, and for an erased member.
+
+Accepted property: the holder of the new address is not asked to confirm.
+Staff assert that the address belongs to the same person. When an account
+with that address already exists and belongs to someone else, that person
+sees the member's orders and invoices in this workspace. Only accounts with a
+staff seat in this workspace and the acting person are refused; the account
+of a platform owner is not.
+
+A ban refuses neither action. It is stored on the member row and keeps its
+effect there: a banned member whose address changes stays banned under the
+new account, a banned receiver stays banned with the moved access, and access
+moved away from a banned member reaches the receiver without the ban.
+
+Transferring access moves every current grant of member A to member B,
+adding B as a member when nobody here uses the address. It never merges
+access: the whole transfer is refused, with nothing moved and no activity
+entry, when B holds an unexpired grant of any source in either mode for a
+product being moved, or has a subscription for one that is active, past due
+or cancelled with the paid period still running. When B has only an expired
+or revoked grant row for the product in the same mode, that row is reused
+with the moved window; a test grant is not moved onto an expired live row
+of B. Each moved grant is revoked on A as of now, keeps its window on B, gets
+the `manual` source, and records the member it was first transferred away
+from; a grant moved on again keeps that first member. Each moved grant
+appends a revoke event for A, at the next event revision of A's row, and one
+grant event for B whose payload matches the stored row: a fresh row of B
+starts at revision zero, and a reused row of B takes its window, the `manual`
+source and the origin in one write at its next revision. A stays a member. Access paid by a subscription of A that is active, past
+due or cancelled with the paid period still running is refused, because the
+subscription stays bound to A and would renew or revoke the wrong member.
+Orders stay with A, and a refund or chargeback of A's order follows the
+moved access. For each product and mode the refund covers, A's remaining
+payments are counted: every other paid or partially refunded one-time order
+of A counts once, and a subscription of A counts once while its latest order
+keeps access and its paid period is still running. The access those payments
+fund is A's own unexpired grant plus every unexpired grant of that product
+and mode that was transferred away from A, at whichever member holds it now.
+In the same payment transaction the refund revokes as many of them as exceed
+the remaining payments: moved grants before A's own grant, keeping the moved
+grants that come first in grant id order, and A's own grant only when no
+payment remains. So A keeps the access a remaining
+order pays for, and when A holds no grant of their own, a moved grant covered
+by a remaining order stays where it is. Grants of other products and grants
+that were never transferred away from A are not counted or touched.
+A transfer never records its receiver as the origin: a grant that returns
+to the member it was first moved away from holds no origin again, and the
+refund never counts a grant held by A as moved away from A. Refunds and
+transfers in a workspace take the same per-workspace transaction lock, so they
+are fully serialized: each one sees every grant the other committed. A refund
+locks the moved rows it counts and re-reads them until no more than the
+funded number remains; a re-read that still finds a grant it already revoked
+fails the payment transaction instead of retrying.
+
+Access a member obtains on their own is never revoked by a refund of another
+member's order. Only the transfer records the member a grant was first moved
+away from. These writes of the grant's window clear it: a purchase or simulated
+purchase, a manual grant, a subscription start or renewal, a provider update of
+a subscription applied to the grant, the adoption or reconciliation of a
+subscription that is active, past due or cancelled with its paid period still
+running (also when the grant already covers that period), a users import that
+changes the grant, and a legacy import that adopts the row. A revocation, a
+member erasure, the reconciliation of a subscription that backs no access any
+more, and a users import that repeats an unchanged grant keep it. A grant
+moved on after such an acquisition records the member who acquired it. Accepted
+limits, all because a member holds one grant row per product and mode: once B
+acquires the product on their own, a refund of A's order no longer removes the
+rest of the access moved from A; a users import that repeats an unchanged grant
+writes nothing and keeps the provenance; a refund of B's own order for the
+product, or the end of B's subscription for it, also ends the access moved to
+B, as it would end B's own. A transfer gives every moved grant the `manual`
+source and records only the member it was first moved away from, not how that
+member got it, so a refund counts a moved grant as access A's payments fund even when it was
+a manual grant or an import of A before the transfer: when A later buys the
+product and that order is refunded with no other payment left, the moved
+grant is revoked as well. The other way round, a grant B received from A
+counts as B's own access in the refund rule for B's orders, because B holds
+it in their one row: when B moved access paid by their own orders on to C
+before receiving A's grant, a refund of one of B's orders leaves the remaining
+payment funding the grant B holds and ends C's access. The grant B received
+from A and moved on to C keeps A as its origin, so a refund of B's own order
+does not end C's access, while a refund of A's order still does when A's
+remaining payments no longer fund it.
+
+Both actions share the lock order of the self-service address change: the
+workspace lock, then member rows, then an account row, and neither locks a
+member row after an account row. A change of address locks the member, then
+share-locks the account it found or created for the new address. A transfer
+locks the source member, then the receiving member (the member listed under
+the address, or else the member of the account that holds the address, created
+when that account has none here), and only after that share-locks the account
+when it found it by the address. An account looked up by address must still
+hold that address under the share lock, so a holder who moved it away
+meanwhile gets the request refused as a conflict instead of a member row
+with a stale address. A confirmation of the member's own address change in
+the same workspace waits for the workspace lock. One from another workspace
+locks every member row of its account before the account row, so either it
+waits on a member row the staff action holds or the staff action waits on
+one it holds; neither side holds the account while it waits for a member row.
+Whichever commits first wins: after a staff change
+the confirmation changes the account's address everywhere but no longer
+touches the re-pointed membership; after a confirmation the staff action
+sees the new address. A transfer leaves the source account in place, so a
+confirmation that waited for it still updates the source member.
+
+Both actions take an optional staff reason of at most 500 characters, which
+may not contain an address. Each writes one team activity entry
+(`member.email_changed` or `member.access_transferred`) that references the
+affected members by member id, never by address; the labels shown in the log
+are read from the members at display time. Like every other team activity
+entry, it also records the account id and e-mail address of the acting staff
+member; both stay in the entry after that person's data is erased (see
+[Member erasure](member-erasure.md)). The same transaction queues a notice
+to the old and to the new address in the transactional outbox: the old address
+sees the new one only masked, the new address sees no old one, and neither
+notice carries a link. As in the self-service flow, if either notice cannot be
+queued, the whole transaction rolls back: the membership, the grants and the
+activity log stay as they were, no notice is queued, and staff can repeat the
+action. A stored change always has both notices queued. Delivery starts only
+after the commit and can still fail: the outbox retries a failed send a limited
+number of times and then gives up, which does not undo the change, so the old
+address may not be told. The activity entry still records the actor, the time,
+the action and the member ids.
+
+## Staff subscription cancellation
+
+The account-host cancellation preview and write require verified owner/admin
+`order:refund`, a staff session and no impersonation. The write has the session
+origin policy; neither M2M subscription nor shop key scopes grant it. Reads and
+writes scope the local subscription/member/events to the resolved workspace and
+return not found for a foreign ID. Current account/role authorization precedes
+local same-key replay and is rechecked at admission. History requires
+`member:commerce:read` and never reads the provider.
+
+The preview confirmation binds target IDs, timing, source kind/reference/digest,
+mode, local/access/provider observations and the revision of ordered requests
+and results. It is not ownership evidence: the use case independently verifies
+the stored provider binding, provider ID/mode, non-conflicting metadata and the
+absence of foreign subscription/customer ownership. Missing metadata is allowed
+only with that unambiguous stored binding. An effective organization credential
+failure never falls back to a workspace key.
+
+Cancellation has independent actor/workspace rate buckets: previews 60/300 and
+writes 10/60 per minute. Same-key delivery checks immutable actor/input and
+returns the retained local answer before provider I/O; no automatic recovery or
+transaction-handler replay is enabled. Events retain stable staff IDs and keys
+after member erasure, without addresses, secrets, notes or raw provider errors.
+Public history exposes only opaque references, timing/mode/time, fixed results
+and observed dates, plus current access and historical proof. Raw payloads do
+not enter the general member timeline or telemetry. A retained erased member
+can receive this narrowly authorized billing cancellation without identity or
+access restoration. See [the full contract](staff-subscription-cancellation.md).
 
 ## Staff refunds
 
@@ -885,7 +1723,8 @@ secrets, sender fields, verified custom domain ownership and sibling domain
 non-overlap, and refuses switching in either direction with
 `email_delivery_in_progress` while a marketing campaign is `running` or any
 marketing outbox row is `pending`, `dispatching` or `retry` (serialized against
-campaign start and outbox enqueue on the workspace row lock). Switching resets
+campaign start, outbox enqueue and the operator retry of uncertain messages on
+the workspace row lock). Switching resets
 account-bound SES state (identity verification, configuration set, SNS topic and
 subscription, webhook verification, quota, sandbox flag, tracking and
 broadcasts) atomically and writes `config_source.changed` audit events to both
@@ -1786,7 +2625,8 @@ scopes on every shop key.
   not name. `POST /api/m2m/shop/settings` names exactly the fields present in
   its body, and its strict body schema is derived from that same allow-list.
   Every other use-case that needs `tenant:settings:write` (team,
-  domains, redirects, Meta Conversions API settings, telemetry store) refuses
+  domains, surface assignments, redirects, Meta Conversions API settings,
+  telemetry store) refuses
   a key ctx; owner and admin sessions are unchanged.
 
 Whoever holds a key can change that workspace's shop within its scopes and,
@@ -1945,26 +2785,98 @@ checkout, access to payment or order records, or deployment.
 ## Sign-in client secrets
 
 A sign-in client secret (`tc_sc_…`) belongs to one external application and
-one workspace. This registry does not accept it as a credential. A future
-issuer would use it to authenticate the registered application only; it would
-not grant a user session, workspace management, platform or operator access,
-or any shop, billing, or entitlement permission. The registry does not add
-a scope to any existing key or grant.
+one workspace. The registry does not accept it as a credential. The enabled
+OIDC token endpoint uses it only to authenticate an active confidential client.
+It grants no user session, workspace management, platform or operator access,
+or any shop, billing, or entitlement permission.
 
-Creation, listing, rotation, and terminal disable require a verified owner
-in their own session with a direct workspace grant. The exact deployment
-allow-list `SIGN_IN_CLIENT_HOSTS` governs creation and rotation only; it does
-not prove host control or activate a client. A return host stays reserved
-for the life of the deployment, including after disable and workspace deletion.
+Creation, listing, rotation, retirement and workspace activation steps require
+a verified owner in their own session with a direct workspace grant. The exact
+deployment allowlist `SIGN_IN_CLIENT_HOSTS` is required for creation, rotation,
+activation request, host verification, attestation and approval and for ongoing OIDC use. It does not prove
+host control or grant approval. A return host stays reserved for the life of
+the deployment, including after retirement and workspace deletion.
 
 The server generates 32 random bytes for each secret and stores only a
 versioned, domain-separated SHA-256 digest. Only the successful create and
 rotate responses contain the fresh value, with `Cache-Control: no-store`.
-A lost value is replaced by rotating, not recovered. The record stores a
-90-day expiry; rotation replaces the previous digest without overlap. Events
-hold no secret, digest, name, return address, or person identifier.
+A lost value is replaced by rotating, not recovered. The issuer enforces the
+90-day expiry and rotation replaces the previous digest without overlap.
+Activation events identify the acting user, but events do not store secrets
+or their digests.
 
-See [sign-in clients](sign-in-clients.md) for the lifecycle and limits.
+See [sign-in clients](sign-in-clients.md) for host verification, operator
+approval and terminal retirement.
+
+## Recent authentication
+
+Consent and the platform sign-in client operations accept only positive
+evidence that the current session's account authenticated recently: a signed
+`recent_authentication` cookie naming the session, the factor and the time.
+The time of session creation never counts. The cookie is written by a
+successful password, magic-link or social sign-in that creates the session, and
+by a step-up with the account password, a passkey or a TOTP code. The web
+client's password check refuses a redirected response, and registering or
+removing a passkey reuses that check for its password step, so it refuses a
+redirect too. A sign-up, an email verification or a session refresh writes
+none. For an account with 2FA, only a passkey or TOTP counts. The factor list is
+`SESSION_AUTHENTICATION_FACTORS` in `core/server/session-authentication.ts`; the
+sign-in paths that write it are `primarySignInFactor` in
+`adapters/auth/create-auth.ts`. Evidence for another session, from before the
+session was created, older than 15 minutes, or with a bad signature is
+ignored. The proof is read from the request's cookies and must name the
+session that authenticated the request. On a state-changing request that a
+verified bearer token authenticates, the origin guard removes the cookies
+first, so such a request cannot prove recent authentication; a read such as
+the pending list keeps the cookies it was sent.
+
+## OIDC provider tokens and signing keys
+
+The provider is disabled by default and serves only the canonical platform
+host when enabled. Authorization uses the browser's Together cookie session,
+requires PKCE `S256`, state and nonce, and trusts only a byte-exact registered
+redirect URI. No authorization error is sent to an unvalidated URI. The
+consent POST requires the issuer browser origin and the bound browser session.
+A request started while signed in is bound to that session and account when it
+is created; one started signed out is bound at the first consent read after
+sign-in. For an account without a verified email or active workspace access,
+reading consent returns `access_denied` without finalizing the request, and the
+POST finalizes a denial and returns the client callback with `access_denied`
+without step-up, whichever decision was submitted. An eligible account needs
+authentication within 15 minutes (or the tighter `max_age`), proven as
+described in [recent authentication](#recent-authentication). The consent SPA document has `frame-ancestors 'none'` and
+a `same-origin` referrer policy: it sends no referrer to other origins while
+preserving the issuer origin for same-origin step-up requests. The authorize
+redirect and consent API responses keep `Referrer-Policy: no-referrer`.
+The token endpoint authenticates the client before choosing its rate-limit
+budget. Failed authentication allows 5 responses per `client_id` and trusted
+source IP per minute and 30 per `client_id` across source IPs; further failures
+receive `429`. Both failure claims are atomic. These budgets limit responses,
+not the preceding credential lookup and digest verification, so a correct
+secret is accepted even after they are used up. Resistance to guessing comes
+from the secret itself: the server generates 256 random bits. A verified client
+has a separate budget of 1,000 token exchanges per minute across source IPs,
+including exchanges that return `invalid_grant`. Only verified credentials can
+charge that budget; failures do not block ordinary authenticated traffic.
+
+Codes expire after 60 seconds and are single-use; replay revokes access tokens
+issued from that code. Opaque access tokens expire after 10 minutes and are
+accepted only as header bearers at `/api/oauth2/userinfo`. They confer no
+Together session, API-key, platform, operator, workspace, shop, billing or
+entitlement authority. UserInfo rechecks the client and the user's eligibility.
+Codes and access tokens are stored as separate domain-separated digests, not
+as plaintext. Keep authorization queries, callback queries and token bodies
+out of logs. Subjects are stable within one workspace and are not internal
+user IDs. Only the agreed `openid`, `profile` and `email` claims are exposed;
+no workspace roles or entitlements are exposed.
+
+`OIDC_SIGNING_KEYS` is a fingerprinted runtime secret, independent of
+`BETTER_AUTH_SECRET` and `SECRETS_MASTER_KEY`. The first RSA key signs ID tokens
+with `RS256`; JWKS publishes public fields only, including overlap keys during
+rotation. Invalid key configuration fails startup when the provider is enabled
+without including private material in the error. See the
+[operator runbook](oidc-provider.md#generate-and-rotate-signing-keys) for
+private generation, planned overlap and compromise response.
 
 ## Public newsletter signup
 
@@ -2072,7 +2984,7 @@ The fingerprinted variables are the secrets the server environment schema reads:
 `STAGING_OPERATOR_SECRET`, `SECRET_FINGERPRINT_READ_SECRET`, `DATABASE_URL`,
 `DATABASE_URL_UNPOOLED`,
 `REALTIME_DATABASE_URL`, `DOMAIN_PROVISIONER_TOKEN`, `DOMAIN_CHECK_SECRET`, `SMTP_PASSWORD`,
-`GOOGLE_CLIENT_SECRET`, `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD`,
+`GOOGLE_CLIENT_SECRET`, `OIDC_SIGNING_KEYS`, `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD`,
 `SMOKE_PURCHASE_STRIPE_TEST_KEY` and `APNS_KEY_P8`, followed by `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which the AWS SDK
 reads for platform SES mail straight from the process environment, outside the
 schema. A test classifies every schema variable as fingerprinted or not, so a

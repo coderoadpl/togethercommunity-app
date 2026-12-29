@@ -336,6 +336,22 @@ describe('exportOrders', () => {
     expect(h.queries).toHaveLength(3);
     expect(h.queries.every((query) => query.status === 'paid' && query.pageSize === 100)).toBe(true);
   });
+
+  it('uses listAll in a single repository call when available', async () => {
+    const rows = [orderItem('o1'), orderItem('o2')];
+    const h = harness(rows);
+    const listAll = vi.fn(async () => rows);
+    h.deps.orders.listAll = listAll;
+    const result = await exportOrders(
+      { identity: identity('owner') },
+      { format: 'json', status: 'paid' },
+      h.deps,
+    );
+    expect(result.ok).toBe(true);
+    expect(listAll).toHaveBeenCalledTimes(1);
+    expect(listAll).toHaveBeenCalledWith('t1', { mode: 'live', status: 'paid' });
+    expect(h.queries).toHaveLength(0);
+  });
 });
 
 

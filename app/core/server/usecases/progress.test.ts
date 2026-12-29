@@ -137,7 +137,6 @@ const coursesRepo = (rows: Course[]): CourseRepository => ({
   findById: async (tenantId, id) => rows.find((r) => r.tenantId === tenantId && r.id === id) ?? null,
   findByIds: async (tenantId, ids) => rows.filter((r) => r.tenantId === tenantId && ids.includes(r.id)),
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 });
 
@@ -146,7 +145,6 @@ const modulesRepo = (rows: CourseModule[]): CourseModuleRepository => ({
   findById: async (tenantId, id) => rows.find((r) => r.tenantId === tenantId && r.id === id) ?? null,
   findByIds: async (tenantId, ids) => rows.filter((r) => r.tenantId === tenantId && ids.includes(r.id)),
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 });
 

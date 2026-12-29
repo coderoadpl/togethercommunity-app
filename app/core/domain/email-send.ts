@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { emailEventMailKindSchema } from './email-event.js';
 import { ERROR_CODES } from './errors.js';
 import { normalizeEmail } from './email.js';
+import { storableText } from './storable-text.js';
 
 const emailSendSourceKindSchema = z.enum([
   'auth-magic-link',
@@ -54,6 +55,7 @@ const emailSendCursorSchema = z.string().min(1).superRefine((value, ctx) => {
       || !emailEventMailKindSchema.safeParse(parts[1]).success
       || !z.string().datetime().safeParse(decodeURIComponent(parts[0] ?? '')).success
       || decodeURIComponent(parts[2] ?? '').length === 0
+      || !storableText(decodeURIComponent(value))
     ) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Invalid e-mail send cursor' });
     }

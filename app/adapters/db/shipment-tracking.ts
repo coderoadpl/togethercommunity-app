@@ -52,7 +52,7 @@ export const createShipmentTrackingRepository = (db: Db): ShipmentTrackingReposi
     await tx.select({ id: orderShipments.id }).from(orderShipments)
       .where(and(eq(orderShipments.tenantId, event.tenantId), eq(orderShipments.orderId, event.orderId))).for('update');
     return recordShipmentTrackingEvent(tx, event);
-  }),
+  }, { isolationLevel: 'read committed' }),
   list: async (tenantId, orderId) => {
     const rows = await db.select().from(orderShipmentTrackingEvents)
       .where(and(eq(orderShipmentTrackingEvents.tenantId, tenantId), eq(orderShipmentTrackingEvents.orderId, orderId)))

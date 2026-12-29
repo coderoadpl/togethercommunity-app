@@ -59,7 +59,7 @@ export const createRefundJobQueue = (db: Db): RefundJobQueue => ({
     if (claimed === undefined) return null;
     const job = toStaffRefund(claimed);
     return { job, phase: refunding(staff.status) ? 'refund' : 'status_check', lease: { status: job.status, lockedAt: now, source: 'staff' } };
-  }),
+  }, { isolationLevel: 'read committed' }),
   countDue: async ({ now }) => {
     const [soldOut] = await db.select({ due: count() }).from(orderRefundJobs).where(soldOutDue(now));
     const [staff] = await db.select({ due: count() }).from(orderStaffRefunds).where(staffDue(now));
@@ -133,6 +133,6 @@ export const createRefundJobQueue = (db: Db): RefundJobQueue => ({
       const queued = await outbox.enqueue({ ...buyerNotice, owner: { memberId: lockedOrder.memberId, contactId }, onConflict: 'keep-existing' });
       if (!queued.ok) throw new Error(`Refund notice ${buyerNotice.id} not queued: ${queued.error.message}`);
       return toStaffRefund(notified);
-    });
+    }, { isolationLevel: 'read committed' });
   },
 });

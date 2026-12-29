@@ -114,7 +114,7 @@ const backfillTable = async (db: Db, table: SendTable, tenantId: string, hmac: E
         }
       }
       return rows.at(-1)?.id;
-    });
+    }, { isolationLevel: 'read committed' });
     if (next === undefined) return counts;
     cursor = next;
   }

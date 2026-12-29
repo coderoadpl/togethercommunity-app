@@ -39,7 +39,7 @@ const ALLOWED_DIRECT_READERS: Readonly<Record<string, { calls: number; reason: s
   'core/server/telemetry/drain.ts secrets.findByKey': { calls: 1, reason: O15 },
   'core/server/usecases/telemetry-store.ts secrets.findByKey': { calls: 1, reason: O15 },
   'core/server/usecases/purchase-smoke.ts tenantSecrets.findByKey': { calls: 2, reason: 'requires empty stored and effective live slots; refuses inherited test payments and passes the verified workspace test key directly to the provider' },
-  'core/server/usecases/checkout.ts tenantSecrets.findByKey': { calls: 2, reason: PAYMENT_SOURCE },
+  'core/server/usecases/checkout.ts tenantSecrets.findByKey': { calls: 3, reason: PAYMENT_SOURCE },
   'core/server/usecases/configure-stripe.ts tenantSecrets.findByKey': {
     calls: 2,
     reason: 'configures the workspace\'s own payment rows; reporting that they are not in force while inherited comes with the switch',
@@ -103,7 +103,7 @@ const readRuntimeSources = (): Map<string, string> => new Map(runtimeRoots.flatM
 describe('direct readers of inheritable configuration', () => {
   it('pins the remaining workspace reader inventory', () => {
     expect(Object.keys(ALLOWED_DIRECT_READERS)).toHaveLength(12);
-    expect(Object.values(ALLOWED_DIRECT_READERS).reduce((sum, entry) => sum + entry.calls, 0)).toBe(17);
+    expect(Object.values(ALLOWED_DIRECT_READERS).reduce((sum, entry) => sum + entry.calls, 0)).toBe(18);
   });
 
   it('lists every runtime reader that bypasses the effective configuration seam', () => {

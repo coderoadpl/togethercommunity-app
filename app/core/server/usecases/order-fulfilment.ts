@@ -35,9 +35,12 @@ import type { Ctx } from '../context.js';
 import type { OrderFulfilmentRepository, OrderPersonalizationRepository, OrderShipmentEmail } from '../order-fulfilment-ports.js';
 import type { Clock, IdGenerator, MemberRepository, OrderDetailRepository, OrderRepository, TenantRepository } from '../ports.js';
 import type { ShipmentTrackingRepository } from '../shipment-tracking-ports.js';
-import { resolveTenantOrigin, type TenantOriginDeps } from '../tenant-url.js';
+import { surfaceUrl } from '../surface-links.js';
+import type { SurfaceOriginDeps } from '../surface-origin.js';
+import { listEveryOrder } from './orders.js';
 
-export interface ShipOrderDeps extends TenantOriginDeps {
+export interface ShipOrderDeps {
+  surfaceOrigins: SurfaceOriginDeps;
   orderDetails: OrderDetailRepository;
   fulfilment: OrderFulfilmentRepository;
   members: Pick<MemberRepository, 'findById'>;
@@ -64,7 +67,7 @@ const shipmentEmail = async (
     deps.members.findById(tenant.id, order.memberId),
     deps.tenants.findSettings(tenant.id),
   ]);
-  const tenantBaseUrl = `${await resolveTenantOrigin(tenant, deps)}/`;
+  const tenantBaseUrl = await surfaceUrl(tenant, 'member', '/', deps.surfaceOrigins);
   return ok({
     id: deps.ids.nextId(),
     to: member?.email ?? order.memberEmail,
@@ -231,27 +234,19 @@ const packingListCsv = (orders: readonly OrderListItem[]): string =>
       .map((order) => packingListRow(order).map((value) => quoteCsv(neutralizeFormula(value))).join(',')),
   ].join('\n');
 
-const PACKING_LIST_PAGE_SIZE = 100;
-
 export const exportPackingList = async (
   ctx: Ctx,
   query: unknown,
-  deps: { orders: Pick<OrderRepository, 'list'> },
+  deps: { orders: Pick<OrderRepository, 'list' | 'listAll'> },
 ): Promise<Result<OrderExportFile, AppError>> => {
   const tenant = authorizeTenant(ctx, 'order:export');
   if (!tenant.ok) return tenant;
   const parsed = packingListQuerySchema.safeParse(query);
   if (!parsed.success) return err(validation('Invalid packing list query', parsed.error.flatten()));
-  const page = (number: number) => deps.orders.list(tenant.value, {
+  const orders = await listEveryOrder(tenant.value, {
     mode: parsed.data.mode,
     fulfilmentStatus: parsed.data.fulfilmentStatus,
-    page: number,
-    pageSize: PACKING_LIST_PAGE_SIZE,
-  });
-  const first = await page(1);
-  const pageCount = Math.ceil(first.total / PACKING_LIST_PAGE_SIZE);
-  const remaining = await Promise.all(Array.from({ length: Math.max(0, pageCount - 1) }, (_value, index) => page(index + 2)));
-  const orders = [...first.orders, ...remaining.flatMap((result) => result.orders)];
+  }, deps.orders);
   return ok({
     filename: `packing-list-${ctx.identity.tenantSlug ?? tenant.value}.csv`,
     mimeType: 'text/csv; charset=utf-8',

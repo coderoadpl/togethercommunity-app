@@ -58,6 +58,14 @@ browser disagree. `APP_BASE_DOMAIN` in the pod environment must equal the build
 argument. The image labels `org.opencontainers.image.version` and
 `org.opencontainers.image.revision` repeat the two identity values.
 
+## PostgreSQL socket directory
+
+The PostgreSQL workload retains a read-only root filesystem and uses a bounded,
+writable `emptyDir` at `/var/run/postgresql`, so the server and its image
+entrypoint's initialization client use the same default socket directory.
+This documents the configuration and regression tests; runtime behavior is not
+verified here.
+
 ## Database backup runner
 
 The alerting and backup image exceptions were approved by the repository owner
@@ -111,7 +119,9 @@ retrieval instructions; bundled npm package notices are in
   fails if the set is incomplete, at least 36 hours old, or more than five
   minutes in the future. The result includes the validated manifest's origin:
   pod or job names when available, `legacy` for older manifests with a run URL
-  (without logging the URL), or `unknown`.
+  (without logging the URL), or `unknown`. Once the manifest is validated, the
+  result also includes the key base (`backupKey`), encrypted byte size
+  (`encryptedBytes`) and age in whole hours (`ageHours`), on success or failure.
 - `retention-check` requires a complete set for each of the latest 35 UTC days,
   including today, so run it after today's backup. It also fails if any object's
   key is dated more than 36 UTC days before the current UTC day. The coverage
@@ -154,6 +164,81 @@ retrieval instructions; bundled npm package notices are in
 - Only `BACKUP_REHEARSAL=true` enables endpoint overrides via
   `BACKUP_S3_ENDPOINT` or `ALERT_SNS_ENDPOINT`. Set none of these in production.
   Production readers reject rehearsal manifests.
+
+After S3 confirms the SHA-256 of all three uploaded objects, the core-table
+check passes, workspace cleanup finishes and the termination signal is checked,
+`backup` writes one structured `info` event, `backup-completed`.
+Its `objects` list records each full object `key`, `bytes` and lowercase hex
+`sha256` for the encrypted dump (`.dump.age`), checksum file (`.sha256`) and
+manifest (`.manifest.json`). Sizes and digests cover the exact uploaded bytes,
+including the final newline of each text object. Its `manifest` object logs
+only this explicit field list: `timestamp`, `source`, `database`, `serverVersion`,
+`pgMajor`, `dumpBytes`, `encryptedBytes`, `sha256Dump`, `sha256Encrypted`,
+`recipientSha256`, `rowCounts` and `origin`. Origin contains validated pod/job
+names when present, otherwise `unknown`. This event contains no connection host,
+port, URL, login, credentials, recipient key, environment or row contents;
+known secret values echoed in its descriptive fields are replaced as whole
+fields. Database names must match the strict lowercase table-name pattern above,
+and server versions must be dotted numbers; other values log `unknown`. Role,
+dump file name, rehearsal marker and future manifest fields are not copied into
+the log. Event names, modes and other protocol constants are never redacted.
+The existing `s3-checksum-sha256-confirmed` and backup `healthy` events are
+unchanged. A failed or unconfirmed upload emits neither of these success
+events nor `backup-completed`; a missing core table can emit the checksum
+confirmation but never `backup-completed` or `healthy`.
+
+Failures log an allowlisted internal `reason`, a fixed `cause` category and safe
+structured fields only: `tool`, `exitCode`, `signal`, `sqlstate`, `errorName`,
+`httpStatus` and retry `attempt`, when available. Unknown failures log cause
+`unknown`; arbitrary exception names and messages are never copied. AWS names
+come from a finite SDK error-name allowlist. HTTP status, exit status, signals
+are validated. SQLSTATE is accepted only from PostgreSQL tools and only for the
+classifier's closed list (`28P01`, `42501`, `53100`); all other codes are omitted.
+SMS text contains only the allowlisted short reason.
+A rejection outside the job handler logs `runner-failed` and sets exit code 1,
+including rejections that cannot be converted to strings.
+
+Cause categories distinguish unreachable hosts (`unreachable`), timeouts
+(`timeout`), DNS (`dns`), TLS or certificates (`tls`), wrong passwords
+(`wrong-password`), missing database CONNECT (`missing-connect`), missing schema
+USAGE (`missing-schema-usage`), missing table or sequence SELECT
+(`missing-select-table`, `missing-select-sequence`), PostgreSQL version mismatch
+(`server-version-mismatch`), full disks (`disk-full`), missing executables
+(`missing-binary`), age recipients (`age-recipient`), S3 access denial
+(`s3-access-denied`), missing buckets (`missing-bucket`), wrong regions
+(`wrong-region`) and existing objects (`existing-object`).
+Failure diagnostic fields carry no object identifiers.
+
+Subprocess stderr is classified line by line with at most 4 KiB of retained
+bytes per line; overlong lines are discarded. No stderr tail, SQL, PostgreSQL
+DETAIL or CONTEXT, row values, hosts, addresses, URLs, signed query strings,
+phone numbers or ARNs enter failure logs. Query output and dump content are
+never diagnostics. `psql` uses verbose errors to obtain SQLSTATE while preserving
+the successful stdout format used by the probe and metadata parser. PostgreSQL
+children run with `LC_ALL=C`; server-localized messages still use known SQLSTATE
+codes where available. A permanent SQLSTATE takes precedence over transient text,
+including text on the same line. age write failures are classified as `disk-full`
+only when the diagnostic explicitly says that no space is left on the device.
+A closed parent stderr does not abort a recoverable job.
+
+Only the initial PostgreSQL connection probe retries classified `unreachable`,
+`timeout` or `dns` failures: at most three attempts with the shared 15-second
+connection timeout and 500 ms between attempts. Retries log `connection-probe-retry` with
+the safe diagnostic and attempt number. Classification does not depend on host
+names. Authentication, permission and certificate errors fail immediately,
+even when another address reports a network failure. Any server `FATAL` or `ERROR`
+is not retried, even when its text mentions a timeout. Any unrecognised non-empty
+stderr line or discarded overlong line blocks a connection retry. The exact
+libpq line `Is the server running on that host and accepting TCP/IP connections?`,
+preceded by one tab, is neutral only immediately after a recognised transient
+network error, separately for each address. An orphaned, altered or truncated hint
+blocks retry. `PGPASSFILE=/dev/null` prevents reading a user's real password file;
+only its exact `WARNING: password file "/dev/null" is not a plain file` line is
+neutral when no password was supplied. Neither line is logged. Later metadata
+queries, dumps, encryption, uploads and alerts are not retried. Termination interrupts
+the retry wait. Cleanup failures and termination after the last confirmation
+prevent `backup-completed` and `healthy`; the existing checksum-confirmation
+event remains immediately after the three upload confirmations.
 
 On a handled failure, the runner attempts one SMS only when its argument
 parsed to one of the four modes and `KUBERNETES_SERVICE_HOST` is present and
@@ -221,6 +306,32 @@ non-production rehearsal only, and the delivery repository must reject that
 artifact for production. `rollback-production.yml` verifies an older signed
 candidate with `edgeMode: default` in `release.json`; it does not deploy it.
 Both workflows accept only `workflow_dispatch` (manual dispatch).
+Neither deploys the artifact or starts a production smoke.
+
+With repository variable `PROD_SMOKE_DELIVERY=cluster`, `prod-smoke.yml` polls the
+canonical tenant origin's public health commit every ten minutes. It measures
+served commits without an unexpired cluster pass marker at or after the newest
+unexpired alert state, including a previously passed rollback target after a
+newer recorded failure. Before scheduled checkout, one comparison proves the
+served commit belongs to `main`; the checks then use that commit. The marker
+requires all measured checks green, alert state written, active cluster delivery
+and a canonical measurement on `main`. The probe uses one health request and two
+exact-name artifacts requests (at most three attempts each, six total), independent
+of history size. Missing state, expiry or a failed lookup makes the commit due.
+If the alias wait ends on a different valid commit, only a scheduled measurement
+is superseded and ends green without gate, SMS, state or marker; the next tick
+decides again. Unreachable or invalid health remains an alias failure.
+A served tree predating `state_written` is measured on every tick until a newer
+commit is served, even after a pass: one configured fixture reset and member
+sign-in each time, six per hour. This is expected after rollback to such a tree.
+Provider deployment events then skip; unset or `hosting` preserves the provider
+trigger. Manual dispatch on `main` at the canonical origin with a full lower-case
+`expected_sha` repeats an already-passed commit in the active delivery mode.
+Off-main cluster dispatches and noncanonical dispatches are diagnostic, without
+production credentials, alert gate or pass marker. Schedule delays are measured
+in minutes, a same-SHA re-release is not detected automatically, and health cannot
+attest an image digest. See
+[the trigger and alert-state contract](observability.md#post-deploy-remote-smoke).
 
 ## Production overlay ownership
 
@@ -311,7 +422,9 @@ Kubernetes overrides `command` so that the two steps run separately.
 | Migration Job | `["node", "adapters/db/migrate.js"]` | Applies pending migrations from `/app/drizzle` and exits 0. Run it once per release before the Deployment rolls out, with `parallelism: 1` and `backoffLimit: 0`. A second run started while one is in progress waits up to five minutes for the migration lock, then exits non-zero without applying anything. Every refusal prints one line without a stack trace and exits non-zero with nothing applied; the [migration journal](deployment-environments.md#migration-journal) section lists each message and its recovery. |
 
 The migration Job reads `DATABASE_URL`, which points at the migration role, and
-optionally `APP_ENV` for its log line. It reads no other configuration. The
+optionally `APP_ENV` for its log line and the `MIGRATION_*` settings of the
+[migration preflight](deployment-environments.md#optional-migration-preflight).
+It needs no other configuration. The
 migration role owns schema `public` and needs no `CREATE` privilege on the
 database: the journal is `public.__drizzle_migrations` and the runner never
 creates a schema. The server pods use a separate runtime role, which needs
@@ -346,7 +459,7 @@ The admission listener starts only when `INTERNAL_PORT` is set.
 
 | Probe | Endpoint | Meaning |
 |---|---|---|
-| Liveness | `GET /api/health/live` | The process answers. It never touches the database, so a database outage does not restart pods. |
+| Liveness | `GET /api/health/live` | The process answers. It never touches the database: it is an `any` route and the probe sends no credentials, so the host class guard resolves no host for it (see [API host classes](security.md#api-host-classes)), and a database outage does not restart pods. |
 | Readiness | `GET /api/health/ready` | 200 only when the database answers, holds at least as many applied migrations as this release ships, and its newest applied migration is not older than this release's last one (the check `/api/health` reports as `schemaCurrent`), so a duplicated journal row cannot stand in for a pending migration. A pod that starts before the migration Job finishes stays unready with `503` and a message naming both counts. A database ahead of the release stays ready, so old pods keep serving while a newer release migrates. |
 | Startup | `GET /api/health/live` | Boot reads the environment and builds the dependency graph before listening. |
 
@@ -433,7 +546,11 @@ Required by the chosen configuration:
 - A pooled `DATABASE_URL`: `REALTIME_DATABASE_URL` with a direct connection for `LISTEN`
 - Google sign-in: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
 - Paid-order push notifications: `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY_P8` (optional `APNS_BUNDLE_ID`; see [shop](shop.md#paid-order-push-notifications))
+- Enabled OpenID Connect provider: `OIDC_SIGNING_KEYS` (see [notes below](#oidc-signing-keys))
 - Trace export: `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_SERVICE_NAME`
+- A non-production deployment reachable without an access wall in front of it: `DEPLOYMENT_EXPOSURE=public`
+  and `INTERNAL_ROUTES=unproxied-only` (see the
+  [staging cluster overlay](../../deploy/k8s/overlays/staging/README.md))
 
 The packaged production overlay wires the SES settings. Supply the SMTP
 settings in a separate overlay if using SMTP instead.
@@ -441,6 +558,7 @@ settings in a separate overlay if using SMTP instead.
 Optional: `DATABASE_POOL_MAX`, `OPERATOR_SECRET`, `SECRET_FINGERPRINT_READ_SECRET`, `PLATFORM_OWNER_EMAILS`,
 `PRODUCTION_DATABASE_FINGERPRINT`, `APP_CUSTOM_DOMAIN_TARGET`,
 `DOMAIN_PROVISIONER_APEX_A_RECORD`, `TENANT_CREATION`, `SHOP_MANAGEMENT_KEYS`,
+`BUILTIN_STOREFRONT` (see [Shop](shop.md#built-in-storefront)),
 `SIGN_IN_CLIENT_HOSTS` (see [deployment environments](deployment-environments.md)), `PLATFORM_EGRESS_IP`,
 `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD`, `PERSONALISATION_MAX_BYTES`
 and the tuning variables in [`.env.example`](../.env.example).
@@ -452,6 +570,24 @@ variable, `TOGETHER_VISUAL_CLOCK`, `SNS_TEST_CERT_PEM_BASE64`, and the
 which would hand custom-domain provisioning back to the previous hosting
 provider. By default, the DNS selector is also unset and custom domains use
 [manual activation](custom-domains.md#manual-mode).
+
+### OIDC signing keys
+
+The manifests in this repository do not wire `OIDC_SIGNING_KEYS`. Delivering
+the signing key to the app container only requires a separate dated change in
+the delivery configuration when the owner decides to enable the provider.
+Until then, the provider stays disabled and the app starts without the key.
+An enabled app refuses to start without valid keys.
+Do not put key material in a ConfigMap, a committed Secret manifest, the image, or the migration and cron workloads.
+
+Set `OIDC_PROVIDER` and the non-secret `OIDC_HOST_ATTESTATION` and
+`OIDC_SELF_APPROVAL_CLIENT_IDS` settings in app runtime configuration, not as
+build arguments. They default to disabled, disabled and empty respectively.
+Environment variables in existing pods do not update when a Secret or
+ConfigMap changes. Use the supported app rollout after reconciling changes,
+check rollout completion before starting a rotation wait, and verify only the
+public JWKS and secret fingerprint, not the Secret contents. Follow the
+[OIDC runbook](oidc-provider.md) for enabling, rotation and suspension.
 
 ### Database TLS
 
@@ -466,8 +602,12 @@ that authority's certificate into the pods and the migration Job and add
 ### Connection budget
 
 Each server process opens at most `DATABASE_POOL_MAX` pooled connections
-(10 when unset) plus one direct `LISTEN` connection for the realtime bus. The
-migration Job holds one connection while it runs.
+(10 when unset) plus one direct `LISTEN` connection for the realtime bus,
+plus up to 2 host-operation connections outside the application pool. When
+`INTERNAL_PORT` is set, the certificate-admission check on the internal
+listener uses its own pool of at most 5 connections in addition; without the
+internal listener that pool does not exist and the admission term below is 0.
+The migration Job holds one connection while it runs.
 
 A terminating pod keeps its pool and its `LISTEN` connection until its drain
 and release steps finish, at most 75 seconds after the signal, and the
@@ -476,11 +616,18 @@ one rolling update the pods holding connections are therefore at most
 `replicas + maxSurge` running pods plus up to `replicas` terminating ones. Size
 the database's connection limit to at least
 
-`(2 × replicas + maxSurge) × (DATABASE_POOL_MAX + 1) + 1 + reserve`
+`(2 × replicas + maxSurge) × (DATABASE_POOL_MAX + 1 + 2 + admission pool) + 1 + reserve`
 
-where the `1` is the migration Job and the reserve covers administrative
-sessions. With 2 replicas, `maxSurge: 1` and the default pool that is
-5 × 11 + 1 = 56 connections plus the reserve.
+where the admission pool is 5 with the internal listener and 0 without it, the
+`1` is the migration Job and the reserve covers administrative sessions. With
+2 replicas, `maxSurge: 1` and the internal listener enabled, the default pool
+needs 5 × 18 + 1 = 91 connections and the shipped `DATABASE_POOL_MAX=5` needs
+5 × 13 + 1 = 66, each plus the reserve; without the internal listener the
+default pool needs 5 × 13 + 1 = 66.
+
+A `Recreate` Deployment removes its old pods before it starts new ones, so its
+peak is `replicas` pods. One replica with `DATABASE_POOL_MAX=5` and the internal
+listener enabled therefore needs 1 × 13 + 1 = 14 connections plus the reserve.
 
 ## Client address
 
@@ -499,6 +646,15 @@ fall back to a shared bucket, which is reported once on stderr. Therefore:
 - nothing else can reach port `48730`, so no client can supply the header
   itself.
 
+The staging cluster overlay meets these with the cluster's Traefik as the one proxy.
+Its publication command reads Traefik's effective configuration, observes the
+client address an echo backend receives through each public address, and
+probes the app port from one pod outside the namespace before it publishes
+anything; it does not observe the address the app itself sees. See
+[Client address](../../deploy/k8s/overlays/staging/README.md#client-address)
+and [What a run observes](../../deploy/k8s/overlays/staging/README.md#what-a-run-observes)
+there.
+
 ## Scheduled endpoints
 
 Each row is one platform cron from [`vercel.json`](../vercel.json) and becomes
@@ -514,7 +670,7 @@ HTTP client at least 90 seconds and `activeDeadlineSeconds` at least 120.
 |---|---|---|---|
 | `/api/internal/marketing/tick` | `* * * * *` | Avoid. Campaign sends are leased, but the maintenance scan (SES inbox, retention, identity refresh, telemetry drain) starts when the last completed maintenance run is old enough, without a claim, so two scans can repeat provider calls. Budget `MARKETING_WORKER_SECONDS` (at most 55 s). | None. |
 | `/api/internal/dispatch-ksef` | `* * * * *` | Safe. Jobs are claimed with `FOR UPDATE SKIP LOCKED` and a unique index allows one running job per tenant ([`ksef-repositories.ts`](../adapters/db/ksef-repositories.ts)). | KSeF dispatch every `KSEF_DISPATCH_INTERVAL_MS`. The HTTP call additionally purges expired rate-limit windows. |
-| `/api/internal/domain-check` | `*/15 * * * *` | Avoid. The scan takes no lease; in the manual activation mode it does no work. | None. |
+| `/api/internal/domain-check` | `*/15 * * * *` | Avoid. The scan takes no lease; it checks pending domains and, in DNS mode, the [Studio override hosts](custom-domains.md#recover-studio-when-its-address-breaks); in the manual activation mode it does no work. | None. |
 | `/api/internal/dispatch-email` | `* * * * *` | Safe. Outbox rows are claimed with `FOR UPDATE SKIP LOCKED` and marked `sending` in the same transaction ([`email-outbox.ts`](../adapters/db/email-outbox.ts)); fan-out jobs are leased the same way ([`notification-fanout-jobs.ts`](../adapters/db/notification-fanout-jobs.ts)); a stock reservation is released by an update conditioned on its `active` status ([`stock.ts`](../adapters/db/stock.ts)); a quarantined change proposal image is marked released under the workspace's proposal lock; its removal then marks the released row with the time of the coming delete under the key's lock and commits, sends the object delete with no lock held, and removes the row under the key's lock again only while the row still carries that mark, and while the mark exists a release leaves the row alone, a completion of the same image answers busy and another sweep run deletes again only once the mark is 10 minutes old, replacing it ([`change-proposal-images.ts`](../adapters/db/change-proposal-images.ts)); the staged download file sweep takes an upload record or an owed deletion row `FOR UPDATE` with a bounded lock wait, re-checks that it still exists and, for a record, that it still matches the sweep's conditions, and holds that lock until the storage delete has answered, while a staged file is locked, re-checked, removed and turned into an owed deletion in one committed transaction, and its object is deleted afterwards under the lock of that owed deletion row, so a concurrent run waits for the row or skips it as busy, then finds it changed or gone and deletes nothing, and no attach can take over an object whose delete was sent; settled upload records are purged by a delete conditioned on their state and age ([`key-download-files.ts`](../adapters/db/key-download-files.ts)). | E-mail dispatch and the expired-reservation sweep every `EMAIL_DISPATCH_INTERVAL_MS`, and the quarantined image sweep and the staged download file sweep each at most once every 50 seconds per process. The HTTP call additionally drains notification fan-out. |
 | `/api/internal/dispatch-auto-invoices` | `0 * * * *` | Safe. Jobs are claimed with `FOR UPDATE SKIP LOCKED` and moved to `running` by an update conditioned on `queued` ([`auto-invoice-jobs.ts`](../adapters/db/auto-invoice-jobs.ts)). | Automatic invoicing every `KSEF_DISPATCH_INTERVAL_MS`; the CronJob only adds an hourly pass. |
 | `/api/internal/marketing/imports/tick` | `* * * * *` | Safe. Each import is held by a 30-second worker lease checked against the worker id and attempt before every write; a second worker yields with a conflict. Budget 20 s. | None. |
@@ -549,20 +705,44 @@ have no ticker at all.
 ## Routing
 
 Run `pnpm run caddy-routes:generate` from `app/` after changing `vercel.json`.
-The generated Caddy rules supply static response headers and keep the offer
-SPA rewrites from taking precedence over crawler requests. The Node upstream
+The generated Caddy rules supply static response headers and rewrite no path:
+the server judges which host may show a document from its path, so it must
+receive the path the browser asked for. The generator accepts two kinds of
+conditional rewrite in `vercel.json` as routes Node answers itself: a catch-all
+rewrite to the function with exactly one `user-agent` condition in the supported
+form (`.*(Name|Name).*`), currently used for crawlers, and an `/offer/` rewrite
+to the web app whose only condition is one of the two queries named below. It
+refuses any other conditional rewrite. The Node upstream
 serves static files, handles application routes, and supplies the general SPA
 fallback. There are no Vercel edge redirects; a new one needs an explicit
 translation before the generator will accept it.
 
 The server owns the paths the hosted platform forwards to its function:
-`/api/`, `/u/`, `/marketing/`, `/legal/`, `/courses/`, `/link/` and `/offer/`
+`/api/`, `/u/`, `/marketing/`, `/legal/`, `/courses/`, `/link/`, `/offer/`,
+`/shop/`, `/p/` and `/cart/`, plus exact `/shop`, `/p`, `/cart` and `/brand.css`
 ([`forwarded-paths.ts`](../apps/server/src/forwarded-paths.ts), checked
 against [`vercel.json`](../vercel.json)). A `GET` under one of them that no
 route answers gets the server's `404` instead of the web app document. The
 exceptions are `/offer/` requests with `checkout=together` or
 `status=success|cancelled`, which the web app renders, as on the hosted
-platform. Every other unmatched `GET` serves the web app document.
+platform. On Node they first pass the same host check as every other document,
+so a host without Checkout redirects them or, on a built-in Storefront host, can
+show the sales-link page for `checkout=together`, as described in
+[Custom domains](custom-domains.md). On the Checkout host, `checkout=together`
+with an unavailable offer or a missing terms or privacy address gets the
+server's own error page, unless the request also carries
+`status=success|cancelled`: a browser then gets the web app document without
+that check. Every other unmatched `GET` serves the web app document on Node.
+
+On the static edge, `/` is still answered by the static web-app document: the
+[filesystem takes precedence over rewrites](https://vercel.com/docs/project-configuration/vercel-json#rewrites).
+A root rewrite alone cannot deliver the dedicated Storefront host's catalogue,
+and redirecting `/` to `/shop` would loop with that host's required `/shop` to
+`/` redirect. The built-in storefront is therefore not available on the static
+edge: server environment validation refuses `BUILTIN_STOREFRONT=enabled` when
+`VERCEL_URL` is set. Caddy already proxies every
+request, including `/`, to Node and needs no root or storefront rewrite.
+Regenerate its output rather than adding a second SPA fallback.
 
 On public HTTP, both production edge modes proxy only the exact, unencoded
 `/.well-known/together-domain-check` path, with or without a query, to port
@@ -570,17 +750,78 @@ On public HTTP, both production edge modes proxy only the exact, unencoded
 is reserved for Caddy, and the remaining HTTP paths redirect to HTTPS.
 The private certificate admission endpoint remains on `48732`.
 
+When the edge sends a workspace's shop address to an external storefront, the
+[switch runbook](storefront-switch-runbook.md) describes how to move that address
+to the built-in storefront, which route changes, and how to put it back.
+
 Both production edge modes send JSON access logs to stdout without the request
 object, response headers, or user ID. The default Caddy logger also removes the
 request object from runtime logs, including HTTP errors.
 
 ## Known limits
 
-- The certificate-admission check at `/internal/domain-check` caches nothing.
-  Every TLS handshake for an unknown name makes the edge ask again, and each
-  ask is a database lookup, so a flood of handshakes with random names becomes
-  a flood of database queries. Rate limiting or negative caching in front of it
-  is planned, not built.
+- The private certificate-admission check at `/internal/domain-check` admits
+  configured hosts without database work. Each app replica also holds a snapshot
+  of existing one-level workspace subdomains and every verified
+  `tenant_domains` name of either kind (custom domains and `subdomain` rows),
+  read in one SQL statement. A name outside the fresh snapshot goes to the
+  single-name lookup, which admits the same rows with one precedence rule: in
+  multi-workspace mode a one-level name under the platform domain is checked
+  against workspace slugs only, so a verified `subdomain` row for such a name
+  without a matching workspace is refused there and admitted only once a
+  snapshot holds it. Requests trigger at most one snapshot refresh every
+  30 seconds, coalesced per replica and independent of the shared unknown-name
+  allowance. Snapshot expiry is absolute, 60 seconds from the read's start;
+  hits and refresh failures never extend it. Snapshot memory is O(workspaces +
+  verified domains), including temporary read/replacement copies, with no
+  attacker-requested names retained in it. There is no idle refresh timer.
+  Names already in the fresh snapshot need no single-name query or allowance,
+  even when first requested after hostile traffic exhausts the allowance.
+  A brand-new verified domain or workspace may be refused between snapshot
+  refreshes when allowance is exhausted. The next request at least 30 seconds
+  after the last refresh triggers a new read with a two-second deadline. With
+  healthy database reads and frequent retries, the new name becomes admissible
+  within the required 60-second bound. An idle replica refreshes on its next
+  request. Snapshot names take precedence over negative cache entries.
+  Single-name positive answers expire after 60 seconds and negatives after
+  30 seconds from request start, never renewed on hits. Each replica keeps
+  separate caches of at most 512 entries each; negative traffic cannot evict
+  positives. Snapshot and single-name answers are ordered by the order in
+  which the replica started their reads, also within one clock millisecond;
+  expiry alone uses the clock. A successful snapshot drops cached positives
+  read before it started for names it lacks, and a single-name read that started before the
+  newest successful snapshot cannot admit or cache a name that snapshot lacks.
+  A single-name read that started after it is newer evidence and still admits
+  a name verified a moment ago. A removed or unverified domain is therefore
+  admitted at most 60 seconds after its removal on every replica, without
+  cross-replica invalidation, and no longer once that replica installs a
+  snapshot whose read started after the removal. Already issued edge
+  certificates are not revoked by removal. Capacity eviction can cause an
+  earlier query but cannot extend the removal window.
+  Names absent from the snapshot share one PostgreSQL-backed allowance of 120
+  single-name lookups per fixed 60-second window across replicas, not per host
+  or client address. Older-window claims consume the stored newer window's spare
+  allowance without resetting it or moving its expiry backwards. A replica stops
+  claiming until that window ends once a claim is denied (whenever its result
+  arrives), fails, or has not returned by its request's deadline; up to four
+  already-started claims may still complete. Snapshot refreshes
+  remain independent of this suppression.
+  Each replica coalesces misses for the same normalized name, runs at most four
+  distinct lookups and queues at most 32 more. Overflow rejects immediately.
+  The total refresh, queue and lookup budget is two seconds from request start;
+  deadlines reject, release logical slots and discard late results without
+  caching. A request that reaches its deadline is settled in one place and
+  logs exactly one line naming the step it was in (queue, snapshot, claim or
+  lookup), whether a result arrives just before the timer, at it or later; a
+  snapshot read that misses its own deadline is reported once by the refresh,
+  however many requests were waiting for it. The runtime uses a separate pool of five connections, a 500 ms
+  connection/acquisition timeout, a 750 ms PostgreSQL statement timeout and a
+  1,000 ms driver-query timeout, so slow statements cannot accumulate behind
+  expired logical tasks or exhaust the main application pool.
+  Limiter, lookup and snapshot failures are logged without hostnames and fail
+  closed for names without an unexpired positive or snapshot answer. Lookup
+  failures are not cached; snapshot failures are retried at most once per
+  30 seconds. Restarts clear local state, not the shared allowance.
 - Social and search crawlers reach the server on every path on the hosted
   platform. Here a crawler request outside the paths above that the server does
   not answer still gets the web app document.

@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { domainOwnershipName, normalizeDnsCustomDomain } from '#core/domain/custom-domain.js';
 import { DNS_DOMAIN_REASONS } from '#core/domain/dns-domain-reasons.js';
-import { unavailable, validation } from '#core/domain/errors.js';
-import { err, ok } from '#core/domain/result.js';
+import { unavailable, validation, type AppError } from '#core/domain/errors.js';
+import { err, ok, type Result } from '#core/domain/result.js';
 import type { DomainProvisioner, DomainProvisionState } from '#core/server/ports.js';
 import { verifyDomainRouting } from '../crypto/domain-routing-hmac.js';
 import { createDomainDnsQueries, type DomainDnsQueries } from './dns-query.js';
@@ -21,6 +21,15 @@ const ownershipRecord = (host: string, value: string) => ({ type: 'TXT' as const
 export const createDnsDomainProvisioner = (options: DnsProvisionerOptions): DomainProvisioner => {
   const dns = options.dns ?? createDomainDnsQueries();
   const http = options.http ?? createDomainRoutingProbe();
+  const routingFailure = async (host: string, signal: AbortSignal | undefined): Promise<Result<string | null, AppError>> => {
+    const nonce = randomBytes(16).toString('hex');
+    const destination = await dns.routingAddress(host, signal);
+    if (signal?.aborted) return err(unavailable(DNS_DOMAIN_REASONS.unavailable));
+    if (destination.kind !== 'address') return ok(destination.kind === 'unsafe' ? DNS_DOMAIN_REASONS.publicAddressRequired : DNS_DOMAIN_REASONS.unavailable);
+    const signature = await http(destination.address, host, nonce, signal);
+    if (signal?.aborted) return err(unavailable(DNS_DOMAIN_REASONS.unavailable));
+    return ok(signature !== null && verifyDomainRouting(options.secret, host, nonce, signature) ? null : DNS_DOMAIN_REASONS.httpNotVerified);
+  };
   const observe: DomainProvisioner['verify'] = async (input, call) => {
     const normalized = normalizeDnsCustomDomain(input, null);
     if (!normalized.ok) return normalized;
@@ -39,13 +48,8 @@ export const createDnsDomainProvisioner = (options: DnsProvisionerOptions): Doma
     const ownership = await dns.ownership(txt.name, token, signal);
     if (signal?.aborted) return err(unavailable(DNS_DOMAIN_REASONS.unavailable));
     if (ownership !== 'match') return ok(proof(false, ownership === 'missing' ? DNS_DOMAIN_REASONS.publishTxt : DNS_DOMAIN_REASONS.unavailable));
-    const nonce = randomBytes(16).toString('hex');
-    const destination = await dns.routingAddress(host, signal);
-    if (signal?.aborted) return err(unavailable(DNS_DOMAIN_REASONS.unavailable));
-    if (destination.kind !== 'address') return ok(proof(true, destination.kind === 'unsafe' ? DNS_DOMAIN_REASONS.publicAddressRequired : DNS_DOMAIN_REASONS.unavailable));
-    const signature = await http(destination.address, host, nonce, signal);
-    if (signal?.aborted) return err(unavailable(DNS_DOMAIN_REASONS.unavailable));
-    return ok(proof(true, signature !== null && verifyDomainRouting(options.secret, host, nonce, signature) ? null : DNS_DOMAIN_REASONS.httpNotVerified));
+    const failure = await routingFailure(host, signal);
+    return failure.ok ? ok(proof(true, failure.value)) : failure;
   };
   return {
     provider: 'dns',
@@ -76,5 +80,11 @@ export const createDnsDomainProvisioner = (options: DnsProvisionerOptions): Doma
     status: observe,
     verify: observe,
     remove: async () => ok(undefined),
+    reaches: async (input, call) => {
+      const normalized = normalizeDnsCustomDomain(input, null);
+      if (!normalized.ok) return normalized;
+      const failure = await routingFailure(normalized.value, call?.signal);
+      return failure.ok ? ok(failure.value === null) : failure;
+    },
   };
 };

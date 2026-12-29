@@ -15,7 +15,7 @@ import {
 
 import type { ShipxSenderStore } from '../shipx-sender-ports.js';
 import { storedShipxSenderOf } from '../testing/change-proposal-fakes.js';
-import { createInMemoryTenantDomainRepository } from '../testing/tenant-domain-fakes.js';
+import { surfaceOriginsFixture } from '../testing/surface-origin-fakes.js';
 import {
   createScriptedShipxClient,
   createShipxSettingsRepositoryFake,
@@ -111,7 +111,7 @@ describe('the cutover of an approved sender', () => {
       clock: { nowIso: () => NOW },
       wait: async () => undefined,
       ship: {
-        tenantDomains: createInMemoryTenantDomainRepository(), appBaseUrl: 'https://app.together.test', baseDomain: 'together.test', singleTenantMode: false,
+        surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: 'https://app.together.test', baseDomain: 'together.test', singleTenantMode: false }),
         orderDetails: { findById }, fulfilment: { ship: async () => err(notFound('not used')) }, members: { findById: async () => null },
         tenants: { findSettings: async () => null }, ids: { nextId: () => 'ship-id' }, clock: { nowIso: () => NOW }, dispatchEmail: vi.fn(),
       },

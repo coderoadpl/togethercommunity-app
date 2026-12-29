@@ -12,8 +12,12 @@ import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { surfaceKeySchema } from '#core/domain/surface-domain.js';
+
 import { actions } from '../../api.js';
+import { HostSurfaceOriginsContext, HostSurfacesContext, type HostSurfaceOrigins, type HostSurfaces } from '../../host-surfaces.js';
 import { en } from '../../i18n/en.js';
+import { pl } from '../../i18n/pl.js';
 import { deterministicHue } from '../../lib/hue.js';
 import { refreshForNotificationKind } from '../../notifications-data.js';
 import { DashboardPanel } from './DashboardPanel.js';
@@ -80,7 +84,7 @@ const commonHandlers = () => {
       HttpResponse.json({ ok: true, data: { reports: [], nextCursor: null, openCount: 2 } })),
     http.get('/api/orders/consumer-sales-summary', ({ request }) => {
       const params = new URL(request.url).searchParams;
-      return HttpResponse.json({ ok: true, data: { from: params.get('from'), to: params.get('to'), timezone: 'Europe/Warsaw', currency: 'PLN', rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [] } });
+      return HttpResponse.json({ ok: true, data: { from: params.get('from'), to: params.get('to'), timezone: 'Europe/Warsaw', currency: 'PLN', rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [], generatedAt: '2026-12-01T10:00:00.000Z', details: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [], crossBorderOrders: [], refundsToReconcile: [], ordersNeedingManualHandling: [] } }, { headers: { 'x-consumer-sales-version': '3' } });
     }),
     http.get('/api/sales/summary', () =>
       HttpResponse.json({
@@ -120,11 +124,12 @@ const mockUnauthorizedSession = () => {
 interface RenderPanelOptions {
   preventNavigation?: boolean;
   renderPanelOnLogin?: boolean;
+  host?: { surfaces: HostSurfaces; origins: HostSurfaceOrigins | null };
 }
 
 const renderPanelAt = async (
   initialPath: string,
-  { preventNavigation = false, renderPanelOnLogin = false }: RenderPanelOptions = {},
+  { preventNavigation = false, renderPanelOnLogin = false, host = { surfaces: surfaceKeySchema.options, origins: null } }: RenderPanelOptions = {},
 ) => {
   const rootRoute = createRootRoute();
   const loginRoute = createRoute({ getParentRoute: () => rootRoute, path: '/login', component: PanelLayout });
@@ -174,7 +179,11 @@ const renderPanelAt = async (
     navigateSpy,
     ...renderWithProviders(
       <ThemeModeProvider>
-        <RouterProvider router={router} />
+        <HostSurfacesContext value={host.surfaces}>
+          <HostSurfaceOriginsContext value={host.origins}>
+            <RouterProvider router={router} />
+          </HostSurfaceOriginsContext>
+        </HostSurfacesContext>
       </ThemeModeProvider>,
     ),
   };
@@ -211,6 +220,80 @@ describe('Studio route mapping', () => {
     const subsections = studioSubsections(en);
     expect(activeSubsection('/panel/products/sales-links', subsections['products'] ?? [])).toBe('/panel/products/sales-links');
     expect(subsections['marketingCampaigns']).toHaveLength(10);
+  });
+});
+
+describe('Studio recovery banner', () => {
+  const unreachableStudioOrigin = 'https://studio.example.net';
+
+  const publicOrigins = { member: 'https://learn.example.net', storefront: window.location.origin, checkout: window.location.origin };
+  const shopHostInRecovery = { surfaces: ['studio', 'storefront', 'checkout'], origins: publicOrigins } satisfies RenderPanelOptions['host'];
+  const memberHostInRecovery = {
+    surfaces: surfaceKeySchema.options, origins: { ...publicOrigins, studio: unreachableStudioOrigin },
+  } satisfies RenderPanelOptions['host'];
+
+  const answerAssignments = (answer: () => Response) => {
+    const requested = vi.fn(answer);
+    server.use(http.get('/api/tenant/surfaces', requested));
+    return requested;
+  };
+  const assignmentsWith = (failure: { unreachableStudioOrigin?: string }) => () =>
+    HttpResponse.json({ ok: true, data: { surfaces: { assignments: [], origins: [], ...failure } } });
+
+  it.each([
+    { name: 'does not publish the Studio address', host: shopHostInRecovery },
+    { name: 'publishes the Studio address', host: memberHostInRecovery },
+  ])('names the failing address and offers the owner the surfaces card on a host that $name', async ({ host }) => {
+    commonHandlers();
+    answerAssignments(assignmentsWith({ unreachableStudioOrigin }));
+    await renderPanelAt('/panel', { host });
+
+    const banner = await screen.findByTestId('studio-recovery-banner');
+    expect(banner).toHaveTextContent(en.studioRecovery.explanation({ origin: unreachableStudioOrigin }));
+    expect(banner).toHaveTextContent(unreachableStudioOrigin);
+    expect(within(banner).getByRole('link', { name: en.studioRecovery.changeAddress })).toHaveAttribute('href', '/panel/settings#surfaces');
+  });
+
+  it('explains the address without the settings link to staff who cannot change it', async () => {
+    commonHandlers();
+    server.use(http.get('/api/me', () =>
+      HttpResponse.json({ ok: true, data: { ...meWithTenant, tenant: { ...meWithTenant.tenant, staffRole: 'admin' } } })));
+    answerAssignments(assignmentsWith({ unreachableStudioOrigin }));
+    await renderPanelAt('/panel', { host: shopHostInRecovery });
+
+    const banner = await screen.findByTestId('studio-recovery-banner');
+    expect(banner).toHaveTextContent(unreachableStudioOrigin);
+    expect(within(banner).queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { name: 'report no failure', answer: assignmentsWith({}) },
+    {
+      name: 'are refused to the session',
+      answer: () => HttpResponse.json({ ok: false, error: { code: 'forbidden', message: 'Forbidden' } }, { status: 403 }),
+    },
+  ])('stays away when the surface assignments $name', async ({ answer }) => {
+    commonHandlers();
+    const requested = answerAssignments(answer);
+    await renderPanelAt('/panel', { host: shopHostInRecovery });
+    await screen.findByTestId('dashboard-tiles');
+    await waitFor(() => expect(requested).toHaveBeenCalled());
+    expect(screen.queryByTestId('studio-recovery-banner')).not.toBeInTheDocument();
+  });
+
+  it('stays away on the assigned Studio host itself and asks for nothing', async () => {
+    commonHandlers();
+    const requested = answerAssignments(assignmentsWith({ unreachableStudioOrigin: window.location.origin }));
+    await renderPanelAt('/panel', { host: { surfaces: ['studio'], origins: { ...publicOrigins, studio: window.location.origin } } });
+    await screen.findByTestId('dashboard-tiles');
+    expect(requested).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('studio-recovery-banner')).not.toBeInTheDocument();
+  });
+
+  it('has its own Polish copy that names the address', () => {
+    expect(pl.studioRecovery.explanation({ origin: unreachableStudioOrigin })).toContain(unreachableStudioOrigin);
+    expect(pl.studioRecovery.explanation({ origin: unreachableStudioOrigin })).not.toBe(en.studioRecovery.explanation({ origin: unreachableStudioOrigin }));
+    expect(pl.studioRecovery.changeAddress).not.toBe(en.studioRecovery.changeAddress);
   });
 });
 
@@ -287,7 +370,7 @@ describe('Creator panel routing', () => {
     const { navigateSpy } = await renderPanelAt('/panel', { preventNavigation: true });
 
     expect(await screen.findByRole('status', { name: en.tenant.openingWorkspace })).toBeInTheDocument();
-    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith({ to: destination }));
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith({ href: destination, replace: false }));
     expect(screen.queryByRole('banner')).not.toBeInTheDocument();
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
   });

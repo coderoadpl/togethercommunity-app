@@ -114,21 +114,17 @@ export const TileSection = ({
   to,
   id,
   testId,
+  aside,
   children,
 }: {
   title: string;
   to?: string;
   id?: string | undefined;
   testId: string;
+  aside?: ReactNode;
   children: ReactNode;
-}) => (
-  <Box
-    component="section"
-    id={id}
-    tabIndex={id === undefined ? undefined : -1}
-    data-testid={testId}
-    sx={id === undefined ? undefined : SHELL_ANCHOR_TARGET_STYLE}
-  >
+}) => {
+  const heading = (
     <Typography variant="h3" component="h2" sx={{ mb: '0.9rem' }}>
       {to === undefined ? title : (
         <SectionHeadingLink component={RouterLink} to={to} data-testid={`${testId}-link`}>
@@ -139,17 +135,33 @@ export const TileSection = ({
         </SectionHeadingLink>
       )}
     </Typography>
+  );
+  return (
     <Box
-      sx={{
-        display: 'grid',
-        gap: '1rem',
-        gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)' },
-      }}
+      component="section"
+      id={id}
+      tabIndex={id === undefined ? undefined : -1}
+      data-testid={testId}
+      sx={id === undefined ? undefined : SHELL_ANCHOR_TARGET_STYLE}
     >
-      {children}
+      {aside === undefined ? heading : (
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', columnGap: '1rem' }}>
+          {heading}
+          {aside}
+        </Box>
+      )}
+      <Box
+        sx={{
+          display: 'grid',
+          gap: '1rem',
+          gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)' },
+        }}
+      >
+        {children}
+      </Box>
     </Box>
-  </Box>
-);
+  );
+};
 
 export const StartPage = () => {
   const t = useTranslations();

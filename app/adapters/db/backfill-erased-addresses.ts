@@ -181,7 +181,7 @@ const runDeliveryPage = async <Position, Page extends { changed: number; next: P
     return await db.transaction(async (tx) => {
       await lockEmailEventErasure(tx, tenantId);
       return scrub(tx);
-    });
+    }, { isolationLevel: 'read committed' });
   } catch (error) {
     if (!lockNotAvailable(error)) throw error;
     return { changed: 0, next: after, busy: true };
@@ -232,5 +232,5 @@ export const createErasedAddressBackfillRepository = (db: Db): ErasedAddressBack
     const changed = await scrubAddressSuppressions(tx, tenantId, keys, mode.apply);
     await auditChangedPage(tx, mode, changed);
     return changed;
-  }),
+  }, { isolationLevel: 'read committed' }),
 });

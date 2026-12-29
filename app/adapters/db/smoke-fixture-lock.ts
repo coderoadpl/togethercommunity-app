@@ -14,5 +14,5 @@ export const withSmokeFixtureLock = <T>(db: Db, tenantId: string, work: (db: Db)
     ? db.transaction(async (tx) => {
       await lockSmokeFixture(tx, tenantId);
       return work(tx);
-    })
+    }, { isolationLevel: 'read committed' })
     : work(db);

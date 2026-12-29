@@ -17,7 +17,6 @@ import {
   healthOutputSchema,
   meOutputSchema,
   publicOfferOutputSchema,
-  SCHEDULER_OPERATOR_SECRET_HEADER,
   studentCoursesOutputSchema,
   studentLessonPlaybackOutputSchema,
   studentLessonOutputSchema,
@@ -63,9 +62,6 @@ const STUDIO_SETTINGS_SKIP_REASON =
 
 const MEMBER_CREDENTIALS_SKIP_REASON =
   'SMOKE_MEMBER_EMAIL and SMOKE_MEMBER_PASSWORD are not configured';
-
-const OPERATOR_SECRET_SKIP_REASON =
-  'OPERATOR_SECRET is absent — create the OPERATOR_SECRET_STAGING repository secret';
 
 const MEMBER_CREDENTIALS_NOTICE =
   'smoke:remote: NOTICE member checks skipped — set SMOKE_MEMBER_EMAIL and SMOKE_MEMBER_PASSWORD';
@@ -221,7 +217,7 @@ const runTenantSurfaceChecks = async (
   run: SmokeRun,
   options: TenantSurfaceSmokeOptions,
   request: Fetch,
-): Promise<void> => {
+): Promise<string | null> => {
   await run.step('public-offer', async () => {
     const offer = unwrap(
       await envelopeOf(
@@ -249,7 +245,7 @@ const runTenantSurfaceChecks = async (
   if (member.status === 'absent') {
     for (const name of MEMBER_CHECKS) run.skip(name, MEMBER_CREDENTIALS_SKIP_REASON);
     run.skip('studio-tenant-settings', STUDIO_SETTINGS_SKIP_REASON);
-    return;
+    return null;
   }
 
   const token = await run.step('member-sign-in', () => {
@@ -263,7 +259,7 @@ const runTenantSurfaceChecks = async (
     run.skip('student-courses', 'member sign-in failed');
     run.skip('lesson-playback', 'member sign-in failed');
     run.skip('studio-tenant-settings', STUDIO_SETTINGS_SKIP_REASON);
-    return;
+    return null;
   }
   const authenticated = { authorization: `Bearer ${token}` };
 
@@ -348,6 +344,7 @@ const runTenantSurfaceChecks = async (
   }
 
   run.skip('studio-tenant-settings', STUDIO_SETTINGS_SKIP_REASON);
+  return token;
 };
 
 const smokeHealthSchema = healthOutputSchema.extend({
@@ -406,8 +403,6 @@ export interface StagingSmokeOptions {
   member: MemberCredentials;
   /** Null for a staging target that sits behind no deployment protection. */
   bypassSecret: string | null;
-  /** Null while the workflow runs without the staging operator secret. */
-  operatorSecret: string | null;
   productionFingerprint: string;
   /** Null until the owner pins the observed fingerprint in a repository variable. */
   expectedFingerprint: string | null;
@@ -488,8 +483,7 @@ const errorCodeOf = (json: unknown): string | null =>
     : null;
 
 export const runAuthMailServerlessCheck = async (
-  options: Pick<StagingSmokeOptions, 'baseUrl' | 'tenant' | 'member' | 'bypassSecret'>
-    & { operatorSecret: string },
+  options: Pick<StagingSmokeOptions, 'baseUrl' | 'tenant' | 'member' | 'bypassSecret'> & { sessionToken: string },
   request: Fetch = fetch,
   timing: AuthMailCheckTiming = {},
 ): Promise<void> => {
@@ -523,9 +517,7 @@ export const runAuthMailServerlessCheck = async (
     );
   }
 
-  const evidenceUrl = endpoint(options.baseUrl, API_PATHS.authSendLogLatest);
-  evidenceUrl.searchParams.set('tenant', options.tenant);
-  evidenceUrl.searchParams.set('kind', 'magic-link');
+  const evidenceUrl = endpoint(options.baseUrl, API_PATHS.ownSignInMailLatest);
   evidenceUrl.searchParams.set('since', since);
   const deadline = requestedAtMs + timeoutMs;
   let latestStatus = 'not found';
@@ -533,7 +525,8 @@ export const runAuthMailServerlessCheck = async (
     const evidenceResponse = await request(evidenceUrl, {
       redirect: 'error',
       headers: {
-        [SCHEDULER_OPERATOR_SECRET_HEADER]: options.operatorSecret,
+        [TENANT_HEADER]: options.tenant,
+        authorization: `Bearer ${options.sessionToken}`,
         ...bypassHeaders(options.bypassSecret),
       },
     });
@@ -595,7 +588,7 @@ export const runStagingSmoke = async (
   await run.step('health-deep', () => probeDeepHealth(run.get), {
     warnOn: (cause) => !options.sanitized && cause instanceof DeepHealthUnsanitizedFailure,
   });
-  await runTenantSurfaceChecks(
+  const sessionToken = await runTenantSurfaceChecks(
     run,
     {
       ...options,
@@ -604,12 +597,11 @@ export const runStagingSmoke = async (
     },
     request,
   );
-  const operatorSecret = options.operatorSecret;
-  if (operatorSecret === null) {
-    run.skip('auth-mail-serverless', OPERATOR_SECRET_SKIP_REASON);
+  if (sessionToken === null) {
+    run.skip('auth-mail-serverless', 'member sign-in failed');
   } else {
     await run.step('auth-mail-serverless', () =>
-      runAuthMailServerlessCheck({ ...options, operatorSecret }, request));
+      runAuthMailServerlessCheck({ ...options, sessionToken }, request));
   }
 
   const result = run.result();
@@ -675,7 +667,6 @@ export const stagingSmokeOptionsFromEnv = (env: Environment): StagingSmokeOption
     ...(expectedSha === null ? {} : { expectedSha }),
     member: stagingMemberFromEnv(env),
     bypassSecret,
-    operatorSecret: provided(env, 'OPERATOR_SECRET'),
     productionFingerprint,
     expectedFingerprint: provided(env, 'STAGING_DATABASE_FINGERPRINT'),
     sanitized: provided(env, 'SANITIZED') !== 'false',

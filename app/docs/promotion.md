@@ -38,15 +38,20 @@ Production is promoted through a pull request from `staging` to `main`.
    `main` is not production delivery evidence.
    See the [release contract](kubernetes.md#release-workflows).
 
-7. Once `/api/health` reports the promoted commit, dispatch `prod-smoke` with
-   the full 40-character commit and confirm it passes:
+7. Once `/api/health` reports the promoted commit, confirm a measuring
+   `prod-smoke` job passes for it. With `PROD_SMOKE_DELIVERY=cluster`, ten-minute
+   polling measures verified served commits until a current pass marker exists;
+   a green skipped tick is not smoke evidence. Manual dispatch repeats a passed
+   commit in the active delivery mode. Use `main`, the canonical tenant origin
+   and the full 40-character commit:
 
    ```bash
    gh workflow run prod-smoke.yml --ref main -f expected_sha=<commit>
    ```
 
    A merge alone does not dispatch the signed release or update the cluster
-   manifest digest.
+   manifest digest. Release publication and rollback approval do not start smoke.
+   See [trigger semantics and limits](observability.md#post-deploy-remote-smoke).
    If the merge has no CI push run, follow
    [the recovery below](#recovery-the-merge-commit-is-on-main-but-nothing-ran).
    Then clear the freeze:
@@ -139,7 +144,8 @@ promotion guard rejects the cancelled run, so re-run the push run. A push to
 `staging` or a re-run of a push run cancels the smoke in progress. A push run is
 re-run only when it was cancelled (for example by a scheduled or manual run
 queued behind it) or after the identified cause of its failure has been fixed
-(for example the owner redeployed `staging`). An unexplained failure is a P1
+(for example an operator has since
+rolled the image out to staging). An unexplained failure is a P1
 defect to fix, not to re-run. Re-run the newest push run for that commit with
 `gh run rerun <run-id>`. A re-run keeps its run ID and creation time, so
 re-running an older push run for the same commit never changes the verdict. If

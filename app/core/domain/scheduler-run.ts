@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { storableText } from './storable-text.js';
+
 const nonNegativeInteger = z.number().int().nonnegative();
 const isoDateTime = z.string().datetime();
 
@@ -67,6 +69,7 @@ const schedulerRunCursorSchema = z.string().min(1).superRefine((value, ctx) => {
       parts.length !== 2
       || !isoDateTime.safeParse(decodeURIComponent(parts[0] ?? '')).success
       || decodeURIComponent(parts[1] ?? '').length === 0
+      || !storableText(decodeURIComponent(value))
     ) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Invalid scheduler run cursor' });
     }

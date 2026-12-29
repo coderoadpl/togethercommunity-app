@@ -17,45 +17,22 @@ import { Link } from '@tanstack/react-router';
 import {
   MAX_CUSTOM_DOMAINS_PER_TENANT,
 } from '#core/domain/index.js';
-import type {
-  TenantRouting,
-  TenantDomainStatus,
-} from '#core/domain/index.js';
+import type { TenantRouting } from '#core/domain/index.js';
 import { actions } from '../../../api.js';
 import { SectionCard, StatusView } from '../../../components/layout/index.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { CopyField } from '../../../components/ui/CopyField.js';
 import { useToastError, useToastOutcome } from '../../../components/ui/Toast.js';
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
-import { localizeDomainError, localizeDomainReason } from '../../../i18n/errors.js';
-import type { Messages } from '../../../i18n/index.js';
+import { errorCodeOf, localizeDomainError, localizeDomainReason } from '../../../i18n/errors.js';
 import { formatDateTime } from '../../../lib/format.js';
 import { navigateFresh } from '../../../lib/navigation.js';
 import { Eyebrow, QuietActionLink } from '../../../theme.js';
+import { DOMAIN_STATUS_COLOR, domainStatusLabel } from './domain-status.js';
 import { isOnDomain, resolveRemovedDomainRedirect } from './removed-domain-redirect.js';
 
 const CUSTOM_DOMAIN_DOCS_URL =
   'https://github.com/coderoadpl/togethercommunity-app/blob/main/app/docs/custom-domains.md';
-
-const domainStatusLabel = (t: Messages, status: TenantDomainStatus): string => {
-  switch (status) {
-    case 'active':
-      return t.tenantDomains.statusActive;
-    case 'pending-dns':
-      return t.tenantDomains.statusPendingDns;
-    case 'provider-verification':
-      return t.tenantDomains.statusProviderVerification;
-    case 'error':
-      return t.tenantDomains.statusError;
-  }
-};
-
-const DOMAIN_STATUS_COLOR: Record<TenantDomainStatus, 'success' | 'warning' | 'info' | 'error'> = {
-  active: 'success',
-  'pending-dns': 'warning',
-  'provider-verification': 'info',
-  error: 'error',
-};
 
 const DnsRecordRow = ({ record }: { record: TenantRouting['customDomains'][number]['records'][number] }) => {
   const t = useTranslations();
@@ -141,7 +118,10 @@ export const TenantDomainsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const [removedRedirectTo, setRemovedRedirectTo] = useState<string | null>(null);
   const [removingDomain, setRemovingDomain] = useState<string | null>(null);
   const invalidate = async () => {
-    await queryClient.invalidateQueries(actions.tenantRoutingInvalidates());
+    await Promise.all([
+      queryClient.invalidateQueries(actions.tenantRoutingInvalidates()),
+      queryClient.invalidateQueries(actions.surfaceAssignmentsInvalidates()),
+    ]);
   };
   const addDomain = useMutation({ ...actions.addTenantDomain, onSuccess: invalidate });
   const checkDomain = useMutation({ ...actions.checkTenantDomain, onSettled: invalidate });
@@ -156,6 +136,11 @@ export const TenantDomainsPanel = ({ canEdit }: { canEdit: boolean }) => {
       }
       setRemovingDomain(null);
       setRemovedRedirectTo(result.redirectTo);
+      await invalidate();
+    },
+    onError: async (error) => {
+      if (errorCodeOf(error) !== 'not_found') return;
+      setRemovingDomain(null);
       await invalidate();
     },
   });
@@ -232,6 +217,11 @@ export const TenantDomainsPanel = ({ canEdit }: { canEdit: boolean }) => {
           </Alert>
         )}
         <TenantRedirectsSection />
+        {(routing.data.routing.expiredCustomDomains ?? []).map((domain) => (
+          <Alert key={domain} severity="info" data-testid={`tenant-domain-expired-${domain}`}>
+            {t.tenantDomains.expired({ domain })}
+          </Alert>
+        ))}
         {removedRedirectTo === null ? null : (
           <Alert severity="info" data-testid="tenant-domain-redirect">
             {t.tenantDomains.removedRedirect}
@@ -324,6 +314,11 @@ export const TenantDomainsPanel = ({ canEdit }: { canEdit: boolean }) => {
                   </QuietActionLink>
                 </Typography>
               ) : null}
+              {entry.heldUntil == null ? null : (
+                <Typography variant="caption" data-testid={`tenant-domain-held-until-${entry.domain}`}>
+                  {t.tenantDomains.heldUntil({ at: formatDateTime(entry.heldUntil, language) })}
+                </Typography>
+              )}
               <DomainRecords entry={entry} />
               {entry.lastCheckedAt === null ? null : (
                 <Typography variant="caption">

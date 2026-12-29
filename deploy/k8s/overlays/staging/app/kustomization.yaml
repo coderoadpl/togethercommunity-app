@@ -20,8 +20,9 @@ configMapGenerator:
       - KSEF_ENVIRONMENT=test
       - EMAIL_PROVIDER=smtp
       - EMAIL_FROM=staging@togethercommunity.app
-      - SMTP_HOST=127.0.0.1
-      - SMTP_PORT=9
-      - AUTH_TRUSTED_PROXY_HEADER=direct
+      - SMTP_HOST=together-staging-mail-sink
+      - SMTP_PORT=1025
+      - DEPLOYMENT_EXPOSURE=public
+      - INTERNAL_ROUTES=unproxied-only
 patches:
   - path: deployment.yaml

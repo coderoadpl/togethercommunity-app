@@ -68,10 +68,16 @@ export const TenantAuditLogSection = () => {
               {' · '}
               {event.subjectMemberId === null
                 ? event.actorEmail
-                : t.members.auditLogEntry({
-                    actor: event.actorEmail,
-                    subject: event.subjectLabel ?? t.members.deletedBadge,
-                  })}
+                : event.relatedMemberId === null
+                  ? t.members.auditLogEntry({
+                      actor: event.actorEmail,
+                      subject: event.subjectLabel ?? t.members.deletedBadge,
+                    })
+                  : t.members.auditLogTransferEntry({
+                      actor: event.actorEmail,
+                      subject: event.subjectLabel ?? t.members.deletedBadge,
+                      related: event.relatedLabel ?? t.members.deletedBadge,
+                    })}
               {event.reason === null ? null : ` · ${event.reason}`}
             </Typography>
           ))}

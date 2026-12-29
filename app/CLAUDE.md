@@ -20,12 +20,26 @@ provenance trail lives in the private notes.
 Before proposing or adding a shop or e-commerce feature, read
 [`app/docs/decisions/2026-12-21-shop-scope-boundary.md`](docs/decisions/2026-12-21-shop-scope-boundary.md), the canonical dated owner decision for the built-in shop's scope and non-goals.
 
+## Surface domains and the built-in storefront
+
+Before building per-surface domains, host isolation or the built-in storefront,
+read [`app/docs/decisions/2026-12-22-surface-domains-and-storefront.md`](docs/decisions/2026-12-22-surface-domains-and-storefront.md):
+decisions D1–D11 and the proposed D12 of the
+[PRD](tasks/prd-builtin-storefront-and-surface-domains.md), the migration of
+separately deployed storefronts with the Phase 6 closure criterion, and the
+questions still open. The owner approves it on the pull request that promotes
+it to `main`; its status line says whether that has happened. Changing a
+decision needs a new dated owner decision. Analytics on storefront pages:
+[`app/docs/decisions/2026-12-24-storefront-analytics-proposal.md`](docs/decisions/2026-12-24-storefront-analytics-proposal.md)
+is a proposal awaiting the owner; D9 stays in force until it is accepted.
+
 ## The two gates
 
 - `pnpm run check` = `typecheck` + `typecheck:islands` + `lint` + `lock-lint` +
   `license-lint` + `migration-lint` + `tenant-scope-check` + `tenant-neutral-lint` +
   `depcruise` + `knip` + `doc-lint` + `language-lint` + `test` —
   the **static** gate.
+  Its PostgreSQL suites refuse to start without an exported `DATABASE_URL`; Vitest does not load `.env`.
 - `pnpm run smoke` = the **runtime** gate: it verifies the installed dependency
   tree matches `pnpm-lock.yaml`, drops+recreates an isolated
   `together_smoke` database (never touches your dev-seeded data), migrates
@@ -148,6 +162,55 @@ site can answer. The platform owns the prefixes, never the keys: keys stay
 workspace data and `link` is not a reserved redirect root. Adding a forwarded
 prefix needs a dated owner decision here.
 
+### Storefront forwarded paths (2026-12-22, proposed for owner approval at promotion)
+
+Under the owner's implementation instruction of 2026-12-22, T-20 proceeds on
+an integration branch with `/shop`, `/p` and `/cart` (each exact path and its
+subtree), and the exact file `/brand.css`, forwarded to the server. The roots
+`shop`, `p` and `cart` are reserved against new manual and imported redirects.
+Existing rows keep answering until removed; Studio marks them as reserved-path
+conflicts and still permits retargeting and deletion under the existing lock rules.
+An unlocked imported row may be repeated or retargeted with the same import
+identity and normalized source, but never recreated or moved to a reserved source.
+
+On the static edge, `/` still serves the static web-app document: the filesystem
+has precedence over rewrites. A root rewrite alone cannot route a dedicated
+Storefront host to the server. A `/` to `/shop` redirect would loop with
+`/shop` to `/` (D5 and FR-25). Neither T-20 nor T-22 adds a root-routing mechanism:
+server environment validation refuses the built-in storefront on the static edge.
+Caddy already proxies every path, including `/`, to Node; its rules are
+regenerated from `vercel.json`.
+
+This proposal also covers FR-11, implemented by T-19 in
+`core/server/checkout-return-origins.ts`: the accepted checkout return origins
+are the listed `checkoutReturnOrigins` plus the workspace's own Storefront and
+Checkout origins (as `resolveSurfaceOrigin` resolves them) and, only while the
+storefront setting is `external`, its saved external address. Only `https`
+origins are kept. The external address is saved only by the workspace owner
+(`tenant:settings:write` is owner-only, and the shop-management-key settings patch
+does not include `storefront`); on save it must be an `https` origin without a
+port, IP address or local host name, and is refused when it is on the platform
+domain or registered to another workspace, verified or not. On read it is
+dropped once another workspace registers its host. `/offer/<slug>` honours
+`return` on these workspace origins and on its own cancel return address's
+origin, not on the listed origins. Risk proposed for acceptance: the additional
+forwarded browser paths execute server code; old redirect rows retain ownership
+until removed; and every workspace now publishes (in the public payment
+configuration) and accepts its own Storefront and Checkout origins, and in
+`external` mode its saved external address, as checkout return origins without a
+separate opt-in, outside the five-entry limit of the listed origins.
+
+Approval requires the repository owner's personal approving review on the later
+promotion pull request to `main`. Integration merge, AI review and passing checks
+are not owner approval. Until that review, this decision remains proposed.
+Revert: remove the T-20 forwarding and new reservations together,
+regenerate Caddy, and restore the preceding Studio presentation; do not delete
+stored redirects. Reverting FR-11 separately means making
+`workspaceReturnOrigins` return no origins, so checkout and the public payment
+configuration fall back to the listed origins and `/offer/<slug>` again honours
+`return` only on its own cancel return address's origin; the stored storefront
+setting stays.
+
 Checkout analytics (owner decision 2026-10-14, approved and implemented): a
 workspace owner may
 configure a Google Analytics 4 measurement id, a Meta Pixel id and a
@@ -213,6 +276,29 @@ keep only the current workspace's staff and test-mode purchases away from the
 script. The owner accepts this platform-wide exposure on the strength of
 InPost being the only foreign code on those documents, the load conditions
 and the full-navigation exit.
+
+Inline Stripe payment form: available only in local development and automated
+tests. Server environment validation refuses `STRIPE_ELEMENTS_ENABLED=true`
+everywhere else: `NODE_ENV` must not be `production` and `APP_ENV` must be unset,
+empty or `development`. No owner approval of the origins below for any deployment is
+recorded. Enabling the form on any deployment requires a separate change that
+links the owner's recorded approval and accepts the residual session-cookie
+risk: Stripe.js runs on buyer checkout documents under the same base-domain
+session cookie exposure as the parcel-locker map above. Nothing here authorises a
+merge to `main`, a production deployment or live payments.
+Only the server middleware conditionally lists these origins, only on the three
+checkout form document kinds in the parcel-locker amendment:
+`https://js.stripe.com` and `https://*.js.stripe.com` in `script-src`,
+`https://api.stripe.com` in `connect-src`, and `https://js.stripe.com`,
+`https://*.js.stripe.com` and `https://hooks.stripe.com` in `frame-src`.
+No other directive or document changes. Static hosting headers and the default
+policies in the generated edge routes list no Stripe origin; the edge keeps a
+policy that the server sent. With the inline form off, every document
+keeps its existing policy, including the parcel-locker map allowance.
+Load conditions: the flag defaults to false and the workspace must have saved a
+verified publishable key; hosted Stripe Checkout stays the default and the
+fallback. Exit rule: once Stripe.js has been requested, leaving the document
+uses a full document navigation (no in-app router transition).
 
 Furgonetka checkout uses typed pickup-point codes. The provider switch does
 not enable the buyer map or change the checkout document policy above. See
@@ -282,6 +368,19 @@ session operations, as described in [Sign-in clients](docs/sign-in-clients.md).
 This scope decision is not approval of any commit, merge, or deployment. It does
 not authorize live credential issuance, host-control claims, activation, or use
 of the client credential for authentication.
+
+OIDC provider ([owner decision of 2026-12-17 for PR #633](https://github.com/coderoadpl/togethercommunity-app/pull/633#issuecomment-7812455628)):
+the approved scope is the dormant provider, client activation with host-control
+domain proof, the platform approval queue and client-secret authentication at
+the token endpoint, as described in [OIDC provider](docs/oidc-provider.md). Everything is behind
+`OIDC_PROVIDER=disabled`, the default, which answers 404 on every OAuth route.
+Risk accepted by the owner: the release carries a new identity-provider
+credential surface (authorization, token and userinfo routes that sign ID
+tokens for Together accounts) and the `platform:sign-in-client:activate`
+capability, both unreachable while the provider stays disabled. This scope
+decision is not approval of any deployment. It does not authorize enabling the
+provider in any deployment, issuing live client credentials or activating a
+client; each needs the owner's separate dated decision recorded here.
 
 Staging purchase run (proposed): only the repository owner's personal approving
 review on PR #548 for the exact proposed head commit can approve this decision.
@@ -399,7 +498,9 @@ patterns across every tracked file. An exception needs a line in
 - No `any`. No `as` (except `as const`). Parse with zod at every boundary.
 - Expected domain and application failures return `Result<T, AppError>`. Infrastructure
   promise rejections propagate to the server error seam, which normalizes them to
-  `internal`; do not catch them separately in each use-case.
+  `internal`, or to `unavailable` for a PostgreSQL lock error on a route that is
+  safe to repeat ([Answers to lock errors](docs/data-atomicity.md#answers-to-lock-errors));
+  do not catch them separately in each use-case.
   New error kinds go into `ERROR_CODES` in `core/domain/errors.ts` and get an
   HTTP status + exit code mapping in `core/contract/http-status.ts` (exhaustive).
 - Authenticated application entry points use `ctx: Ctx` and the capability
@@ -407,8 +508,11 @@ patterns across every tracked file. An exception needs a line in
   Public checkout, terms-consent helpers, and Stripe webhook processing accept
   explicit tenant inputs without `Ctx`. The permission inventory classifies
   exported `Ctx` functions, not every function under `core/server/usecases/`.
-  Tenant-scoped repository methods require `tenantId`; platform exceptions are
-  recorded in `scripts/tenant-scope-check.ts`.
+  Tenant-scoped repository methods require `tenantId`, and a query-builder
+  `select`, `update` or `delete` on a table with a `tenant_id` column needs a
+  condition on that column; exceptions, each with a reason, are recorded in
+  `scripts/tenant-scope-check.ts`. The check does not read raw `sql` statements
+  or inserts.
 
 ### Lifecycle data
 

@@ -10,7 +10,7 @@ import {
   type MemberErasureRequestEvent,
 } from '#core/domain/index.js';
 
-import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
+import { SURFACE_SCENARIOS, surfaceOriginsFixture } from '../testing/surface-origin-fakes.js';
 
 import type { Ctx } from '../context.js';
 import type {
@@ -150,7 +150,7 @@ describe('member erasure requests', () => {
     expect(second).toMatchObject({ ok: false, error: { code: 'conflict' } });
   });
 
-  it.each([null, 'courses.example.org'])('queues staff notifications with the canonical panel URL (%s)', async (domain) => {
+  it.each(SURFACE_SCENARIOS)('queues staff notifications with the Studio panel URL: $name', async (scenario) => {
     const h = harness();
     const queued: Array<{ to: string; payload: unknown }> = [];
     let dispatched = 0;
@@ -180,16 +180,12 @@ describe('member erasure requests', () => {
           queued.push({ to: input.to, payload: input.payload });
           return ok({ id: input.id });
         },
+        deferTenant: async () => undefined,
         claimBatch: async () => ok([]),
         markSent: async () => ok(undefined),
-        markFailed: async () => ok({ redacted: false }),
+        markFailed: async () => ok({ applied: true, redacted: false }),
       },
-      tenantDomains: createInMemoryTenantDomainRepository(domain === null ? [] : [
-        tenantDomainFixture({ id: 'domain-1', tenantId: 'tenant-1', domain, verified: true }),
-      ]),
-      appBaseUrl: 'https://app.example.com',
-      baseDomain: 'example.com',
-      singleTenantMode: false,
+      surfaceOrigins: scenario.origins('tenant-1', { appBaseUrl: 'https://app.example.com', baseDomain: 'example.com', singleTenantMode: false }),
       dispatchEmail: () => {
         dispatched += 1;
       },
@@ -211,7 +207,7 @@ describe('member erasure requests', () => {
           memberEmail: member.email,
           requestedAt: now,
           dueAt: erasureRequestDueAt(now),
-          panelUrl: `https://${domain ?? 'acme.example.com'}/panel/members`,
+          panelUrl: `https://${scenario.host('studio', 'acme.example.com')}/panel/members`,
         }),
       },
       {
@@ -219,7 +215,7 @@ describe('member erasure requests', () => {
         payload: expect.objectContaining({
           kind: 'member-erasure-request',
           language: 'en',
-          panelUrl: `https://${domain ?? 'acme.example.com'}/panel/members`,
+          panelUrl: `https://${scenario.host('studio', 'acme.example.com')}/panel/members`,
         }),
       },
     ]);
@@ -250,14 +246,12 @@ describe('member erasure requests', () => {
       },
       emailOutbox: {
         enqueue: async () => err(integrationUnavailable('outbox unavailable')),
+        deferTenant: async () => undefined,
         claimBatch: async () => ok([]),
         markSent: async () => ok(undefined),
-        markFailed: async () => ok({ redacted: false }),
+        markFailed: async () => ok({ applied: true, redacted: false }),
       },
-      tenantDomains: createInMemoryTenantDomainRepository(),
-      appBaseUrl: 'https://app.example.com',
-      baseDomain: 'example.com',
-      singleTenantMode: false,
+      surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: 'https://app.example.com', baseDomain: 'example.com', singleTenantMode: false }),
       dispatchEmail: () => undefined,
     };
 

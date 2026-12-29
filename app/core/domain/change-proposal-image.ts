@@ -164,13 +164,18 @@ export const parseProposalImagePath = (value: string): ProposalImageReference | 
 
 const uploadedPublicPathPattern = /^\/api\/public\/assets\/([a-z-]+)\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.[a-z]+)$/;
 
-export const parseUploadedImagePath = (value: string): { kind: ProposalImageKind; file: string } | null => {
+export const parseUploadedAssetPath = (value: string): { kind: string; file: string } | null => {
   const match = uploadedPublicPathPattern.exec(value);
-  if (match === null || match[2] === undefined) return null;
-  const kind = proposalImageKindSchema.safeParse(match[1]);
-  const extension = proposalImageExtensionFor(match[2]);
+  return match?.[1] === undefined || match[2] === undefined ? null : { kind: match[1], file: match[2] };
+};
+
+export const parseUploadedImagePath = (value: string): { kind: ProposalImageKind; file: string } | null => {
+  const uploaded = parseUploadedAssetPath(value);
+  if (uploaded === null) return null;
+  const kind = proposalImageKindSchema.safeParse(uploaded.kind);
+  const extension = proposalImageExtensionFor(uploaded.file);
   if (!kind.success || extension === null || !proposalImageKindAccepts(kind.data, extension)) return null;
-  return { kind: kind.data, file: match[2] };
+  return { kind: kind.data, file: uploaded.file };
 };
 
 const PRODUCT_IMAGE_FIELDS: Readonly<Record<string, ProposalImageKind>> = { coverUrl: 'product-cover' };

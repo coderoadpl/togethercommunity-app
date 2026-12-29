@@ -1,6 +1,32 @@
 import type { Readable } from 'node:stream';
 
-export class BackupFailure extends Error {}
+import { z } from 'zod';
+
+const awsNames = z.enum(['AccessDenied', 'AccessDeniedException', 'AuthorizationErrorException', 'NoSuchBucket',
+  'PermanentRedirect', 'AuthorizationHeaderMalformed', 'IllegalLocationConstraintException', 'PreconditionFailed',
+  'ConditionalRequestConflict', 'RequestTimeout', 'RequestTimeoutException', 'SlowDown', 'ServiceUnavailable',
+  'InternalError', 'InvalidAccessKeyId', 'SignatureDoesNotMatch', 'ExpiredToken', 'InvalidToken']);
+export const failureDetailsSchema = z.object({
+  cause: z.enum(['unknown', 'unreachable', 'timeout', 'dns', 'tls', 'wrong-password', 'missing-connect',
+    'missing-schema-usage', 'missing-select-table', 'missing-select-sequence', 'server-version-mismatch',
+    'disk-full', 'missing-binary', 'age-recipient', 's3-access-denied', 'missing-bucket', 'wrong-region', 'existing-object']).catch('unknown'),
+  tool: z.enum(['psql', 'pg_dump', 'age', 's3', 'sns']).optional().catch(undefined),
+  sqlstate: z.string().regex(/^[0-9A-Z]{5}$/u).optional().catch(undefined),
+  attempt: z.number().int().min(1).max(3).optional().catch(undefined),
+  errorName: awsNames.optional().catch(undefined),
+  exitCode: z.number().int().min(-65535).max(255).nullable().optional().catch(undefined),
+  signal: z.enum(['SIGTERM', 'SIGINT', 'SIGKILL', 'SIGABRT', 'SIGSEGV', 'SIGBUS', 'SIGPIPE', 'SIGHUP']).nullable().optional().catch(undefined),
+  httpStatus: z.number().int().min(100).max(599).optional().catch(undefined),
+});
+
+export type FailureDetails = z.infer<typeof failureDetailsSchema>;
+export type FailureCause = FailureDetails['cause'];
+
+export class BackupFailure extends Error {
+  constructor(message: string, readonly diagnostics: FailureDetails = { cause: 'unknown' }) {
+    super(message);
+  }
+}
 
 export type Mode = 'backup' | 'monitor' | 'integrity' | 'retention-check';
 export type SourceKind = 'read-replica' | 'single-node-read-only';
@@ -37,20 +63,39 @@ export type LocalEffects = {
 };
 export type ManifestOrigin = { pod?: string; job?: string } | 'legacy' | 'unknown';
 
+export type BackupObjectLog = { key: string; bytes: number; sha256: string };
+type BackupManifestLog = {
+  timestamp: string;
+  source: string;
+  database: string;
+  serverVersion: string;
+  pgMajor: number;
+  dumpBytes: number;
+  encryptedBytes: number;
+  sha256Dump: string;
+  sha256Encrypted: string;
+  recipientSha256: string;
+  rowCounts: Record<string, number>;
+  origin: ManifestOrigin;
+};
+
 export type ResultDetails = {
   origin?: ManifestOrigin;
   incompleteSets?: number;
   backupKey?: string;
+  encryptedBytes?: number;
   ageHours?: number;
 };
 
-type LogEvent = ResultDetails & {
+export type LogEvent = ResultDetails & Omit<FailureDetails, 'cause'> & {
   level: 'info' | 'warn' | 'error';
   mode: Mode | 'invalid';
   event: string;
   reason?: string;
-  cause?: 'invalid-mode' | 'outside-cluster';
+  cause?: FailureCause | 'invalid-mode' | 'outside-cluster';
   backupKeys?: string[];
+  objects?: BackupObjectLog[];
+  manifest?: BackupManifestLog;
   region?: string;
 };
 

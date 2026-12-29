@@ -208,8 +208,10 @@ const isPublicWritePath = (path: string): boolean =>
   /^\/api\/public\/sales-links\/[^/]+\/checkout$/.test(path)
   || path === API_PATHS.publicMetaCapiConsent
   || path === API_PATHS.checkoutSession
+  || path === API_PATHS.checkoutInlineRetire
   || path === API_PATHS.couponCheckoutValidation
   || path === API_PATHS.accountEmailChangeConfirm
+  || path === API_PATHS.checkoutTestTokenRedeem
   || isPublicFormPath(path)
   || isSurveySubmissionPath(path);
 
@@ -250,6 +252,19 @@ const rateLimitedResponse = (error: AppError): Response => {
   return respond(err(error), {
     headers: typeof seconds === 'number' ? { 'retry-after': String(seconds) } : {},
   });
+};
+
+export type StorefrontImageLimitDeps = Pick<
+  PublicRateLimitMiddlewareDeps,
+  'rateLimitBuckets' | 'publicRateLimitPolicies' | 'authTrustedProxyHeader' | 'clock'
+>;
+
+export const storefrontImageLimitResponse = async (c: Context, deps: StorefrontImageLimitDeps): Promise<Response | null> => {
+  const claimed = await claimRateLimitWindow({
+    scope: 'storefront-image:ip', key: trustedClientIp(c, deps.authTrustedProxyHeader) ?? UNATTRIBUTED_IP_KEY,
+    window: deps.publicRateLimitPolicies.checkoutStatusPerIp,
+  }, { buckets: deps.rateLimitBuckets, clock: deps.clock });
+  return claimed.ok ? null : rateLimitedResponse(claimed.error);
 };
 
 const isFormEncoded = (c: Context): boolean =>

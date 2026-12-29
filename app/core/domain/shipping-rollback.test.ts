@@ -20,6 +20,7 @@ import {
   shippingRateSchema,
   type CheckoutShippingSelection,
 } from './shipping.js';
+import { transactionalEmailMessagesPl } from './transactional-email.pl.js';
 import { shopManifestSchema } from './shop-manifest.js';
 import { tenantSettingsSchema, updateTenantSettingsInputSchema } from './tenant.js';
 
@@ -250,7 +251,7 @@ describe('DPD read compatibility', () => {
     expect(shipOrderInputSchema.safeParse({ orderId: 'order', carrier: shipment.carrier, trackingNumber: shipment.trackingNumber }).success).toBe(false);
   });
 
-  it.each([['en', 'DPD Pickup point'], ['pl', 'Punkt DPD Pickup']])('renders a stored DPD shipment email in %s with escaped point details', (language, label) => {
+  it.each([['en', 'DPD Pickup point'], ['pl', transactionalEmailMessagesPl.purchase.dpdPickupPoint]])('renders a stored DPD shipment email in %s with escaped point details', (language, label) => {
     const mail = renderEmailOutboxPayload({ kind: 'order-shipped', language, tenantName: 'Workspace', shipment: {
       orderNumber: 'order', items: ['Printed stand'], delivery: orderDeliveryDetails(orderShipping), carrier: 'dpd', trackingNumber: shipment.trackingNumber, trackingUrl,
     } });

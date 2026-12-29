@@ -17,6 +17,7 @@ import type {
   ProductRepository,
 } from '../ports.js';
 
+import { cancellationExampleAttempt } from '#core/domain/subscription-cancellation.fixture.js';
 import { listMemberTimeline } from './member-events.js';
 
 const identity = (tenantId: string | null): Identity => ({
@@ -164,7 +165,6 @@ const courses: CourseRepository = {
   findById: async (_tenantId, id) => id === course.id ? course : null,
   findByIds: async (_tenantId, ids) => ids.includes(course.id) ? [course] : [],
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 };
 
@@ -175,7 +175,6 @@ const lessons: CourseLessonRepository = {
   findById: async (_tenantId, id) => id === lesson.id ? lesson : null,
   findByIds: async (_tenantId, ids) => ids.includes(lesson.id) ? [lesson] : [],
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 };
 
@@ -260,6 +259,16 @@ describe('listMemberTimeline', () => {
     expect(result).toEqual({ ok: true, value: [signInEvent] });
   });
 
+  it('excludes staff cancellation payloads from the fallback general timeline', async () => {
+    const attempt = cancellationExampleAttempt();
+    const result = await listMemberTimeline({ identity: identity(member.tenantId) }, { memberId: member.id }, {
+      members, products, courses, lessons, memberEvents: { append: async () => undefined, listForMember: async () => [
+        { ...signInEvent, id: attempt.id, type: 'subscription-cancellation-requested', payload: attempt.request },
+        ...(attempt.result === null ? [] : [{ ...signInEvent, id: `${attempt.id}:result`, type: 'subscription-cancellation-result' as const, payload: attempt.result }]), signInEvent,
+      ] },
+    });
+    expect(result).toEqual({ ok: true, value: [signInEvent] });
+  });
   it('does not query another tenant or an unknown member', async () => {
     let queried = false;
     const memberEvents: MemberEventRepository = {

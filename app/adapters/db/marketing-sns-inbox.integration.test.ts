@@ -4,7 +4,7 @@ import { readStoredMarketingSesEvents } from '#core/domain/marketing-sns-erasure
 import { marketingSnsJsonValue } from '#core/domain/marketing-sns-inbox.js';
 import type { MarketingDeliveryTransaction } from '#core/server/marketing-delivery-ports.js';
 import { createContentHash } from '../crypto/content-hash.js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createSmokeTenantSilencedCredentials, sendMarketingMessages } from '#core/server/usecases/marketing-email.js';
 import { createMarketingSesCredentialResolver } from '../email/marketing-credentials.js';
@@ -14,12 +14,16 @@ import { dispatchMarketingOutbox } from '#core/server/usecases/marketing-dispatc
 import { listMarketingSnsInbox, processMarketingSnsInbox, recordVerifiedMarketingSnsEnvelope, retryMarketingSnsInbox } from '#core/server/usecases/marketing-sns-inbox.js';
 
 import { backfillAllChunks, backfillDeps } from './backfill-erased-addresses-test-fixture.js';
+import type { Db } from './client.js';
 import { repairErasedEmailEvents } from './email-event-erasure.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import { createDeliveryFixture, deliveryCtx, deliveryWebhookCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
+import { createMarketingSnsInboxRepository } from './marketing-sns-inbox.js';
 import { campaignSends, emailEvents, erasedMemberImports, marketingContacts, marketingSnsInbox, suppressions, tenantSecrets } from './schema.js';
 
 let fixture: Awaited<ReturnType<typeof createDeliveryFixture>> | undefined;
 afterEach(async () => { await fixture?.close(); });
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 const receipt = (id: string, type = 'Delivery', recipient?: string) => {
   const message = JSON.stringify({ eventType: type, mail: { messageId: 'ses-1' }, delivery: { timestamp: DELIVERY_NOW },
     complaint: { timestamp: DELIVERY_NOW, complainedRecipients: recipient === undefined ? undefined : [{ emailAddress: recipient }] } });
@@ -59,6 +63,20 @@ describe('durable SNS inbox', () => {
     expect(rows).toHaveLength(1);
     expect(marketingSnsJsonValue(rows[0]?.rawBody ?? '')).toEqual({ Type: input.envelope.type, MessageId: input.envelope.messageId,
       TopicArn: input.envelope.topicArn, Timestamp: input.envelope.timestamp, Message: input.envelope.message });
+  }, 60000);
+
+  it('accepts a repeated delivery of a message stored during the wait when the session default is repeatable read', async () => {
+    const { db, url } = fixture = await createDeliveryFixture();
+    const { rawBody, bodySha256 } = receipt('sns-waited');
+    const recordAs = (id: string) => (session: Db) => createMarketingSnsInboxRepository(session).record('delivery-a', {
+      id, tenantId: 'delivery-a', topicArn: 'topic-a', snsMessageId: 'sns-waited', messageType: 'Notification', rawBody, bodySha256,
+      verifiedAt: DELIVERY_NOW, receivedAt: DELIVERY_NOW, status: 'pending', attempts: 0, nextAttemptAt: DELIVERY_NOW,
+      lockedBy: null, lockedUntil: null, claimVersion: 0, processedAt: null, lastError: null, ignoreReason: null,
+    });
+    expect(await takeAfterHolderCommits({
+      databaseUrl: url, sessionDefault: 'repeatable read', hold: recordAs('stored-first'), take: recordAs('repeated'),
+    })).toMatchObject({ ok: true, value: { id: 'stored-first' } });
+    expect(await db.select({ id: marketingSnsInbox.id }).from(marketingSnsInbox)).toEqual([{ id: 'stored-first' }]);
   }, 60000);
 
   it.each((['ingestion', 'pending', 'retry', 'dead_letter'] as const).flatMap((stage) =>

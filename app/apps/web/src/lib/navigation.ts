@@ -7,3 +7,5 @@ export const navigateFresh = (url: string, { replace = false }: { replace?: bool
   if (replace) window.location.replace(url);
   else window.location.assign(url);
 };
+
+export const currentHostName = (): string => window.location.hostname;

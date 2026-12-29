@@ -100,6 +100,32 @@ export const transactionalEmailMessagesPl: TransactionalEmailMessages = {
       text: `Cześć!\n\nNa platformie ${tenantName} adres logowania Twojego konta zmieniono na ${maskedEmail}. Wszystkie sesje konta zostały wylogowane.\n\nTen adres nie loguje już do konta. Jeśli to nie Ty, natychmiast skontaktuj się z obsługą platformy ${tenantName}.`,
     }),
   },
+  memberMovedNotice: {
+    render: ({ mode, tenantName, tenantNameHtml, maskedEmail, maskedEmailHtml }) => mode === 'change'
+      ? {
+          subject: `Twoje członkostwo przeniesiono na inny adres — ${tenantName}`,
+          html: `<p>Cześć!</p><p>Obsługa platformy ${tenantNameHtml} przeniosła Twoje członkostwo, razem z dostępami, zamówieniami i historią, na adres ${maskedEmailHtml}.</p><p>Ten adres nie daje już dostępu do platformy ${tenantNameHtml}. Twoje konto i inne platformy, z których korzystasz, pozostają bez zmian. Jeśli to nie była Twoja prośba, skontaktuj się z obsługą platformy ${tenantNameHtml}.</p>`,
+          text: `Cześć!\n\nObsługa platformy ${tenantName} przeniosła Twoje członkostwo, razem z dostępami, zamówieniami i historią, na adres ${maskedEmail}.\n\nTen adres nie daje już dostępu do platformy ${tenantName}. Twoje konto i inne platformy, z których korzystasz, pozostają bez zmian. Jeśli to nie była Twoja prośba, skontaktuj się z obsługą platformy ${tenantName}.`,
+        }
+      : {
+          subject: `Twoje dostępy przeniesiono na inny adres — ${tenantName}`,
+          html: `<p>Cześć!</p><p>Obsługa platformy ${tenantNameHtml} przeniosła Twoje aktualne dostępy do produktów na adres ${maskedEmailHtml}.</p><p>Ten adres pozostaje członkiem platformy ${tenantNameHtml}, ale bez tych dostępów. Jeśli to nie była Twoja prośba, skontaktuj się z obsługą platformy ${tenantNameHtml}.</p>`,
+          text: `Cześć!\n\nObsługa platformy ${tenantName} przeniosła Twoje aktualne dostępy do produktów na adres ${maskedEmail}.\n\nTen adres pozostaje członkiem platformy ${tenantName}, ale bez tych dostępów. Jeśli to nie była Twoja prośba, skontaktuj się z obsługą platformy ${tenantName}.`,
+        },
+  },
+  memberReceivedNotice: {
+    render: ({ mode, tenantName, tenantNameHtml }) => mode === 'change'
+      ? {
+          subject: `Na ten adres przeniesiono członkostwo — ${tenantName}`,
+          html: `<p>Cześć!</p><p>Obsługa platformy ${tenantNameHtml} przeniosła na ten adres członkostwo, razem z dostępami, zamówieniami i historią.</p><p>Zaloguj się na platformie ${tenantNameHtml} tym adresem, aby z niego korzystać. Jeśli nie wiesz, skąd ta wiadomość, skontaktuj się z obsługą platformy ${tenantNameHtml}.</p>`,
+          text: `Cześć!\n\nObsługa platformy ${tenantName} przeniosła na ten adres członkostwo, razem z dostępami, zamówieniami i historią.\n\nZaloguj się na platformie ${tenantName} tym adresem, aby z niego korzystać. Jeśli nie wiesz, skąd ta wiadomość, skontaktuj się z obsługą platformy ${tenantName}.`,
+        }
+      : {
+          subject: `Na ten adres przeniesiono dostępy do produktów — ${tenantName}`,
+          html: `<p>Cześć!</p><p>Obsługa platformy ${tenantNameHtml} przeniosła na ten adres dostępy do produktów.</p><p>Zaloguj się na platformie ${tenantNameHtml} tym adresem, aby z nich korzystać. Jeśli nie wiesz, skąd ta wiadomość, skontaktuj się z obsługą platformy ${tenantNameHtml}.</p>`,
+          text: `Cześć!\n\nObsługa platformy ${tenantName} przeniosła na ten adres dostępy do produktów.\n\nZaloguj się na platformie ${tenantName} tym adresem, aby z nich korzystać. Jeśli nie wiesz, skąd ta wiadomość, skontaktuj się z obsługą platformy ${tenantName}.`,
+        },
+  },
   threadReply: {
     actionLabel: 'Otwórz dyskusję',
     render: ({ tenantName, tenantNameHtml, lessonName, lessonNameHtml, authorDisplay, authorHtml, snippetText, snippetHtml, url, actionLink, footer }) => ({

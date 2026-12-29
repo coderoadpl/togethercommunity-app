@@ -1,24 +1,34 @@
+import { domainOwnershipVerifiedAt, expiredPendingDomainCondition, expirePendingDomain, recordDomainOwnership } from './tenant-domain-expiry.js';
+import { createSurfaceAssignmentRepository, lockSurfaceWorkspace, reconcileSurfaceAssignments } from './surface-assignment-repository.js';
 import { cancelOwnedQueuedSends, eraseMemberSendSubjects, markOwnerSendsRedacted, markSendsByAddressOrConsent } from './email-send-erasure.js';
+import { failPendingFreeCheckoutsOfErasedBuyer } from './free-checkout-fulfilment-erasure.js';
 import { lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-erasure.js';
 import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
 import { lockActiveCourses } from './course-reference-lock.js';
-import { normalizeOrderDates } from './order-dates.js';
+import { normalizeOrderDates, orderSoldAtSql, subscriptionOrderCreatedAt } from './order-dates.js';
+import { createOrderVatDecisionRepository } from './order-vat-decisions.js';
 import { surveyResponses } from './survey-schema.js';
 import { erasedPersonalizationLines, erasedPurchasePersonalizations, linesHavePersonalization, purchaseHasPersonalizations } from './personalization-erasure.js';
-import { DEFAULT_PARCEL_TEMPLATE, lessonEditionSchema, orderProviderIdentifiers, storedProductCompliance, type StoredProductCompliance } from '#core/domain/index.js';
+import { DEFAULT_PARCEL_TEMPLATE, SES_CREDENTIAL_KEYS, isSameMoment, lessonEditionSchema, orderProviderIdentifiers, storedProductCompliance, type StoredProductCompliance } from '#core/domain/index.js';
+import { assignmentsAfterRemoval, assignmentsAfterVerification } from '#core/domain/surface-domain.js';
+import { certificateAdmissionNameSchema } from '#core/domain/custom-domain.js';
 import { eraseMarketingDeliveryPayloads } from './marketing-delivery-erasure.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
 import { eraseBuyerConversations } from './buyer-conversation-erasure.js';
-import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
+import { eraseWorkspaceOAuth2 } from './oauth2.js';
+import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, lt, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
 
 import migrationJournal from '../../drizzle/meta/_journal.json' with { type: 'json' };
 import committedFingerprint from '../../drizzle/meta/schema-fingerprint.json' with { type: 'json' };
 
 import {
   ACCESS_RETAINING_ORDER_STATUSES,
+  crossBorderVatSettingsSchema,
+  type CrossBorderVatSettings,
   SMOKE_TENANT_ID,
   SUBSCRIPTION_GRACE_DAYS,
+  applySpaceEventChange,
   computeCourseModuleName,
   effectiveStaffGrant,
   isDpdShipping,
@@ -148,6 +158,7 @@ import type {
   PurchaseRepository,
   ProductGrantRepository,
   ProductMetadataRepository,
+  ProductPublicationRepository,
   PaymentEventClaim,
   ProcessedPaymentEventRepository,
   ProductRepository,
@@ -164,6 +175,7 @@ import type {
   TenantAccessReader,
   TenantApiKeyRepository,
   TenantDirectory,
+  CertificateAdmissionDirectory,
   TenantDomainEventRepository,
   TenantDomainRepository,
   TenantRepository,
@@ -175,12 +187,13 @@ import type {
   ThreadSubscriptionRepository,
   UserDisplayReader,
   ApiKeyRateLimitRepository,
+  PublicRateLimitReader,
   PublicRateLimitRepository,
 } from '#core/server/index.js';
 
 import { oweKeyFileDeletions } from './key-download-files.js';
 import { busyAfterRollback } from './change-proposal-bounds.js';
-import type { Db } from './client.js';
+import { withIndependentConnection, type Db } from './client.js';
 import { insertEntityVersion } from './entity-versions.js';
 import { undefinedRelation, uniqueViolation } from './pg-errors.js';
 import { appendGrantMemberEvent, appendMemberEvent } from './member-events.js';
@@ -267,6 +280,13 @@ const parseStaffRole = (raw: string): StaffRole | null => {
 
 const parseProduct = (product: Omit<Product, 'compliance'> & { compliance?: StoredProductCompliance | null }): Product => productSchema.parse(product);
 
+export const lockProduct = async (tx: Db, tenantId: string, id: string): Promise<Product | null> => {
+  // The strength the update itself takes; `for update` would also block the foreign-key checks of orders and stock events on this product.
+  const [row] = await tx.select().from(products)
+    .where(and(eq(products.tenantId, tenantId), eq(products.id, id))).for('no key update');
+  return row === undefined ? null : parseProduct(row);
+};
+
 const parseLessonAttachment = (attachment: LessonAttachment): LessonAttachment =>
   lessonAttachmentSchema.parse(attachment);
 
@@ -324,7 +344,7 @@ const replaceEmailInMeta = (
     ]),
   );
 
-const parseLesson = (
+export const parseLesson = (
   lesson: Omit<CourseLesson, 'durationMinutes'> & { durationMinutes: number | null },
 ): CourseLesson =>
   courseLessonSchema.parse({ ...lesson, durationMinutes: lesson.durationMinutes ?? undefined });
@@ -413,7 +433,7 @@ const parseSecret = (row: typeof tenantSecrets.$inferSelect): TenantSecret =>
 
 export const createProductRepository = (
   db: Db,
-): ProductRepository & ProductBatchReader & ProductMetadataRepository => ({
+): ProductRepository & ProductBatchReader & ProductMetadataRepository & ProductPublicationRepository => ({
   listByTenant: async (tenantId) =>
     (await db.select().from(products).where(eq(products.tenantId, tenantId)).orderBy(asc(products.createdAt), asc(products.id))).map(
       parseProduct,
@@ -478,13 +498,18 @@ export const createProductRepository = (
           createdAt: product.createdAt,
         });
         return 'created';
-      });
+      }, { isolationLevel: 'read committed' });
     } catch (cause) {
       if (uniqueViolation(cause, 'products_tenant_slug_uidx')) return 'slug_taken';
       throw cause;
     }
   },
-  update: async (tenantId, product, version) => db.transaction(async (tx) => {
+  update: async (tenantId, id, decide) => db.transaction(async (tx) => {
+    const current = await lockProduct(tx, tenantId, id);
+    if (current === null) return null;
+    const decided = decide(current);
+    if (!decided.ok) return decided;
+    const { product, version } = decided.value;
     await insertEntityVersion(tx, tenantId, version);
     const rows = await tx
       .update(products)
@@ -505,18 +530,25 @@ export const createProductRepository = (
         vatRate: product.vatRate ?? null,
         vatExemptionBasis: product.vatExemptionBasis ?? null,
       })
-      .where(and(eq(products.tenantId, tenantId), eq(products.id, product.id)))
+      .where(and(eq(products.tenantId, tenantId), eq(products.id, id)))
       .returning();
     const row = rows[0];
-    return row ? parseProduct(row) : null;
-  }),
+    return row ? ok(parseProduct(row)) : null;
+  }, { isolationLevel: 'read committed' }),
   updateAccessItems: async (tenantId, id, accessItems, version, checkoutConsentDefinitionIds, options = {}) =>
     busyAfterRollback(() => db.transaction(async (tx) => {
-      const active = await lockActiveCourses(tx, tenantId, (accessItems ?? []).map((item) => item.courseId));
+      const submitted = typeof accessItems === 'function' ? [] : accessItems ?? [];
+      const active = await lockActiveCourses(tx, tenantId, submitted.map((item) => item.courseId));
       if (!active && options.archivedCourses !== 'write') return 'course_unavailable';
-      if (version) await insertEntityVersion(tx, tenantId, version);
+      const current = await lockProduct(tx, tenantId, id);
+      if (current === null) return null;
+      const decided = typeof accessItems === 'function' ? accessItems(current) : accessItems;
+      if (decided === null && checkoutConsentDefinitionIds === undefined) return ok(current);
+      const previous = version?.(current);
+      if (previous?.ok === false) return previous;
+      if (previous) await insertEntityVersion(tx, tenantId, previous.value);
       const changes = {
-        ...(accessItems === null ? {} : { accessItems }),
+        ...(decided === null ? {} : { accessItems: decided }),
         ...(checkoutConsentDefinitionIds === undefined ? {} : { checkoutConsentDefinitionIds }),
       };
       const rows = await tx
@@ -525,8 +557,41 @@ export const createProductRepository = (
         .where(and(eq(products.tenantId, tenantId), eq(products.id, id)))
         .returning();
       const row = rows[0];
-      return row ? parseProduct(row) : null;
-    }), 'busy' as const),
+      return row ? ok(parseProduct(row)) : null;
+    }, { isolationLevel: 'read committed' }), 'busy' as const),
+  publish: async (tenantId, id, decide) =>
+    db.transaction(async (tx) => {
+      const product = await lockProduct(tx, tenantId, id);
+      if (product === null) return null;
+      const activePrices = await tx.select().from(productPrices)
+        .where(and(
+          eq(productPrices.tenantId, tenantId),
+          eq(productPrices.productId, id),
+          eq(productPrices.active, true),
+          eq(productPrices.imported, false),
+        ))
+        .orderBy(asc(productPrices.id)).for('share');
+      const readyDownloads = await createProductDownloadAssetRepository(tx).listReadyByProduct(tenantId, id);
+      const deliveringSpaces = await tx.select().from(spaces)
+        .where(and(
+          eq(spaces.tenantId, tenantId),
+          isNull(spaces.archivedAt),
+          eq(spaces.visibility, 'product'),
+          sql`${spaces.productIds} @> ${JSON.stringify([id])}::jsonb`,
+        ))
+        .orderBy(asc(spaces.id)).for('share');
+      const decided = decide({
+        product,
+        activePrices: activePrices.map(parseProductPrice),
+        readyDownloads,
+        spaces: deliveringSpaces.map(parseSpace),
+      });
+      if (!decided.ok) return decided;
+      if (decided.value === 'keep') return ok({ product, changed: false });
+      const [row] = await tx.update(products).set({ published: true })
+        .where(and(eq(products.tenantId, tenantId), eq(products.id, id))).returning();
+      return row === undefined ? null : ok({ product: parseProduct(row), changed: true });
+    }, { isolationLevel: 'read committed' }),
   setPublished: async (tenantId, id, published) => {
     await db
       .update(products)
@@ -567,30 +632,6 @@ export const createCourseRepository = (db: Db): CourseRepository & CourseArchive
   create: async (tenantId, course) => {
     await db.insert(courses).values({ ...course, tenantId });
   },
-  update: async (tenantId, course, version) => {
-    const apply = async (executor: Db): Promise<Course | null> => {
-      const rows = await executor
-        .update(courses)
-        .set({
-          name: course.name,
-          description: course.description,
-          imageUrl: course.imageUrl,
-          salesUrl: course.salesUrl ?? null,
-          moduleOrder: course.moduleOrder,
-          publiclyVisible: course.publiclyVisible,
-          legacyId: course.legacyId,
-        })
-        .where(and(eq(courses.tenantId, tenantId), eq(courses.id, course.id)))
-        .returning();
-      const row = rows[0];
-      return row ? parseCourse(row) : null;
-    };
-    if (!version) return apply(db);
-    return db.transaction(async (tx) => {
-      await insertEntityVersion(tx, tenantId, version);
-      return apply(tx);
-    });
-  },
   rename: async (tenantId, courseId, name, version) => db.transaction(async (tx) => {
     await insertEntityVersion(tx, tenantId, version);
     const [saved] = await tx.update(courses).set({ name })
@@ -618,7 +659,7 @@ export const createCourseRepository = (db: Db): CourseRepository & CourseArchive
     const [saved] = await tx.update(courses).set({ archivedAt })
       .where(and(eq(courses.tenantId, tenantId), eq(courses.id, courseId))).returning();
     return saved ? { kind: 'saved', course: parseCourse(saved) } : { kind: 'not_found' };
-  }),
+  }, { isolationLevel: 'read committed' }),
   delete: async (tenantId, id) => {
     const rows = await db
       .delete(courses)
@@ -665,28 +706,6 @@ export const createCourseModuleRepository = (db: Db): CourseModuleRepository => 
       chapters: module.chapters,
       legacyId: module.legacyId,
       createdAt: module.createdAt,
-    });
-  },
-  update: async (tenantId, module, version) => {
-    const apply = async (executor: Db): Promise<CourseModule | null> => {
-      const rows = await executor
-        .update(courseModules)
-        .set({
-          courseIds: module.courseIds,
-          title: module.title,
-          prefix: module.prefix,
-          chapters: module.chapters,
-          legacyId: module.legacyId,
-        })
-        .where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, module.id)))
-        .returning();
-      const row = rows[0];
-      return row ? parseModule(row) : null;
-    };
-    if (!version) return apply(db);
-    return db.transaction(async (tx) => {
-      await insertEntityVersion(tx, tenantId, version);
-      return apply(tx);
     });
   },
   delete: async (tenantId, id) => {
@@ -784,28 +803,6 @@ export const createCourseLessonRepository = (db: Db): CourseLessonRepository & C
   },
   create: async (tenantId, lesson) => {
     await db.insert(courseLessons).values({ ...lesson, tenantId });
-  },
-  update: async (tenantId, lesson, version) => {
-    const apply = async (executor: Db): Promise<CourseLesson | null> => {
-      const rows = await executor
-        .update(courseLessons)
-        .set({
-          name: lesson.name,
-          isPreview: lesson.isPreview,
-          contents: lesson.contents,
-          durationMinutes: lesson.durationMinutes ?? null,
-          legacyId: lesson.legacyId,
-        })
-        .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, lesson.id)))
-        .returning();
-      const row = rows[0];
-      return row ? parseLesson(row) : null;
-    };
-    if (!version) return apply(db);
-    return db.transaction(async (tx) => {
-      await insertEntityVersion(tx, tenantId, version);
-      return apply(tx);
-    });
   },
   delete: async (tenantId, id) => {
     const rows = await db
@@ -944,7 +941,7 @@ export const createProductDownloadAssetRepository = (db: Db): ProductDownloadAss
       .set({ status: 'ready', sizeBytes, lineageId, versionNumber, versionNote: version.versionNote, replacesAssetId: null })
       .where(scope).returning();
     return ready ? parseProductDownloadAsset(ready) : null;
-  }),
+  }, { isolationLevel: 'read committed' }),
   delete: async (tenantId, assetId) => db.transaction(async (tx) => {
     const scope = and(eq(productDownloadAssets.tenantId, tenantId), eq(productDownloadAssets.id, assetId));
     const [initial] = await tx.select().from(productDownloadAssets).where(scope);
@@ -966,7 +963,7 @@ export const createProductDownloadAssetRepository = (db: Db): ProductDownloadAss
       ));
     }
     return true;
-  }),
+  }, { isolationLevel: 'read committed' }),
 });
 
 /**
@@ -1268,7 +1265,7 @@ export const createMemberCourseProgressRepository = (db: Db): MemberCourseProgre
       occurredAt: input.now,
     }));
     return progressFromRow(changed);
-  }),
+  }, { isolationLevel: 'read committed' }),
   setLastViewed: async (tenantId, input) => {
     const pointers = {
       ...(input.lessonId === undefined ? {} : { lastViewedLessonId: input.lessonId }),
@@ -1323,7 +1320,7 @@ export const createMemberCourseProgressRepository = (db: Db): MemberCourseProgre
       }));
     }
     return progressFromRow(row);
-  }),
+  }, { isolationLevel: 'read committed' }),
   removeCompletedLesson: async (tenantId, input) => db.transaction(async (tx) => {
     if (input.courseIds.length === 0) return [];
     const locked = await tx
@@ -1353,7 +1350,7 @@ export const createMemberCourseProgressRepository = (db: Db): MemberCourseProgre
       if (updated !== undefined) saved.push(updated);
     }
     return saved.map(progressFromRow);
-  }),
+  }, { isolationLevel: 'read committed' }),
   countReferencingLesson: async (tenantId, lessonId) => {
     const rows = await db
       .select({ value: sql<number>`count(*)::int` })
@@ -1596,7 +1593,7 @@ export const createPostRepository = (db: Db): PostRepository => ({
     await tx.delete(posts).where(and(eq(posts.tenantId, tenantId), inArray(posts.id, ids)));
     await tx.insert(tenantAuditEvents).values({ ...audit, tenantId });
     return true;
-  }),
+  }, { isolationLevel: 'read committed' }),
   setPinned: async (tenantId, input) => {
     const rows = await db
       .update(posts)
@@ -1775,16 +1772,7 @@ export const createPostReportRepository = (db: Db): PostReportRepository => ({
     }),
   resolveAllForPost: async (tenantId, input, event) =>
     db.transaction(async (tx) => {
-      const open = await tx
-        .select({ id: postReports.id })
-        .from(postReports)
-        .where(and(
-          eq(postReports.tenantId, tenantId),
-          eq(postReports.postId, input.postId),
-          eq(postReports.status, 'open'),
-        ));
-      if (open.length === 0) return 0;
-      await tx
+      const resolved = await tx
         .update(postReports)
         .set({
           status: 'resolved',
@@ -1795,9 +1783,11 @@ export const createPostReportRepository = (db: Db): PostReportRepository => ({
           eq(postReports.tenantId, tenantId),
           eq(postReports.postId, input.postId),
           eq(postReports.status, 'open'),
-        ));
-      await tx.insert(postReportEvents).values(open.map(({ id }) => ({ ...event(id), tenantId })));
-      return open.length;
+        ))
+        .returning({ id: postReports.id });
+      if (resolved.length === 0) return 0;
+      await tx.insert(postReportEvents).values(resolved.map(({ id }) => ({ ...event(id), tenantId })));
+      return resolved.length;
     }),
 });
 
@@ -1994,8 +1984,13 @@ export const createSpaceEventRepository = (db: Db): SpaceEventRepository => ({
     if (!row) throw new Error('space_events insert returned no row');
     return parseSpaceEvent(row);
   },
-  update: async (tenantId, event) => {
-    const rows = await db
+  update: async (tenantId, eventId, change, updatedAt) => db.transaction(async (tx) => {
+    const ownEvent = and(eq(spaceEvents.tenantId, tenantId), eq(spaceEvents.id, eventId));
+    const [locked] = await tx.select().from(spaceEvents).where(ownEvent).for('no key update');
+    const changed = applySpaceEventChange(locked === undefined ? null : parseSpaceEvent(locked), change, updatedAt);
+    if (!changed.ok) return changed;
+    const event = changed.value;
+    await tx
       .update(spaceEvents)
       .set({
         title: event.title,
@@ -2006,19 +2001,16 @@ export const createSpaceEventRepository = (db: Db): SpaceEventRepository => ({
         url: event.url,
         liveEmbedUrl: event.liveEmbedUrl,
         replayUrl: event.replayUrl,
-        discussionRootPostId: event.discussionRootPostId,
         updatedAt: event.updatedAt,
       })
-      .where(and(eq(spaceEvents.tenantId, tenantId), eq(spaceEvents.id, event.id)))
-      .returning();
-    const row = rows[0];
-    return row ? parseSpaceEvent(row) : null;
-  },
+      .where(ownEvent);
+    return changed;
+  }, { isolationLevel: 'read committed' }),
   softDelete: async (tenantId, input) => {
     const rows = await db
       .update(spaceEvents)
       .set({ deletedAt: input.deletedAt })
-      .where(and(eq(spaceEvents.tenantId, tenantId), eq(spaceEvents.id, input.id)))
+      .where(and(eq(spaceEvents.tenantId, tenantId), eq(spaceEvents.id, input.id), isNull(spaceEvents.deletedAt)))
       .returning();
     const row = rows[0];
     return row ? parseSpaceEvent(row) : null;
@@ -2932,6 +2924,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           deletedTeamInvitations: 0,
           erasureRequestId: null,
           avatarUrl: null,
+          closedSubscriptions: [],
         };
       }
       await tx.select({ id: user.id }).from(user).where(eq(user.id, member.userId)).for('update');
@@ -3092,7 +3085,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           ),
         );
 
-      await tx
+      const closedSubscriptions = await tx
         .update(memberSubscriptions)
         .set({ status: 'canceled', cancelAtPeriodEnd: true, updatedAt: input.deletedAt })
         .where(
@@ -3101,7 +3094,13 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
             eq(memberSubscriptions.memberId, input.memberId),
             ne(memberSubscriptions.status, 'canceled'),
           ),
-        );
+        )
+        .returning({
+          id: memberSubscriptions.id,
+          provider: memberSubscriptions.provider,
+          providerSubscriptionId: memberSubscriptions.providerSubscriptionId,
+          mode: memberSubscriptions.mode,
+        });
 
       await tx
         .update(posts)
@@ -3185,6 +3184,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         sourceRef: input.memberId, createdAt: input.deletedAt,
       }).onConflictDoNothing();
       await eraseMemberSendSubjects(tx, tenantId, { ...input, email: member.email });
+      await failPendingFreeCheckoutsOfErasedBuyer(tx, tenantId, { email: member.email, now: input.deletedAt });
       await tx
         .update(couponRedemptions)
         .set({ email: input.tombstoneEmail })
@@ -3220,6 +3220,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           .where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.id, event.id)));
       }
 
+      await eraseWorkspaceOAuth2(tx, tenantId, member.userId);
       const memberLinks = await tx
         .select({ value: sql<number>`count(*)::int` })
         .from(members)
@@ -3272,6 +3273,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           deletedTeamInvitations: deletedInvitations.length,
           erasureRequestId: openErasureRequest?.id ?? null,
           avatarUrl: member.avatarUrl,
+          closedSubscriptions,
           ...(buyerAttachmentKeys.length === 0 ? {} : { buyerAttachmentKeys }),
         };
       }
@@ -3283,9 +3285,10 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         deletedTeamInvitations: deletedInvitations.length,
         erasureRequestId: openErasureRequest?.id ?? null,
         avatarUrl: member.avatarUrl,
+        closedSubscriptions,
           ...(buyerAttachmentKeys.length === 0 ? {} : { buyerAttachmentKeys }),
       };
-    }),
+    }, { isolationLevel: 'read committed' }),
 });
 
 // A legacy (tenant, member, product) unique index still predates the mode column and remains
@@ -3382,12 +3385,25 @@ export const createProductGrantRepository = (db: Db): ProductGrantRepository => 
       .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, grantId)))
       .for('update');
     if (current === undefined) return null;
+    const { expected } = window;
+    if (expected !== undefined && (current.memberId !== expected.memberId
+      || !isSameMoment(current.startsAt, expected.startsAt) || !isSameMoment(current.expiresAt, expected.expiresAt))) return 'changed';
     if (current.startsAt === window.startsAt && current.expiresAt === window.expiresAt) {
+      if (current.transferredFromMemberId !== null) {
+        await tx.update(productGrants)
+          .set({ transferredFromMemberId: null })
+          .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, grantId)));
+      }
       return parseGrant(current);
     }
     const rows = await tx
       .update(productGrants)
-      .set({ startsAt: window.startsAt, expiresAt: window.expiresAt, eventRevision: current.eventRevision + 1 })
+      .set({
+        startsAt: window.startsAt,
+        expiresAt: window.expiresAt,
+        transferredFromMemberId: null,
+        eventRevision: current.eventRevision + 1,
+      })
       .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, grantId)))
       .returning();
     const row = rows[0];
@@ -3406,7 +3422,7 @@ export const createProductGrantRepository = (db: Db): ProductGrantRepository => 
       occurredAt: window.occurredAt,
     }, row.eventRevision);
     return parseGrant(row);
-  }),
+  }, { isolationLevel: 'read committed' }),
   revokeGrant: async (tenantId, grantId, expiresAt) => db.transaction(async (tx) => {
     const [current] = await tx.select().from(productGrants)
       .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, grantId)))
@@ -3428,7 +3444,7 @@ export const createProductGrantRepository = (db: Db): ProductGrantRepository => 
       occurredAt: expiresAt,
     }, row.eventRevision);
     return parseGrant(row);
-  }),
+  }, { isolationLevel: 'read committed' }),
   listForMemberWithProductNames: async (tenantId, memberId, now) =>
     (
       await db
@@ -3566,7 +3582,7 @@ export const createProductPriceRepository = (db: Db): ProductPriceRepository => 
 export const createOrderRepository = (
   db: Db,
 ): OrderRepository & OrderDetailRepository & MemberOrderListReader & OrderListItemReader => {
-  const conditionsFor = (tenantId: string, query: Parameters<OrderRepository['list']>[1]): SQL[] => {
+  const conditionsFor = (tenantId: string, query: Omit<Parameters<OrderRepository['list']>[1], 'page' | 'pageSize'>): SQL[] => {
     const conditions: SQL[] = [eq(orders.tenantId, tenantId)];
     if (query.mode !== undefined) conditions.push(eq(orders.mode, query.mode));
     if (query.status !== undefined) conditions.push(eq(orders.status, query.status));
@@ -3617,15 +3633,49 @@ export const createOrderRepository = (
     .leftJoin(salesLinks, and(eq(orders.salesLinkId, salesLinks.id), eq(salesLinks.tenantId, orders.tenantId)))
     .leftJoin(coupons, and(eq(orders.couponId, coupons.id), eq(coupons.tenantId, orders.tenantId)));
 
+  const orderByFor = (query: Pick<Parameters<OrderRepository['list']>[1], 'sortBy' | 'sortDirection'>): SQL[] => {
+    const descending = query.sortDirection !== 'asc';
+    if (query.sortBy === 'amountCents') {
+      const direction = descending ? desc : asc;
+      return [direction(orders.amountCents), direction(orders.createdAt), direction(orders.id)];
+    }
+    return descending
+      ? [sql`${orders.createdAt} DESC NULLS LAST`, desc(orders.id)]
+      : [sql`${orders.createdAt} ASC NULLS FIRST`, asc(orders.id)];
+  };
+
+  const IN_CHUNK_SIZE = 5000;
+
   const toListItems = async (tenantId: string, rows: Awaited<ReturnType<typeof selectListRows>>): Promise<OrderListItem[]> => {
-    const invoiceRows = rows.length === 0 ? [] : await db.select().from(invoices)
-      .where(and(eq(invoices.tenantId, tenantId), inArray(invoices.orderId, rows.map((row) => row.order.id))))
-      .orderBy(desc(sql`${invoices.status} <> 'failed'`), desc(invoices.createdAt), desc(invoices.id));
+    if (rows.length === 0) return [];
+    const orderIds = rows.map((row) => row.order.id);
     const cancelledOrderIds = rows.flatMap((row) => row.order.cancelReason == null ? [] : [row.order.id]);
-    const refundJobRows = cancelledOrderIds.length === 0 ? [] : await db
-      .select({ orderId: orderRefundJobs.orderId, status: orderRefundJobs.status })
-      .from(orderRefundJobs)
-      .where(and(eq(orderRefundJobs.tenantId, tenantId), inArray(orderRefundJobs.orderId, cancelledOrderIds)));
+    const primaryInvoiceByOrder = new Map<string, typeof invoices.$inferSelect>();
+    const multipleInvoiceOrders = new Set<string>();
+    const readInvoices = async () => {
+      for (let offset = 0; offset < orderIds.length; offset += IN_CHUNK_SIZE) {
+        const batch = await db.select().from(invoices)
+          .where(and(eq(invoices.tenantId, tenantId), inArray(invoices.orderId, orderIds.slice(offset, offset + IN_CHUNK_SIZE))))
+          .orderBy(desc(sql`${invoices.status} <> 'failed'`), desc(invoices.createdAt), desc(invoices.id));
+        for (const invoice of batch) {
+          if (primaryInvoiceByOrder.has(invoice.orderId)) multipleInvoiceOrders.add(invoice.orderId);
+          else primaryInvoiceByOrder.set(invoice.orderId, invoice);
+        }
+      }
+    };
+    const refundJobStatusByOrder = new Map<string, (typeof orderRefundJobs.$inferSelect)['status']>();
+    const readRefundJobs = async () => {
+      for (let offset = 0; offset < cancelledOrderIds.length; offset += IN_CHUNK_SIZE) {
+        const batch = await db
+          .select({ orderId: orderRefundJobs.orderId, status: orderRefundJobs.status })
+          .from(orderRefundJobs)
+          .where(and(eq(orderRefundJobs.tenantId, tenantId), inArray(orderRefundJobs.orderId, cancelledOrderIds.slice(offset, offset + IN_CHUNK_SIZE))));
+        for (const job of batch) {
+          if (!refundJobStatusByOrder.has(job.orderId)) refundJobStatusByOrder.set(job.orderId, job.status);
+        }
+      }
+    };
+    await Promise.all([readInvoices(), readRefundJobs()]);
     return rows.map((row) => orderListItemSchema.parse({
       ...normalizeOrderDates(row.order),
       label: orderLabel(row.labelShipment),
@@ -3634,10 +3684,10 @@ export const createOrderRepository = (
       productTitle: row.productTitle,
       couponCode: row.couponCode,
       salesLinkTitle: row.salesLinkTitle ?? undefined,
-      invoice: invoiceRows.find((invoice) => invoice.orderId === row.order.id) ?? null,
-      hasMultipleInvoices: invoiceRows.filter((invoice) => invoice.orderId === row.order.id).length > 1,
+      invoice: primaryInvoiceByOrder.get(row.order.id) ?? null,
+      hasMultipleInvoices: multipleInvoiceOrders.has(row.order.id),
       ...(row.order.cancelReason == null ? {} : {
-        refundJobStatus: refundJobRows.find((job) => job.orderId === row.order.id)?.status ?? null,
+        refundJobStatus: refundJobStatusByOrder.get(row.order.id) ?? null,
       }),
     }));
   };
@@ -3694,7 +3744,7 @@ export const createOrderRepository = (
           fulfilmentStatus: order.fulfilmentStatus ?? null,
           cancelReason: order.cancelReason ?? null,
           ...(order.verificationToken === undefined ? {} : { verificationToken: order.verificationToken }),
-          createdAt: order.createdAt,
+          createdAt: await subscriptionOrderCreatedAt(tx, tenantId, order),
         })
         .onConflictDoNothing()
         .returning();
@@ -3716,7 +3766,7 @@ export const createOrderRepository = (
         },
         occurredAt: row.createdAt,
       }));
-    }),
+    }, { isolationLevel: 'read committed' }),
     findById: async (tenantId, id) => {
       const rows = await db
         .select({
@@ -3758,30 +3808,40 @@ export const createOrderRepository = (
     },
     list: async (tenantId, query) => {
       const conditions = conditionsFor(tenantId, query);
-      const direction = query.sortDirection === 'asc' ? asc : desc;
-      const sortColumn = query.sortBy === 'amountCents' ? orders.amountCents : orders.createdAt;
-      const rows = await selectListRows()
-        .where(and(...conditions))
-        .orderBy(direction(sortColumn), ...(query.sortBy === 'amountCents' ? [direction(orders.createdAt)] : []), direction(orders.id))
-        .limit(query.pageSize)
-        .offset((query.page - 1) * query.pageSize);
-      const totals = await db
-        .select({ value: sql<number>`count(*)::int` })
-        .from(orders)
-        .innerJoin(members, and(eq(orders.memberId, members.id), eq(members.tenantId, orders.tenantId)))
-        .innerJoin(products, and(eq(orders.productId, products.id), eq(products.tenantId, orders.tenantId)))
-        .where(and(...conditions));
-      const sourceRows = await db.selectDistinct({ value: sql<string>`${orders.attribution}->>'utmSource'` })
-        .from(orders).where(and(
-          eq(orders.tenantId, tenantId),
-          ...(query.mode === undefined ? [] : [eq(orders.mode, query.mode)]),
-          sql`${orders.attribution}->>'utmSource' IS NOT NULL`,
-        )).orderBy(sql`${orders.attribution}->>'utmSource'`);
+      const countQuery = query.search === undefined
+        ? db.select({ value: sql<number>`count(*)::int` }).from(orders).where(and(...conditions))
+        : db
+          .select({ value: sql<number>`count(*)::int` })
+          .from(orders)
+          .innerJoin(members, and(eq(orders.memberId, members.id), eq(members.tenantId, orders.tenantId)))
+          .innerJoin(products, and(eq(orders.productId, products.id), eq(products.tenantId, orders.tenantId)))
+          .where(and(...conditions));
+      const [rows, totals, sourceRows] = await Promise.all([
+        selectListRows()
+          .where(and(...conditions))
+          .orderBy(...orderByFor(query))
+          .limit(query.pageSize)
+          .offset((query.page - 1) * query.pageSize),
+        countQuery,
+        db.selectDistinct({ value: sql<string>`${orders.attribution}->>'utmSource'` })
+          .from(orders).where(and(
+            eq(orders.tenantId, tenantId),
+            ...(query.mode === undefined ? [] : [eq(orders.mode, query.mode)]),
+            sql`${orders.attribution}->>'utmSource' IS NOT NULL`,
+          )).orderBy(sql`${orders.attribution}->>'utmSource'`),
+      ]);
       return {
         orders: await toListItems(tenantId, rows),
         total: totals[0]?.value ?? 0,
         sources: sourceRows.map((row) => row.value),
       };
+    },
+    listAll: async (tenantId, query) => {
+      const conditions = conditionsFor(tenantId, query);
+      const rows = await selectListRows()
+        .where(and(...conditions))
+        .orderBy(...orderByFor(query));
+      return toListItems(tenantId, rows);
     },
     listByIds: async (tenantId, orderIds) => {
       if (orderIds.length === 0) return [];
@@ -3874,7 +3934,7 @@ export const createOrderRepository = (
             eq(orders.mode, 'live'),
             eq(orders.status, 'paid'),
             isNull(orders.cancelReason),
-            sql`${orders.createdAt}::timestamptz >= ${sinceIso}::timestamptz`,
+            sql`${orderSoldAtSql} >= ${sinceIso}::timestamptz`,
           ),
         )
         .groupBy(orders.currency),
@@ -3886,7 +3946,7 @@ export const createOrderRepository = (
           and(
             eq(orders.tenantId, tenantId),
             eq(orders.mode, 'live'),
-            sql`${orders.createdAt}::timestamptz >= ${sinceIso}::timestamptz`,
+            sql`${orderSoldAtSql} >= ${sinceIso}::timestamptz`,
           ),
         );
       return rows[0]?.value ?? 0;
@@ -3929,10 +3989,10 @@ export const createOrderRepository = (
               eq(orders.mode, 'live'),
               eq(orders.status, 'paid'),
               isNull(orders.cancelReason),
-              sql`${orders.createdAt} <= ${query.paidBefore}`,
+              sql`${orderSoldAtSql} <= ${query.paidBefore}::timestamptz`,
             ),
           )
-          .orderBy(desc(orders.createdAt), desc(orders.id))
+          .orderBy(desc(orderSoldAtSql), desc(orders.id))
           .limit(query.limit)
       ).map((row) => paidWithoutGrantRowSchema.parse(row)),
   };
@@ -3960,7 +4020,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
     const row = rows[0];
     return row ? parseOrder(row) : null;
   },
-  findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId, mode) => {
+  findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId, mode, exceptInvoiceId) => {
     const rows = await db
       .select()
       .from(orders)
@@ -3969,12 +4029,24 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
           eq(orders.tenantId, tenantId),
           sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
           ...(mode === undefined ? [] : [eq(orders.mode, mode)]),
+          ...(exceptInvoiceId === undefined ? [] : [sql`${orders.providerObjectIds} ->> 'invoice' IS DISTINCT FROM ${exceptInvoiceId}`]),
         ),
       )
       .orderBy(desc(orders.createdAt), desc(orders.id))
       .limit(1);
     const row = rows[0];
     return row ? parseOrder(row) : null;
+  },
+  hasOtherFailedSubscriptionInvoice: async (tenantId, providerSubscriptionId, mode, paidInvoiceId) => {
+    const [row] = await db.select({ id: orders.id }).from(orders).where(and(
+      eq(orders.tenantId, tenantId),
+      eq(orders.mode, mode),
+      eq(orders.provider, 'stripe'),
+      eq(orders.status, 'failed'),
+      sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
+      sql`${orders.providerObjectIds} ->> 'invoice' IS DISTINCT FROM ${paidInvoiceId}`,
+    )).limit(1);
+    return row !== undefined;
   },
   listAccessRetainingOrdersForMemberProduct: async (tenantId, memberId, productId) => {
     const rows = await db
@@ -4007,6 +4079,38 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
     const row = rows[0];
     return row ? parseOrder(row) : null;
   },
+  attachPaymentReferences: async (tenantId, orderId, references) => {
+    if (Object.keys(references).length === 0) return;
+    const additions = JSON.stringify(references);
+    await db
+      .update(orders)
+      .set({ providerObjectIds: sql`${additions}::jsonb || ${orders.providerObjectIds}` })
+      .where(and(
+        eq(orders.tenantId, tenantId),
+        eq(orders.id, orderId),
+        sql`not (${orders.providerObjectIds} ?& array(select jsonb_object_keys(${additions}::jsonb)))`,
+      ));
+  },
+  markOrderPaid: async (tenantId, orderId, references, paidAt, settlement) => {
+    const additions = JSON.stringify(references);
+    const rows = await db
+      .update(orders)
+      .set({
+        status: 'paid',
+        paidAt,
+        providerObjectIds: sql`(${orders.providerObjectIds} - 'paymentIntent' - 'charge') || ${additions}::jsonb`,
+        ...settlement,
+        lines: sql`order_single_product_line(${orders.tenantId}, ${orders.productId}, ${settlement.amountCents + settlement.discountCents}::integer)`,
+      })
+      .where(and(
+        eq(orders.tenantId, tenantId),
+        eq(orders.id, orderId),
+        eq(orders.status, 'failed'),
+      ))
+      .returning();
+    const row = rows[0];
+    return row ? parseOrder(row) : null;
+  },
   markOrderPartiallyRefunded: async (tenantId, orderId) => {
     const rows = await db
       .update(orders)
@@ -4021,6 +4125,33 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
       .returning();
     const row = rows[0];
     return row ? parseOrder(row) : null;
+  },
+  revokeTransferredAccess: async (tenantId, { originMemberId, productId, mode, at, keep }) => {
+    const grants = createProductGrantRepository(db);
+    const attempted = new Set<string>();
+    let revoked = 0;
+    for (;;) {
+      const rows = await db
+        .select({ id: productGrants.id })
+        .from(productGrants)
+        .where(and(
+          eq(productGrants.tenantId, tenantId),
+          eq(productGrants.transferredFromMemberId, originMemberId),
+          ne(productGrants.memberId, originMemberId),
+          eq(productGrants.productId, productId),
+          eq(productGrants.mode, mode),
+          or(isNull(productGrants.expiresAt), gt(productGrants.expiresAt, at)),
+        ))
+        .orderBy(productGrants.id)
+        .for('update');
+      const excess = rows.slice(keep);
+      if (excess.length === 0) return revoked;
+      for (const { id } of excess) {
+        if (attempted.has(id)) throw new Error(`Transferred grant ${id} is still unexpired after its revocation`);
+        attempted.add(id);
+        if (await grants.revokeGrant(tenantId, id, at)) revoked += 1;
+      }
+    }
   },
 });
 
@@ -4108,7 +4239,8 @@ export const createMemberSubscriptionRepository = (db: Db): MemberSubscriptionRe
         occurredAt: row.updatedAt,
       }));
     }),
-    update: async (tenantId, subscription) => db.transaction(async (tx) => {
+    update: async (tenantId, subscription, changeId) => db.transaction(async (tx) => {
+      const changeSuffix = changeId === undefined ? '' : `:${changeId}`;
       const rows = await tx
         .update(memberSubscriptions)
         .set({
@@ -4124,7 +4256,7 @@ export const createMemberSubscriptionRepository = (db: Db): MemberSubscriptionRe
       const row = rows[0];
       if (row === undefined) return null;
       await appendMemberEvent(tx, memberEventSchema.parse({
-        id: `subscription-change:${row.id}:${row.updatedAt}:${row.status}:${row.currentPeriodEnd}`,
+        id: `subscription-change:${row.id}:${row.updatedAt}:${row.status}:${row.currentPeriodEnd}${changeSuffix}`,
         tenantId,
         memberId: row.memberId,
         type: 'subscription-change',
@@ -4258,7 +4390,29 @@ export const createApiKeyRateLimitRepository = (db: Db): ApiKeyRateLimitReposito
   },
 });
 
-export const createPublicRateLimitRepository = (db: Db): PublicRateLimitRepository => ({
+export const createCertificateAdmissionDirectory = (db: Db): CertificateAdmissionDirectory => ({
+  readSnapshot: async () => {
+    const rows = await db.select({ kind: sql<string>`'workspace'`, name: tenants.slug }).from(tenants)
+      .unionAll(db.select({ kind: sql<string>`'domain'`, name: tenantDomains.domain }).from(tenantDomains)
+        .where(eq(tenantDomains.verified, true)));
+    const workspaceSlugs: string[] = [];
+    const verifiedDomains: string[] = [];
+    for (const raw of rows) {
+      const row = certificateAdmissionNameSchema.parse(raw);
+      (row.kind === 'workspace' ? workspaceSlugs : verifiedDomains).push(row.name);
+    }
+    return { workspaceSlugs, verifiedDomains };
+  },
+});
+
+export const createPublicRateLimitRepository = (db: Db): PublicRateLimitRepository & PublicRateLimitReader => ({
+  hasCapacity: async (input) => {
+    const [row] = await db.select({ count: rateLimitBuckets.count }).from(rateLimitBuckets).where(and(
+      eq(rateLimitBuckets.scope, input.scope), eq(rateLimitBuckets.key, input.key),
+      gte(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
+    ));
+    return (row?.count ?? 0) < input.limit;
+  },
   claim: async (input) => {
     const [row] = await db.insert(rateLimitBuckets).values({
       scope: input.scope,
@@ -4269,12 +4423,12 @@ export const createPublicRateLimitRepository = (db: Db): PublicRateLimitReposito
     }).onConflictDoUpdate({
       target: [rateLimitBuckets.scope, rateLimitBuckets.key],
       set: {
-        windowStartedAt: input.windowStartedAt,
-        expiresAt: input.expiresAt,
-        count: sql`case when ${rateLimitBuckets.windowStartedAt} = ${input.windowStartedAt}::timestamptz then ${rateLimitBuckets.count} + 1 else 1 end`,
+        windowStartedAt: sql`greatest(${rateLimitBuckets.windowStartedAt}, ${input.windowStartedAt}::timestamptz)`,
+        expiresAt: sql`case when ${rateLimitBuckets.windowStartedAt} < ${input.windowStartedAt}::timestamptz then ${input.expiresAt}::timestamptz else ${rateLimitBuckets.expiresAt} end`,
+        count: sql`case when ${rateLimitBuckets.windowStartedAt} >= ${input.windowStartedAt}::timestamptz then ${rateLimitBuckets.count} + 1 else 1 end`,
       },
       setWhere: or(
-        ne(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
+        lt(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
         sql`${rateLimitBuckets.count} + 1 <= ${input.limit}`,
       ) ?? sql`false`,
     }).returning({ count: rateLimitBuckets.count });
@@ -4289,13 +4443,14 @@ export const createPublicRateLimitRepository = (db: Db): PublicRateLimitReposito
   },
 });
 
-const WORKSPACE_STRIPE_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
+const WORKSPACE_ROW_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
+  ...SES_CREDENTIAL_KEYS,
   'stripe.restrictedKey', 'stripe.webhookSecret', 'stripe.webhookEndpointId',
   'stripe.testRestrictedKey', 'stripe.testWebhookSecret', 'stripe.testWebhookEndpointId',
 ]);
 
-// A payment source switch locks the workspace row before it compares these rows, so a credential write or deletion
-// either commits before that comparison or waits until the switch has committed.
+// A payment source switch and an SES quota refresh lock the workspace row before they compare these rows, so a credential
+// write or deletion either commits before that comparison or waits until the switch or the refresh has committed.
 const shareWorkspaceRow = async (tx: Db, tenantId: string): Promise<void> => {
   await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('share');
 };
@@ -4347,17 +4502,21 @@ export const createTenantSecretRepository = (db: Db): TenantSecretRepository => 
       if (!row) throw new Error('tenant_secrets upsert returned no row');
       return parseSecret(row);
     };
-    if (!WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(secret.key)) return write(db);
+    if (!WORKSPACE_ROW_CREDENTIAL_KEYS.has(secret.key)) return write(db);
     return db.transaction(async (tx) => {
       await shareWorkspaceRow(tx, tenantId);
       return write(tx);
     }, { isolationLevel: 'read committed' });
   },
-  upsertMany: async (tenantId, secrets) => {
+  upsertMany: async (tenantId, secrets, options) => {
     if (secrets.length === 0) return [];
-    const needsWorkspaceLock = secrets.some((secret) => WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(secret.key));
+    const removed = options?.remove ?? [];
+    const needsWorkspaceLock = [...secrets.map((secret) => secret.key), ...removed].some((key) => WORKSPACE_ROW_CREDENTIAL_KEYS.has(key));
     return db.transaction(async (tx) => {
       if (needsWorkspaceLock) await shareWorkspaceRow(tx, tenantId);
+      if (removed.length > 0) {
+        await tx.delete(tenantSecrets).where(and(eq(tenantSecrets.tenantId, tenantId), inArray(tenantSecrets.key, [...removed])));
+      }
       const rows = await tx
         .insert(tenantSecrets)
         .values(secrets.map((secret) => ({
@@ -4389,7 +4548,7 @@ export const createTenantSecretRepository = (db: Db): TenantSecretRepository => 
       .delete(tenantSecrets)
       .where(and(eq(tenantSecrets.tenantId, tenantId), eq(tenantSecrets.key, key)))
       .returning({ id: tenantSecrets.id })).length > 0;
-    if (!WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(key)) return remove(db);
+    if (!WORKSPACE_ROW_CREDENTIAL_KEYS.has(key)) return remove(db);
     return db.transaction(async (tx) => {
       await shareWorkspaceRow(tx, tenantId);
       return remove(tx);
@@ -4407,7 +4566,7 @@ export const createTenantSecretScan = (db: Db): TenantSecretScanPort => ({
     ).map(parseSecret),
   deleteById: async (id) => db.transaction(async (tx) => {
     const [stored] = await tx.select({ tenantId: tenantSecrets.tenantId, key: tenantSecrets.key }).from(tenantSecrets).where(eq(tenantSecrets.id, id));
-    if (stored !== undefined && WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(stored.key)) await shareWorkspaceRow(tx, stored.tenantId);
+    if (stored !== undefined && WORKSPACE_ROW_CREDENTIAL_KEYS.has(stored.key)) await shareWorkspaceRow(tx, stored.tenantId);
     const rows = await tx
       .delete(tenantSecrets)
       .where(eq(tenantSecrets.id, id))
@@ -4490,7 +4649,7 @@ export const createProcessedPaymentEventRepository = (db: Db): ProcessedPaymentE
         .where(and(claim, gt(processedPaymentEvents.leaseExpiresAt, finalizedAt)))
         .returning({ id: processedPaymentEvents.id });
       if (finalized === undefined) throw new Error('Payment event claim is no longer held');
-    }),
+    }, { isolationLevel: 'read committed' }),
     release: async (tenantId, eventId, workerId) => {
       await db
         .delete(processedPaymentEvents)
@@ -4567,7 +4726,7 @@ export const createPurchaseRepository = (db: Db): PurchaseRepository => ({
       }
 
       return { member, grantCreated: grantRows.length > 0 };
-    }),
+    }, { isolationLevel: 'read committed' }),
 });
 
 export const createDevMagicLinkReader = (db: Db): DevMagicLinkReader => ({
@@ -4642,10 +4801,30 @@ const domainWriteCondition = (expected: Parameters<TenantDomainRepository['patch
     eq(tenantDomains.verified, false),
   );
 
+const tenantDomainColumns = () => ({ ...getTableColumns(tenantDomains), ownershipVerifiedAt: domainOwnershipVerifiedAt });
+
 export const createTenantDomainRepository = (db: Db): TenantDomainRepository => ({
+  withHostLock: (domain, operation, commit) => withIndependentConnection(db, async (connection) => {
+    const rollback = new Error('Domain operation did not commit');
+    let rejected: { value: Awaited<ReturnType<typeof operation>> } | undefined;
+    try {
+      return await connection.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${domain}, 900))`);
+        const result = await operation(createTenantDomainRepository(tx), createTenantDomainEventRepository(tx));
+        if (commit !== undefined && !commit(result)) {
+          rejected = { value: result };
+          throw rollback;
+        }
+        return result;
+      }, { isolationLevel: 'read committed' });
+    } catch (cause) {
+      if (cause === rollback && rejected !== undefined) return rejected.value;
+      throw cause;
+    }
+  }),
   findByDomain: async (domain) => {
     const rows = await db
-      .select()
+      .select(tenantDomainColumns())
       .from(tenantDomains)
       .where(and(eq(tenantDomains.domain, domain), eq(tenantDomains.verified, true)))
       .limit(1);
@@ -4653,7 +4832,7 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
   },
   findAnyByDomain: async (domain) => {
     const rows = await db
-      .select()
+      .select(tenantDomainColumns())
       .from(tenantDomains)
       .where(eq(tenantDomains.domain, domain))
       .limit(1);
@@ -4664,33 +4843,61 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
       .map(toTenantDomain),
   listByTenant: async (tenantId) =>
     (await db
-      .select()
+      .select(tenantDomainColumns())
       .from(tenantDomains)
       .where(eq(tenantDomains.tenantId, tenantId))
       .orderBy(tenantDomains.domain)).map(toTenantDomain),
-  insert: async (tenantId, domain) => {
-    const rows = await db
+  insert: async (tenantId, domain, expiry) => db.transaction(async (tx) => {
+    if (expiry !== undefined) {
+      const [previous] = await tx.select({ id: tenantDomains.id, tenantId: tenantDomains.tenantId }).from(tenantDomains)
+        .where(eq(tenantDomains.domain, domain.domain));
+      if (previous !== undefined) await expirePendingDomain(tx, previous.tenantId, previous.id, expiry);
+    }
+    const rows = await tx
       .insert(tenantDomains)
       .values({ ...domain, tenantId })
       .onConflictDoNothing({ target: tenantDomains.domain })
       .returning();
     return rows[0] === undefined ? null : toTenantDomain(rows[0]);
+  }, { isolationLevel: 'read committed' }),
+  expirePending: (tenantId, id, change) => db.transaction(
+    (tx) => expirePendingDomain(tx, tenantId, id, change), { isolationLevel: 'read committed' }),
+  listExpiredPending: async (at, limit) => (await db.select(tenantDomainColumns()).from(tenantDomains)
+    .where(expiredPendingDomainCondition(at)).orderBy(sql`${tenantDomains.lastCheckedAt} asc nulls first`, tenantDomains.createdAt, tenantDomains.id).limit(limit)).map(toTenantDomain),
+  listExpiredDomains: async (tenantId, limit) => {
+    const rows = await db.select({ domain: tenantDomainEvents.domain, at: sql<string>`max(${tenantDomainEvents.at})`.as('at') })
+      .from(tenantDomainEvents).where(and(eq(tenantDomainEvents.tenantId, tenantId),
+        eq(tenantDomainEvents.kind, 'domain_removed'), eq(tenantDomainEvents.detail, 'pending_expired'),
+        sql`not exists (select 1 from tenant_domain_events later
+          where later.tenant_id = tenant_domain_events.tenant_id and later.domain = tenant_domain_events.domain
+            and (later.at > tenant_domain_events.at or (later.at = tenant_domain_events.at and later.id <> tenant_domain_events.id)))`))
+      .groupBy(tenantDomainEvents.domain).orderBy(sql`max(${tenantDomainEvents.at}) desc`, tenantDomainEvents.domain).limit(limit);
+    return rows.map(({ domain }) => domain);
   },
-  patch: async (tenantId, id, { records, ...patch }, expected) => {
-    const rows = await db
+  patch: async (tenantId, id, { records, ownershipVerifiedAt, ...patch }, expected) => db.transaction(async (tx) => {
+    const rows = await tx
       .update(tenantDomains)
       .set({
         ...patch,
+        ownershipVerifiedAt: sql`coalesce(${tenantDomains.ownershipVerifiedAt},
+          case when ${tenantDomains.providerVerified} then coalesce(${tenantDomains.lastCheckedAt}, ${tenantDomains.createdAt}) end,
+          ${ownershipVerifiedAt ?? null}::timestamptz)`,
         ...(records === undefined || expected !== undefined ? {} : { records: mergedRecordsSql(records) }),
       })
       .where(and(eq(tenantDomains.tenantId, tenantId), eq(tenantDomains.id, id), domainWriteCondition(expected)))
       .returning();
+    if (rows[0] !== undefined) await recordDomainOwnership(tx, rows[0]);
     return rows[0] === undefined ? null : toTenantDomain(rows[0]);
-  },
+  }, { isolationLevel: 'read committed' }),
   markVerified: async (tenantId, id, { records, ...patch }, event, expected) => db.transaction(async (tx) => {
+    if (!await lockSurfaceWorkspace(tx, tenantId)) return null;
     const rows = await tx
       .update(tenantDomains)
-      .set({ ...patch, verified: true, ...(expected === undefined ? { records: mergedRecordsSql(records) } : {}) })
+      .set({ ...patch, verified: true,
+        ownershipVerifiedAt: sql`coalesce(${tenantDomains.ownershipVerifiedAt},
+          case when ${tenantDomains.providerVerified} then coalesce(${tenantDomains.lastCheckedAt}, ${tenantDomains.createdAt}) end,
+          ${patch.ownershipVerifiedAt ?? null}::timestamptz)`,
+        ...(expected === undefined ? { records: mergedRecordsSql(records) } : {}) })
       .where(and(
         eq(tenantDomains.tenantId, tenantId),
         eq(tenantDomains.id, id),
@@ -4703,16 +4910,29 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
     await tx.insert(tenantDomainEvents).values({
       ...event, tenantId, domain: row.domain, kind: 'domain_verified', detail: null, at: patch.verifiedAt,
     });
+    await reconcileSurfaceAssignments(
+      tx,
+      tenantId,
+      (current, domains) => assignmentsAfterVerification(tenantId, current, domains, row.id),
+      { id: event.id, actorUserId: event.actorUserId, at: patch.verifiedAt },
+    );
     return toTenantDomain(row);
-  }),
-  remove: async (tenantId, id) => {
-    const rows = await db
+  }, { isolationLevel: 'read committed' }),
+  remove: async (tenantId, id, change) => db.transaction(async (tx) => {
+    if (!await lockSurfaceWorkspace(tx, tenantId)) return false;
+    await reconcileSurfaceAssignments(
+      tx,
+      tenantId,
+      (current, domains) => assignmentsAfterRemoval(tenantId, current, domains, id),
+      change ?? { id: crypto.randomUUID(), actorUserId: null, at: new Date().toISOString() },
+    );
+    const rows = await tx
       .delete(tenantDomains)
       .where(and(eq(tenantDomains.tenantId, tenantId), eq(tenantDomains.id, id)))
       .returning({ id: tenantDomains.id });
     return rows.length > 0;
-  },
-  listOldestPendingPerTenant: async (limit, providers) => {
+  }, { isolationLevel: 'read committed' }),
+  listOldestPendingPerTenant: async (limit, providers, at) => {
     const ranked = db
       .select({
         id: tenantDomains.id,
@@ -4723,10 +4943,11 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
         eq(tenantDomains.kind, 'custom'),
         eq(tenantDomains.verified, false),
         providers === undefined ? undefined : inArray(tenantDomains.provider, providers),
+        at === undefined ? undefined : sql`not (${expiredPendingDomainCondition(at)})`,
       ))
       .as('ranked');
     const rows = await db
-      .select({ domain: tenantDomains })
+      .select({ domain: tenantDomainColumns() })
       .from(tenantDomains)
       .innerJoin(ranked, eq(ranked.id, tenantDomains.id))
       .where(eq(ranked.rank, 1))
@@ -4750,6 +4971,11 @@ const tenantColumnsWithoutOrganization = (): Omit<typeof tenants._.columns, 'org
   const columns = { ...getTableColumns(tenants) };
   Reflect.deleteProperty(columns, 'organizationId');
   return columns;
+};
+
+const storedCrossBorderVat = (value: unknown): CrossBorderVatSettings | null => {
+  const parsed = crossBorderVatSettingsSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 };
 
 const tenantSettingsColumns = (changes: TenantSettingsPatch) => ({
@@ -4777,6 +5003,8 @@ const tenantSettingsColumns = (changes: TenantSettingsPatch) => ({
   shippingRates: changes.shippingRates,
   inpostGeowidgetToken: changes.inpostGeowidgetToken,
   checkoutReturnOrigins: changes.checkoutReturnOrigins,
+  storefrontMode: changes.storefront?.mode,
+  storefrontExternalOrigin: changes.storefront?.externalOrigin,
   accentColor: changes.accentColor,
   accentLight: changes.accentLight,
   faviconUrl: changes.faviconUrl,
@@ -4801,6 +5029,7 @@ const tenantSettingsColumns = (changes: TenantSettingsPatch) => ({
   invoicingProvider: changes.invoicingProvider,
   invoiceSellerName: changes.invoiceSellerName,
   invoiceSellerAddress: changes.invoiceSellerAddress,
+  crossBorderVat: changes.crossBorderVat,
 });
 
 export const createTenantRepository = (
@@ -4847,6 +5076,8 @@ export const createTenantRepository = (
         shippingRates: tenants.shippingRates,
         inpostGeowidgetToken: tenants.inpostGeowidgetToken,
         checkoutReturnOrigins: tenants.checkoutReturnOrigins,
+        storefrontMode: tenants.storefrontMode,
+        storefrontExternalOrigin: tenants.storefrontExternalOrigin,
         accentColor: tenants.accentColor,
         accentLight: tenants.accentLight,
         faviconUrl: tenants.faviconUrl,
@@ -4871,6 +5102,7 @@ export const createTenantRepository = (
         invoicingProvider: tenants.invoicingProvider,
         invoiceSellerName: tenants.invoiceSellerName,
         invoiceSellerAddress: tenants.invoiceSellerAddress,
+        crossBorderVat: tenants.crossBorderVat,
       })
       .from(tenants)
       .where(eq(tenants.id, tenantId))
@@ -4902,6 +5134,7 @@ export const createTenantRepository = (
           shippingRates: storedShippingRatesSchema.parse(row.shippingRates),
           inpostGeowidgetToken: row.inpostGeowidgetToken,
           checkoutReturnOrigins: row.checkoutReturnOrigins,
+          storefront: { mode: row.storefrontMode, externalOrigin: row.storefrontMode === 'external' ? row.storefrontExternalOrigin : null },
           accentColor: row.accentColor,
           accentLight: row.accentLight,
           faviconUrl: row.faviconUrl,
@@ -4941,6 +5174,7 @@ export const createTenantRepository = (
           invoicingProvider: row.invoicingProvider,
           invoiceSellerName: row.invoiceSellerName,
           invoiceSellerAddress: row.invoiceSellerAddress,
+          crossBorderVat: storedCrossBorderVat(row.crossBorderVat),
         }
       : null;
   },
@@ -4950,14 +5184,18 @@ export const createTenantRepository = (
     if (!locked) return null;
     const current = await createTenantRepository(tx).findSettings(tenantId);
     if (current === null) return null;
-    const changes = await change(current);
+    const changes = await change(current, {
+      listSurfaceAssignments: (lockedTenantId) => createSurfaceAssignmentRepository(tx).listByTenant(lockedTenantId),
+      findSpace: (lockedTenantId, spaceId) => createSpaceRepository(tx).findById(lockedTenantId, spaceId),
+      firstDestinationChoiceSaleDate: (lockedTenantId) => createOrderVatDecisionRepository(tx).firstDestinationChoiceSaleDate(lockedTenantId),
+    });
     if (!changes.ok) return changes;
     await tx
       .update(tenants)
       .set({ ...tenantSettingsColumns(changes.value), contentVersion: sql`${tenants.contentVersion} + 1` })
       .where(eq(tenants.id, tenantId));
     return ok({ ...current, ...changes.value });
-  }),
+  }, { isolationLevel: 'read committed' }),
   createTenantWithOwnerGrant: async (input, options) =>
     db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext('together:first-tenant'))`);
@@ -5002,7 +5240,7 @@ export const createTenantRepository = (
         await tx.insert(tenantAuditEvents).values(input.provisionAudit);
       }
       return tenant;
-    }),
+    }, { isolationLevel: 'read committed' }),
   hasAny: async () => {
     const rows = await db.select({ id: tenants.id }).from(tenants).limit(1);
     return rows.length > 0;
@@ -5065,6 +5303,28 @@ export const createOnboardingStateRepository = (db: Db): OnboardingStateReposito
       .where(eq(tenants.id, tenantId))
       .limit(1);
     return rows[0]?.onboardingDismissedAt ?? null;
+  },
+  findSignals: async (tenantId) => {
+    const [row] = await db
+      .select({
+        dismissedAt: tenants.onboardingDismissedAt,
+        hasCourse: sql<boolean>`exists (select 1 from ${courses} as c where c.tenant_id = ${tenantId})`,
+        hasLesson: sql<boolean>`exists (select 1 from ${courseLessons} as cl where cl.tenant_id = ${tenantId})`,
+        hasPublishedProduct: sql<boolean>`exists (select 1 from ${products} as p where p.tenant_id = ${tenantId} and p.published = true)`,
+        hasProductWithActivePrice: sql<boolean>`exists (select 1 from ${productPrices} as pp inner join ${products} as p on p.tenant_id = pp.tenant_id and p.id = pp.product_id where pp.tenant_id = ${tenantId} and pp.active = true and pp.imported = false)`,
+        hasMember: sql<boolean>`exists (select 1 from ${members} as m where m.tenant_id = ${tenantId})`,
+      })
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .limit(1);
+    return row ?? {
+      dismissedAt: null,
+      hasCourse: false,
+      hasLesson: false,
+      hasPublishedProduct: false,
+      hasProductWithActivePrice: false,
+      hasMember: false,
+    };
   },
   dismiss: async (tenantId, dismissedAt) => {
     await db
@@ -5175,7 +5435,7 @@ export const createTenantTeamRepository = (db: Db): TenantTeamRepository => ({
     if (rows.length === 0) return false;
     await tx.insert(tenantAuditEvents).values({ ...audit, tenantId });
     return true;
-  }),
+  }, { isolationLevel: 'read committed' }),
   activateInvitation: async (tenantId, userId, id, audit) => db.transaction(async (tx) => {
     const accounts = await tx.select({ email: user.email, emailVerified: user.emailVerified }).from(user)
       .where(eq(user.id, userId)).for('update');
@@ -5190,7 +5450,7 @@ export const createTenantTeamRepository = (db: Db): TenantTeamRepository => ({
       .onConflictDoNothing({ target: [tenantAdmins.tenantId, tenantAdmins.userId] });
     await tx.insert(tenantAuditEvents).values({ ...audit, tenantId });
     return true;
-  }),
+  }, { isolationLevel: 'read committed' }),
   revokeInvitation: async (tenantId, userId, audit) => db.transaction(async (tx) => {
     const rows = await tx.delete(tenantAdminInvitations).where(and(
       eq(tenantAdminInvitations.tenantId, tenantId), eq(tenantAdminInvitations.userId, userId),

@@ -134,6 +134,39 @@ describe('listMyTenants', () => {
     )).resolves.toMatchObject({ ok: true, value: { dataResetEnvironment: null } });
   });
 
+  it('offers sign-in client approvals only to verified platform owners when the provider is enabled', async () => {
+    const signInClientActivation = { ownerEmails: [identity.email], providerEnabled: true };
+    await expect(listMyTenants({ identity }, { ...deps(true, 'closed'), signInClientActivation }))
+      .resolves.toMatchObject({ ok: true, value: { canManageSignInClients: true, oidcProviderEnabled: true } });
+    for (const [ctx, enabled] of [
+      [{ identity }, false],
+      [{ identity: { ...identity, email: 'other@example.test' } }, true],
+      [{ identity: { ...identity, emailVerified: false } }, true],
+      [{ identity, capabilities: ['tenant:list-own'] as const }, true],
+    ] as const) {
+      const result = await listMyTenants(ctx, { ...deps(true, 'closed'), signInClientActivation: { ...signInClientActivation, providerEnabled: enabled } });
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.value).not.toHaveProperty('canManageSignInClients');
+        if (enabled) expect(result.value.oidcProviderEnabled).toBe(true);
+        else expect(result.value).not.toHaveProperty('oidcProviderEnabled');
+      }
+    }
+  });
+
+  it.each([false, true])('exposes only the public issuer origin when provider enablement is %s', async (providerEnabled) => {
+    const result = await listMyTenants({ identity }, {
+      ...deps(true, 'closed'), signInClientActivation: { ownerEmails: [], providerEnabled },
+      oauth2: { issuer: 'https://issuer.example.test/api/oauth2' },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    if (providerEnabled) expect(result.value.oidcIssuerOrigin).toBe('https://issuer.example.test');
+    else expect(result.value).not.toHaveProperty('oidcIssuerOrigin');
+    expect(result.value).not.toHaveProperty('canManageSignInClients');
+    expect(result.value).not.toHaveProperty('oauth2');
+  });
+
   it('withholds the reset environment from an owner whose e-mail is unverified', async () => {
     const platformReset = { environment: 'staging', ownerEmails: ['creator@example.test'] };
 

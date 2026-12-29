@@ -219,7 +219,17 @@ stored paid amount plus the stored discount, without consulting today's price. F
 with one paid order and grants every nonphysical product through the existing
 enrollment behavior. Refunds and reconciliation continue to count one payment.
 
-Opening `/offer/<slug>` serves a live-only server-rendered handoff with the
+What `/offer/<slug>` answers depends on the host. A host that serves Checkout,
+which includes every workspace without separate surface addresses, serves the
+handoff described below. While the [built-in
+storefront](shop.md#built-in-storefront) is on, a Storefront host without
+Checkout shows the [sales-link page](shop.md#sales-link-page) with the same
+variant choices applied, and its "Buy" link
+opens the handoff on the Checkout origin with `return` set to that page. Other
+hosts redirect as the [surface
+table](custom-domains.md#surfaces-a-host-serves) lists.
+
+On a host that serves Checkout, opening `/offer/<slug>` serves a live-only server-rendered handoff with the
 sales-link heading and description in its title and Open Graph tags, plus the
 tenant favicon. A centred card shows the tenant's checkout display name, HTTPS
 logo when configured, accent colour, optional background colour and a CSS spinner.
@@ -243,8 +253,13 @@ to the platform offer page.
 A sales page can send `/offer/<slug>?return=<encoded-https-url>` to return to a
 specific section. The handoff forwards this value as `returnUrl` in the checkout
 POST body, including in the form used without JavaScript. It is accepted only
-when it is an absolute HTTPS URL of at most 2000 characters and its parsed
-origin matches `cancelReturnUrl`, including the scheme, host and port. An absent
+when it is an absolute HTTPS URL of at most 2000 characters with no user name
+or password and its parsed origin, including the scheme, host and port, matches
+`cancelReturnUrl` or one of the workspace's own storefront addresses: its
+Storefront or Checkout address and its external storefront address (see
+[Storefront](settings.md#storefront)). Origins listed only in
+`checkoutReturnOrigins` and addresses of another workspace are not accepted
+here. An absent
 or rejected request uses the configured address, or the platform offer page
 when none is configured. A `/link/<key>` redirect preserves this query parameter.
 The Together checkout page at `?checkout=together` keeps its existing cancellation
@@ -253,8 +268,9 @@ behaviour, regardless of the configured address or query parameter.
 User agents matching the edge crawler list receive the same metadata without
 scripts or forms: facebookexternalhit, Twitterbot, LinkedInBot, Slackbot,
 Discordbot, WhatsApp, TelegramBot, Googlebot, redditbot and Applebot. The checkout
-POST also refuses these crawlers. The edge forwards crawler requests before
-browser fallbacks, including `?checkout=together` and `status=success|cancelled`.
+POST also refuses these crawlers. The hosted edge forwards crawler requests before
+browser fallbacks, including `?checkout=together` and `status=success|cancelled`;
+the Kubernetes edge forwards every request.
 
 Staff test purchases use the Together checkout page at `/checkout/<productRef>`
 or `/offer/<slug>?checkout=together` and its **Stripe test mode** switch.

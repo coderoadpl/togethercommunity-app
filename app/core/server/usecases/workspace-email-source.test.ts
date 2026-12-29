@@ -85,6 +85,7 @@ const harness = (snapshot: Partial<WorkspaceEmailSourceSnapshot> = {}, identityV
     findByTenant: async () => stored,
     findByWebhookToken: async () => null,
     upsert: async (_tenantId, next) => { events.push(`settings:${next.identityVerifiedAt ?? 'unverified'}`); stored = next; return next; },
+    updateQuotaIfSesStateMatches: async () => false,
   };
   const readIdentity: SesOnboardingControlPlane['readIdentity'] = async (credentials, identity) => {
     events.push(`identity:${credentials.accessKeyId}:${identity}`);

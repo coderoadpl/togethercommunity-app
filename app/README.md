@@ -11,12 +11,16 @@ Recurring repository reviews are defined in the [audit roster](docs/audits/READM
 
 For a production Docker install, use the one-page [self-host guide](docs/self-host.md);
 for a Kubernetes deployment, follow the [Kubernetes contract](docs/kubernetes.md).
+The backup image's exact locks, offline binary-metadata proof, source checks,
+and owner-approved source-mirror publication procedure are documented in
+[Backup image sources](docs/backup-image-sources.md).
 Payment setup and existing Stripe subscription adoption are covered in the
 [payments guide](docs/payments.md).
 
 ```bash
 pnpm install --frozen-lockfile               # Node.js 24
 pnpm run db:up        # Postgres 16
+export DATABASE_URL=postgres://together:together@localhost:48912/together
 pnpm run db:migrate
 pnpm run db:seed      # creators, tenants, courses, tiered products, members with varied grants
 pnpm run build:web
@@ -31,6 +35,9 @@ The dev server serves the built SPA from `dist/web`, not directly from
 `apps/web/src`. `pnpm run dev:server` and `pnpm run db:reseed` compare mtimes and
 rebuild a stale bundle automatically. After pulling changes, run
 `pnpm run build:web` before starting the server if you use another entry point.
+The web build supports Chrome 107, Edge 107, Firefox 104 and Safari 16 or newer;
+Vite targets these versions explicitly and adds no API polyfills. Browser-runtime
+imports and standalone storefront clients are checked by ESLint for newer APIs.
 
 Transactional mail uses the database-backed development sink by default.
 To exercise the real SMTP adapter, select `EMAIL_PROVIDER=smtp` as described in
@@ -202,11 +209,41 @@ retains both driver branches, but `apps/server/src/env.ts` accepts only
   the **static** gate.
 - `pnpm run smoke` is the runtime gate: a fresh isolated database, real server
   boot, and CLI roundtrips.
+- `pnpm run language-lint` checks tracked files outside its language allowlist for
+  Polish diacritics and, in TypeScript and JavaScript, for string literals,
+  template text and JSX text that equal or contain a phrase from a Polish
+  dictionary (`pl.ts`, `*.pl.ts`). It names the dictionary key to reference
+  instead. Single words, very short phrases, product names and phrases built
+  only from words the English dictionaries also use are not reported; a failing
+  run prints the exact criteria. It does not detect other Polish text.
 
 ```bash
+export DATABASE_URL=postgres://together:together@localhost:48912/together
 pnpm run check
 pnpm run smoke
 ```
+
+PostgreSQL Vitest suites require an explicit, nonblank `DATABASE_URL`, including
+when run through `test`, `check`, or the coverage commands. Select a disposable
+PostgreSQL server where the account can create and drop databases, and run
+`pnpm run db:migrate` against the selected database first. Most suites create
+isolated databases there, but `adapters/email/dev.test.ts` writes directly into
+the selected database and needs its schema to be migrated. `db:up` starts
+PostgreSQL but does not export the URL, and Vitest does not load `.env`
+automatically. Export the value in your shell, even if you also store it in
+`.env` for the development server.
+
+The `postgres` Vitest project owns the database suites listed in
+`postgres-test-files.json`. Add new PostgreSQL suites to that inventory; its
+regression test checks database URL readers and shared database fixtures.
+The `node` and `web` projects do not initialize PostgreSQL, even when
+`DATABASE_URL` is set. Core, web, and MongoDB-only test selections therefore
+remain usable without that variable. `smoke` and the end-to-end scripts keep
+their existing database selection. Scripts using the shared resolver select
+`E2E_DATABASE_URL`, then `DATABASE_URL`, then the local development default.
+The `poc`, `subs`, and `marketing` end-to-end scripts instead start their own
+managed PostgreSQL databases when `E2E_DATABASE_URL` is absent, independently of
+`DATABASE_URL`.
 
 In `.github/workflows/ci.yml`, `check` blocks on the production dependency audit
 only for dependency-changing pull requests, promotions into `main` and pushes to
@@ -219,8 +256,11 @@ matrix suites are `auth`, `team-admins`, `poc`, `subs`, `marketing`, `coupon`,
 `image-assets`, `custom-domain`, and `meta-capi`. The `auth` job also runs
 `fixtures:check` and `visual:app`.
 `e2e:storage`, `e2e:ksef`, and coverage scripts exist but are not run by this
-workflow. These gates run for pushes and pull requests targeting `main` and
-`staging`.
+workflow. These gates run for pull requests targeting `main`, `staging`, and
+`staging-next`, and for pushes to `main` and `staging`. Pull requests into
+`staging-next` use the same dispatcher policy and job matrix as `staging`;
+this does not enable pushes, deployments, image publishing, or live-host smoke
+checks for `staging-next`.
 
 `pnpm run e2e:previous-release` checks whether an older server can read a
 shipped parcel-locker order, the staff refund notice, product safety data, and a
@@ -239,10 +279,15 @@ network failures.
 
 [Migration release classes](docs/migration-release-classes.md) declare scheduling
 constraints for every SQL migration. The existing migration lint validates them;
-they do not change the runner or authorize execution.
+they do not change the runner or authorize execution. The
+[promotion preparation](docs/promotion-preparation-staging-next.md) plans the
+release of the migrations that `staging-next` has and `staging` lacks.
 
-The Vitest projects discover <!--count:test-files-->1088<!--/count-->
-test files across the Node suite and the web suite, which runs in jsdom. The
+`pnpm exec vitest list --filesOnly` lists the test files that the Vitest
+projects discover across the Node, PostgreSQL, and jsdom web suites.
+Documents do not repeat their number: `doc-lint` refuses a `count:` token in any
+Markdown file and the literal form "N test files" in any Markdown file outside
+`app/tasks/`. It does not recognise other wordings of the number. The
 separate `poc` end-to-end leg checks workspace isolation for staff sessions,
 member sessions, and shop keys, shop key scopes and revocation, staff refunds,
 and automatic sold-out refunds.
@@ -265,7 +310,9 @@ checks where required. `Ctx` entry points carry identity; public checkout,
 terms-consent helpers, and Stripe webhook processing instead take explicit
 tenant inputs. The permission inventory covers exported `Ctx` functions, not
 every function in the use-case directory. Tenant-scoped repository operations
-require `tenantId`, with named platform exceptions in the tenant-scope checker.
+require `tenantId`, and query-builder reads, updates and deletes on tenant-owned
+tables need a tenant condition, with named exceptions in the tenant-scope checker;
+raw `sql` statements and inserts are not checked.
 Session tenant creation follows `TENANT_CREATION`; an operator can add another
 workspace using the [operator provisioning runbook](docs/tenant-provisioning.md)
 without reopening public creation.
@@ -380,7 +427,11 @@ pnpm --silent run cli --tenant studio stripe test-connection
 ```
 
 The restricted key needs write access to Checkout Sessions, Coupons, Promotion
-Codes, Subscriptions, Webhook Endpoints, and Charges and Refunds. Together enables the event set it
+Codes, Subscriptions, Webhook Endpoints, and Charges and Refunds, plus read access
+to Invoices (`invoice_read`). The permission probe includes an Invoices (read)
+row, which must be `ok`. Saving a publishable key for inline checkout also needs
+write access to SetupIntents: Together creates and cancels one SetupIntent to
+prove that both keys belong to the same account. Together enables the event set it
 handles when creating the endpoint. For localhost without a public callback,
 the Stripe CLI can still forward events, but by default it forwards sandbox
 (test-mode) events; point them at the [test slot](docs/payments.md#test-mode-for-staff)'s

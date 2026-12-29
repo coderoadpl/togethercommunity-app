@@ -17,8 +17,9 @@ export const createTenantSecretRepositoryFake = (initial: readonly TenantSecret[
     findByKey: async (tenantId, key) =>
       rows.find((row) => row.tenantId === tenantId && row.key === key) ?? null,
     upsert: async (tenantId, secret) => store(rows, tenantId, secret),
-    upsertMany: async (tenantId, secrets) => {
-      const staged = structuredClone(rows);
+    upsertMany: async (tenantId, secrets, options) => {
+      const removed = new Set(options?.remove ?? []);
+      const staged = structuredClone(rows).filter((row) => row.tenantId !== tenantId || !removed.has(row.key));
       const stored: TenantSecret[] = [];
       const failure = nextBatchFailure;
       nextBatchFailure = null;

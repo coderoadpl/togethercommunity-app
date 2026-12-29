@@ -163,6 +163,55 @@ This example takes 1000 minor units off each eligible unit, capped at its gross
 price. Human staff lists name the fixed-amount mode; JSON retains it in
 `scope.mode`. Use the shop commands below for a management key's proposal flow.
 
+## Public reads
+
+`public offer`, `public auth-config`, `public payment-config` and
+`public surfaces` read the anonymous public routes of the selected host.
+`public surfaces` prints the surfaces the host serves and the origin of each
+surface; see [the surface map](custom-domains.md#surface-map-of-a-host).
+
+```bash
+pnpm --silent run cli --tenant acme public surfaces
+pnpm --silent run cli --json --tenant acme public surfaces
+```
+
+## Surface assignments
+
+`tenant surfaces show`, `tenant surfaces set <role> <domain>` and
+`tenant surfaces clear <role>` read and change the
+[surface assignments](custom-domains.md#surface-assignments) of the selected
+workspace through the `/api/tenant/surfaces` routes. They send the profile's
+bearer session and the selected tenant, so the server applies the same
+capability checks, domain rules, events and cache clearing as every other
+caller. A role is one of `main`, `studio`, `member`, `storefront` and
+`checkout`.
+
+| Command | Capability |
+| --- | --- |
+| `tenant surfaces show` | `tenant:domain:read`: the owner and administrators |
+| `tenant surfaces set <role> <domain>` | `tenant:settings:write`: the owner |
+| `tenant surfaces clear <role>` | `tenant:settings:write`: the owner |
+
+```bash
+pnpm --silent run cli --tenant acme tenant surfaces show
+pnpm --silent run cli --tenant acme --json tenant surfaces set checkout shop.example.net
+pnpm --silent run cli --tenant acme --json tenant surfaces clear checkout
+```
+
+Each command prints the whole map: every role with its domain or `null`, and
+every surface with its resolved origin. Text output prints one tab-separated
+line per role (`-` without a domain), then one per surface. An unknown role,
+a domain that is not a verified custom domain of the workspace, and a new or
+different domain for `storefront` while the
+[storefront mode](settings.md#storefront) is `external` exit 2. Setting a role
+to the domain it already has exits 0 and prints the unchanged map, also for
+`storefront` in that mode.
+A caller without the capability exits 4 and a missing session exits 3.
+Clearing a role without an assignment exits 0 and prints the unchanged map.
+`tenant surfaces clear studio` is also the operator's way back into Studio when
+its address stops answering; see
+[Recover Studio when its address breaks](custom-domains.md#recover-studio-when-its-address-breaks).
+
 ## Checkout and simulated purchases
 
 `checkout session` starts the same anonymous checkout as the storefront and
@@ -299,6 +348,36 @@ Plain `shop orders list` keeps its existing fulfilment column. Both show
 `--fulfilment to_pack` to include these orders; the stored status is still
 `to_pack`.
 
+`orders vat-decision <orderId>` prints the cross-border VAT decision stored
+for a paid order (status `decided`, `manual` or `pending`, decision rows,
+manual-handling reasons, VIES result, location evidence and flags), or `null`
+when none was taken; the session needs `order:read`.
+`orders oss-threshold` prints the workspace's live EU distance-sales totals for
+the current and previous year against the 42 000 PLN threshold, the number of
+pending and manual orders, the end of the destination-choice binding period
+and whether a sale dated 2027-01-01 or later that counts or may count toward the
+threshold was stored with the Union OSS registration recorded
+(`soldUnderOssRegistration`), and needs `tenant:settings:read`. When that is
+`true` and no registration is recorded for the sale, EU consumer sales dated
+2027-01-01 or later that would get Polish VAT below the threshold go to manual
+handling with no end date; see
+[OSS threshold](cross-border-vat.md#oss-threshold). `destinationTaxationChosen`,
+here and in `tenant settings`, is the explicit destination choice, not the
+effective one: it stays `false` when only the registration or an exceeded
+threshold causes taxation at destination.
+`tenant settings-set --cross-border-vat '<json>'` changes the cross-border VAT
+fields given in the JSON, for example `'{"ossRegistered":true}'`, and an empty
+value removes the setting. A field left out keeps its stored value, or its
+switched-off value when nothing is stored; a JSON object with all five fields
+replaces them all. The checks below apply to the result. `ossRegistered` means the Union OSS
+scheme only, not non-Union OSS or IOSS; for sales dated 1 January 2027 or later
+it also counts as the choice of taxation at destination. The command is refused
+with `validation` when the result would have cross-border VAT enabled for a
+VAT-exempt workspace, and with `conflict` when, within the binding period of
+the destination choice, it would withdraw the choice, switch the handling off
+or remove the setting; see
+[Cross-border VAT rules](cross-border-vat.md#how-together-applies-the-rules).
+
 `orders tracking <orderId>` shows the chronological InPost ShipX or Furgonetka
 history, including the source, raw and normalized status, tracking number and
 which observation marked the order shipped or queued its e-mail. Use `--json`
@@ -316,6 +395,41 @@ purchase, and `--mark-shipped` can dispatch that label once. Both actions
 require `order:write`, or `shop:fulfilment:write` for a shop key. See
 [Creating the shipment](shop.md#creating-the-shipment) for retries and leases.
 
+## Cancel one subscription
+
+```sh
+together --tenant acme subscriptions cancel-preview subscription-example --timing period_end
+together --tenant acme subscriptions cancel subscription-example --timing period_end
+together --tenant acme subscriptions cancellations subscription-example
+```
+
+The first command reads the provider; the second without `--yes` also only
+reads and prints the complete confirmation command. Copy that full command,
+including its `--request-key`, versioned `--expected` JSON and `--yes`, to confirm
+the exact target, timing, dates, source, access and request/result revision.
+`now` is a separate choice. This action never removes a member or refunds money.
+Only a verified owner/admin staff session can preview or cancel; commerce readers
+can read history. There is no API-key cancellation command.
+
+Human mode generates `cli-<UUID>` when no key is supplied. JSON mode requires
+an explicit `--request-key`. A transport redelivery keeps the exact same key and
+confirmation and returns the saved local answer without another provider call,
+even if the provider is unavailable. A deliberate new decision needs a fresh
+preview and new key. Conflicts never refresh or resubmit silently. After an
+uncertain result, use `subscriptions cancel-preview <subscriptionId> --kind observe
+--prior-attempt <reference>` (without timing). Only a valid earlier attempt of
+that same subscription permits observation. Confirm its separate command:
+`subscriptions cancellation-observe <subscriptionId> --prior-attempt <reference>
+--request-key <key> --expected <json> --yes`. The new observation pair can record
+current terminal or ordinary-schedule proof without a provider mutation, even
+when the actual date differs after a prior mismatch. An ended target without a
+prior attempt prints information only, without a write command. A linked
+cancellation uses `--prior-attempt <reference>` on both preview and confirmed
+cancel commands. Observation never changes into cancellation. GET history never reconciles. `cancellations --before <cursor>` reads older attempts
+using the opaque cursor; it also prints current shared access and strongest
+historical proof separately from the latest attempt. Dates name Europe/Warsaw
+and the actual UTC offset. See [the full contract](staff-subscription-cancellation.md).
+
 ## Staff refunds
 
 `order refund-preview <orderId>` prints the paid amount, the amount refunded
@@ -324,8 +438,25 @@ whether they were read from Stripe, the stock a full refund can return and the
 packing, shipment, invoice and subscription consequences; for an order marked
 refunded whose observed refunds do not cover the payment (refunded outside the
 platform or disputed) it prints "not known here" instead of the refunded
-amount, and for an order with access or a running subscription it says that a
-partial refund may still end them once the payment ends fully refunded. An
+amount, and for an order with access or a subscription that a full refund
+cancels it says that a partial refund may still end them once the payment ends
+fully refunded. When a full refund leaves the subscription running, it warns
+that Stripe may still collect subscription payments, including an unpaid invoice,
+and says: "To stop future renewals, cancel the subscription in the Stripe
+Dashboard. Check unpaid invoices too." This includes `past_due` subscriptions set to cancel at period end:
+they will not renew, but the open invoice may still be collected. When the
+subscription could not be checked from local records (`subscriptionUnverified`),
+it says so and warns that it may keep running. A verified running subscription
+and an order granting access get "After a full refund, access may end or
+continue, depending on the subscription's latest payment." When either
+`subscriptionUnverified` or `orderStatusUnverified` is true, the CLI instead
+says "Check access after the refund" for an order granting access, together
+with "Check the order status after the refund." It does not give a latest-payment
+reason for a webhook that may ignore a mode mismatch. An unchecked-subscription
+warning takes precedence even when the legacy `leavesSubscriptionRunning`
+flag is also true, so there is only one subscription warning. A known canceled
+subscription with a latest order in the other mode gets the access and status
+instructions without suggesting it may keep running. An
 order marked refunded cannot be refunded here. `order refund <orderId>`
 refunds the whole remainder; `--amount <decimal>` refunds part of it in the
 order's currency (whole numbers for zero-decimal currencies) and always keeps
@@ -379,8 +510,8 @@ Create and rotate print the new secret once. With `--json` it is in `data.secret
 in the single output envelope. Keep that output out of logs and shell recordings.
 List includes the current version and prints a cursor when there is another page;
 pass it back with `list --cursor <id>`. Disable cannot be undone and the host
-cannot be registered again. The [registry](sign-in-clients.md) is dormant:
-none of these commands enables external sign-in.
+cannot be registered again. None of these commands activates a client; use the
+[workspace and operator flow](sign-in-clients.md#activate-a-client) for approval.
 
 ## CLI parity inventory
 

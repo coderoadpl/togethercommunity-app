@@ -4,7 +4,7 @@ import { attributionSchema } from './attribution.js';
 import { storableText } from './storable-text.js';
 
 import { languageSchema } from './language.js';
-import { billingDataSchema, clientReferenceSchema, nipSchema, orderBillingDataSchema, type BillingData } from './commerce.js';
+import { billingDataSchema, clientReferenceSchema, euVatIdSchema, nipSchema, orderBillingDataSchema, type BillingData } from './commerce.js';
 import { COUPON_CODE_MAX_LENGTH } from './coupon.js';
 import { checkoutShippingInputSchema, type CollectedShipping } from './shipping.js';
 import { cartLinesSchema } from './checkout-cart.js';
@@ -14,12 +14,18 @@ import { checkoutPersonalizationsSchema } from './personalization.js';
 import { integrationNotConfigured, integrationUnavailable, type AppError } from './errors.js';
 
 export const checkoutSessionStatusInputSchema = z.object({
-  session_id: z.string().regex(/^cs_(live|test)_[A-Za-z0-9]{1,200}$/),
+  session_id: z.string().regex(/^(?:cs_(live|test)_[A-Za-z0-9]{1,200}|free_[A-Za-z0-9-]{1,100})$/),
   locale: languageSchema.optional(),
 });
 
+export const CHECKOUT_MODE_CHANGED_MESSAGE = 'Checkout mode changed';
+
 export const checkoutSessionInputSchema = z.object({
   attribution: attributionSchema,
+  inline: z.boolean().optional(),
+  expectedMode: z.enum(['live', 'test']).optional(),
+  inlinePublishableKey: z.string().min(1).max(255).optional(),
+  inlineAttemptId: z.string().uuid().optional(),
   productId: z.string().min(1),
   salesLinkId: z.string().min(1).optional(),
   salesLinkSlug: z.string().min(1).optional(),
@@ -42,6 +48,10 @@ export const checkoutSessionInputSchema = z.object({
 });
 
 export type CheckoutSessionInput = z.input<typeof checkoutSessionInputSchema>;
+
+export const checkoutInlineRetireInputSchema = z.object({ attemptId: z.string().uuid(), generation: z.number().int().positive() }).strict();
+
+export type CheckoutInlineRetireInput = z.input<typeof checkoutInlineRetireInputSchema>;
 
 export const checkoutCartInputSchema = checkoutSessionInputSchema.omit({
   productId: true,
@@ -171,6 +181,16 @@ const checkoutNip = (taxIds: readonly unknown[]): string | null => {
   return null;
 };
 
+const checkoutEuVatId = (taxIds: readonly unknown[]): string | null => {
+  for (const candidate of taxIds) {
+    const parsed = stripeCheckoutTaxIdSchema.safeParse(candidate);
+    if (!parsed.success || parsed.data.type !== 'eu_vat') continue;
+    const vatId = euVatIdSchema.safeParse(parsed.data.value.replace(/[\s.-]/gu, '').toUpperCase());
+    if (vatId.success) return vatId.data;
+  }
+  return null;
+};
+
 const orderBillingField = (schema: z.ZodType<string, z.ZodTypeDef, string>, value: string | undefined): string => {
   const parsed = schema.safeParse(value);
   return parsed.success ? parsed.data : '';
@@ -191,7 +211,8 @@ export const checkoutBillingFromStripe = (details: unknown): OrderBillingData | 
   const country = orderBillingField(shape.country, providerAddress?.country) || (nip === null ? '' : 'PL');
   const hasAddress = [address, postalCode, city].some((field) => field !== '');
   if (country === '' || (!hasAddress && nip === null)) return null;
-  const billing = orderBillingDataSchema.safeParse({ companyName, address, postalCode, city, country, nip });
+  const euVatId = nip === null ? checkoutEuVatId(customer.tax_ids) : null;
+  const billing = orderBillingDataSchema.safeParse({ companyName, address, postalCode, city, country, nip, ...(euVatId === null ? {} : { euVatId }) });
   return billing.success ? billing.data : null;
 };
 
@@ -283,7 +304,18 @@ export const stripeInvoiceObjectSchema = z.object({
   period_end: z.number().nullable().optional(),
   lines: z
     .object({
-      data: z.array(z.object({ period: z.object({ end: z.number() }).optional() })),
+      data: z.array(z.object({
+        id: z.string().optional(),
+        type: z.string().optional(),
+        proration: z.boolean().optional(),
+        parent: z.object({
+          type: z.string(),
+          subscription_item_details: z.object({ proration: z.boolean() }).nullish(),
+          invoice_item_details: z.object({ proration: z.boolean() }).nullish(),
+        }).nullish(),
+        period: z.object({ end: z.number() }).optional(),
+      })),
+      has_more: z.boolean().optional(),
     })
     .optional(),
 });

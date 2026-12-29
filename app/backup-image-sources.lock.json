@@ -1,0 +1,826 @@
+{
+  "schema": 1,
+  "sources": [
+    {
+      "package": "Go standard library",
+      "version": "go1.27.0",
+      "url": "https://go.dev/dl/go1.27.0.src.tar.gz",
+      "files": [
+        {
+          "name": "go1.27.0.src.tar.gz",
+          "url": "https://go.dev/dl/go1.27.0.src.tar.gz",
+          "size": 35080395,
+          "sha256": "7002403d7cc44529ef6d26f69a44818263395ead7c16c05a5808ae047ebeb0e5"
+        }
+      ]
+    },
+    {
+      "package": "base-files",
+      "version": "12.4+deb12u15",
+      "url": "https://snapshot.debian.org/package/base-files/12.4%2Bdeb12u15/",
+      "descriptor": "base-files_12.4+deb12u15.dsc",
+      "files": [
+        {
+          "name": "base-files_12.4+deb12u15.dsc",
+          "url": "https://snapshot.debian.org/file/a2dfca2be471e1e28f49da7b6ce756e9e32c888c",
+          "size": 1137,
+          "sha256": "e531274d0c3916dacfe55bbd27148d775b004e1836bc2fbb01549f142d524e8c"
+        },
+        {
+          "name": "base-files_12.4+deb12u15.tar.xz",
+          "url": "https://snapshot.debian.org/file/487829abce4c6694e40b97bfbabe57d8ebed2aeb",
+          "size": 66280,
+          "sha256": "9fb369194365fe9da74621da247ea70884fc3d1d9c063db310764ef0e43c02c5"
+        }
+      ]
+    },
+    {
+      "package": "ca-certificates",
+      "version": "20230311+deb12u1",
+      "url": "https://snapshot.debian.org/package/ca-certificates/20230311%2Bdeb12u1/",
+      "descriptor": "ca-certificates_20230311+deb12u1.dsc",
+      "files": [
+        {
+          "name": "ca-certificates_20230311+deb12u1.dsc",
+          "url": "https://snapshot.debian.org/file/3d848edf9c509bad3b6d26b2f032c7beadd8f7d8",
+          "size": 1800,
+          "sha256": "d4d57c9b56db87c8ebe7a0c27d55023e3369d183d4b774bdf455f775a80f00eb"
+        },
+        {
+          "name": "ca-certificates_20230311+deb12u1.tar.xz",
+          "url": "https://snapshot.debian.org/file/c64cd52b1db22aa3d7d0339474a9c2421e5aa191",
+          "size": 259756,
+          "sha256": "4cd6bbd5577a16432438bc1006dc05c333afacb76104fc3564612858c8ee3280"
+        }
+      ]
+    },
+    {
+      "package": "cyrus-sasl2",
+      "version": "2.1.28+dfsg-10+deb12u1",
+      "url": "https://snapshot.debian.org/package/cyrus-sasl2/2.1.28%2Bdfsg-10%2Bdeb12u1/",
+      "descriptor": "cyrus-sasl2_2.1.28+dfsg-10+deb12u1.dsc",
+      "files": [
+        {
+          "name": "cyrus-sasl2_2.1.28+dfsg-10+deb12u1.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/a8d9eb37d38c36cc63ad2d5d4063a1e18dde1952",
+          "size": 99600,
+          "sha256": "390fa9435dc9e7de7c4fe18423cf04b5c2e54050ef0fd344972dab50980fb8b4"
+        },
+        {
+          "name": "cyrus-sasl2_2.1.28+dfsg-10+deb12u1.dsc",
+          "url": "https://snapshot.debian.org/file/4602f48152c33d44ae1c10e21dddc9779fa4a56d",
+          "size": 3670,
+          "sha256": "088990ef19c88abfbf66321eba0d0c3566ee2a5ce135e165eff5b6c2716a2ff0"
+        },
+        {
+          "name": "cyrus-sasl2_2.1.28+dfsg.orig.tar.xz",
+          "url": "https://snapshot.debian.org/file/8b00d7de5bcbcab525463f12e23c4b813ebed244",
+          "size": 797472,
+          "sha256": "a15886d7da5958bd27f35b7c871dd872f6dc5b9917c9b6b15e3de014c7dab3d9"
+        }
+      ]
+    },
+    {
+      "package": "e2fsprogs",
+      "version": "1.47.0-2",
+      "url": "https://snapshot.debian.org/package/e2fsprogs/1.47.0-2/",
+      "descriptor": "e2fsprogs_1.47.0-2.dsc",
+      "files": [
+        {
+          "name": "e2fsprogs_1.47.0-2.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/1b25310584a519872c855fcbccf532e218c6b7e1",
+          "size": 87328,
+          "sha256": "3a756e08d300666039e34577293d11d70c7a1da7850fad478580a81af6348277"
+        },
+        {
+          "name": "e2fsprogs_1.47.0-2.dsc",
+          "url": "https://snapshot.debian.org/file/b747c64b353cc3c30958730fcd12e975176f77dc",
+          "size": 2846,
+          "sha256": "35b4de254e021f721362b767994598e249fea02e38ac446197cd9c22be1130fd"
+        },
+        {
+          "name": "e2fsprogs_1.47.0.orig.tar.gz",
+          "url": "https://snapshot.debian.org/file/987645f563f279ab32aac19d824c64e9690e3152",
+          "size": 9637717,
+          "sha256": "6667afde56eef0c6af26684974400e4d2288ea49e9441bf5e6229195d51a3578"
+        },
+        {
+          "name": "e2fsprogs_1.47.0.orig.tar.gz.asc",
+          "url": "https://snapshot.debian.org/file/e556795d4fe3ba739219658fd104189ca08a8db2",
+          "size": 488,
+          "sha256": "704928204a52ddaa0ac8ef549c1bfba3c38e66c361d3853c8a4c38e6082b90f1"
+        }
+      ]
+    },
+    {
+      "package": "filippo.io/age",
+      "version": "v1.4.0",
+      "url": "https://codeload.github.com/FiloSottile/age/tar.gz/refs/tags/v1.4.0",
+      "files": [
+        {
+          "name": "age-v1.4.0.tar.gz",
+          "url": "https://codeload.github.com/FiloSottile/age/tar.gz/refs/tags/v1.4.0",
+          "size": 265963,
+          "sha256": "9f0d15f26b5cc6c8f5770ba7442c3d42196eb8a10f9ac136c8dae06408a74a72"
+        }
+      ]
+    },
+    {
+      "package": "filippo.io/edwards25519",
+      "version": "v1.2.0",
+      "url": "https://proxy.golang.org/filippo.io/edwards25519/@v/v1.2.0.zip",
+      "files": [
+        {
+          "name": "filippo.io-edwards25519-v1.2.0.zip",
+          "url": "https://proxy.golang.org/filippo.io/edwards25519/@v/v1.2.0.zip",
+          "size": 56057,
+          "sha256": "98f2d3ca9b88daa031b0fb2fb521b7ea386af1fed61b6f445a20bef7fa381c17"
+        }
+      ]
+    },
+    {
+      "package": "filippo.io/hpke",
+      "version": "v0.4.0",
+      "url": "https://proxy.golang.org/filippo.io/hpke/@v/v0.4.0.zip",
+      "files": [
+        {
+          "name": "filippo.io-hpke-v0.4.0.zip",
+          "url": "https://proxy.golang.org/filippo.io/hpke/@v/v0.4.0.zip",
+          "size": 76915,
+          "sha256": "2048be40875f1d70262251d784b28315d9a5af6a3a71d6606c272423c88c7439"
+        }
+      ]
+    },
+    {
+      "package": "filippo.io/nistec",
+      "version": "v0.0.4",
+      "url": "https://proxy.golang.org/filippo.io/nistec/@v/v0.0.4.zip",
+      "files": [
+        {
+          "name": "filippo.io-nistec-v0.0.4.zip",
+          "url": "https://proxy.golang.org/filippo.io/nistec/@v/v0.0.4.zip",
+          "size": 308982,
+          "sha256": "f3020dbc50113d6781815c1cafbbf6f97b266d55c8a4597ce4c61a7c1100c78f"
+        }
+      ]
+    },
+    {
+      "package": "gcc-12",
+      "version": "12.2.0-14+deb12u1",
+      "url": "https://snapshot.debian.org/package/gcc-12/12.2.0-14%2Bdeb12u1/",
+      "descriptor": "gcc-12_12.2.0-14+deb12u1.dsc",
+      "files": [
+        {
+          "name": "gcc-12_12.2.0-14+deb12u1.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/5357d3d159f6a261431477528b91e2ab6e1080b2",
+          "size": 1675204,
+          "sha256": "59f7f7763a0c355e3f27ff9e7ac80d06382b29939361a87e7b139226bfe7402e"
+        },
+        {
+          "name": "gcc-12_12.2.0-14+deb12u1.dsc",
+          "url": "https://snapshot.debian.org/file/c371dc79be26e25d38c65ae287f8a38f5eeb6b92",
+          "size": 27330,
+          "sha256": "3aed0b189189c744dc9f4b74798a51d3e512ea85e492568db788a927c88e20ba"
+        },
+        {
+          "name": "gcc-12_12.2.0.orig.tar.gz",
+          "url": "https://snapshot.debian.org/file/c67d8293ff2f0298cc233b1055f92b531fd64873",
+          "size": 87090343,
+          "sha256": "b8298be16aeeb96a889c6afed0a8e2241b47452e89cc81fe65ea849d5c740fcb"
+        }
+      ]
+    },
+    {
+      "package": "glibc",
+      "version": "2.36-9+deb12u14",
+      "url": "https://snapshot.debian.org/package/glibc/2.36-9%2Bdeb12u14/",
+      "descriptor": "glibc_2.36-9+deb12u14.dsc",
+      "files": [
+        {
+          "name": "glibc_2.36-9+deb12u14.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/42404623ac3ac7cb1bcce7dc7441ef3782c13871",
+          "size": 918488,
+          "sha256": "cf4ac9cd98185452cae3ef34e2e4ee12753e3d93fd0c62c61396d4a47eec902f"
+        },
+        {
+          "name": "glibc_2.36-9+deb12u14.dsc",
+          "url": "https://snapshot.debian.org/file/702906fdb0f1b37205a2000b6715025fed8018cb",
+          "size": 9765,
+          "sha256": "cfe1f0b8dc1fa211ce5a45b3725cc38b29f88667f1140ebdca6de35cf9c6f1fd"
+        },
+        {
+          "name": "glibc_2.36.orig.tar.xz",
+          "url": "https://snapshot.debian.org/file/d034128a6116dcf9e76c92f898ec63f4f4e65786",
+          "size": 19363988,
+          "sha256": "a543c02070d46ccaf866957efd13f10c924daa74c86a90a0254db09a92a708ee"
+        }
+      ]
+    },
+    {
+      "package": "gmp",
+      "version": "2:6.2.1+dfsg1-1.1",
+      "url": "https://snapshot.debian.org/package/gmp/2%3A6.2.1%2Bdfsg1-1.1/",
+      "descriptor": "gmp_6.2.1+dfsg1-1.1.dsc",
+      "files": [
+        {
+          "name": "gmp_6.2.1+dfsg1-1.1.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/8c8bda6fc99fc20144835d6451664d2db7e6b7c2",
+          "size": 19444,
+          "sha256": "4e3e324d72fe688e409c716d33b35aa8657f6016cc1aabd5d9c7ec137412e5ef"
+        },
+        {
+          "name": "gmp_6.2.1+dfsg1-1.1.dsc",
+          "url": "https://snapshot.debian.org/file/1aa034a4b586256612fcf9c28b4f9f20a3e40d15",
+          "size": 2238,
+          "sha256": "2831ed4f83bc3304c2403474b335652ab2dc507cd517de44414d9142171748f0"
+        },
+        {
+          "name": "gmp_6.2.1+dfsg1.orig.tar.xz",
+          "url": "https://snapshot.debian.org/file/474ba18fd92d10773361820c75ae947051a5b12c",
+          "size": 1787428,
+          "sha256": "471b9e463e04362a0124f215afc5f0a4b99caedeeb62634c61bbc12988efa64c"
+        }
+      ]
+    },
+    {
+      "package": "gnutls28",
+      "version": "3.7.9-2+deb12u7",
+      "url": "https://snapshot.debian.org/package/gnutls28/3.7.9-2%2Bdeb12u7/",
+      "descriptor": "gnutls28_3.7.9-2+deb12u7.dsc",
+      "files": [
+        {
+          "name": "gnutls28_3.7.9-2+deb12u7.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/ca11670f3997c32da1e6b2c3a1069a500c35f8cb",
+          "size": 164116,
+          "sha256": "bcfcf396482ce7635df255abeff1c811321a84f016c95677db28f56908b25595"
+        },
+        {
+          "name": "gnutls28_3.7.9-2+deb12u7.dsc",
+          "url": "https://snapshot.debian.org/file/39d8882c6435eb9c804a5b924bde5830b4ea3836",
+          "size": 3421,
+          "sha256": "027b2f60e38add78ee611d099dbf34e977a6600d446cc39673534b736a182cb6"
+        },
+        {
+          "name": "gnutls28_3.7.9.orig.tar.xz",
+          "url": "https://snapshot.debian.org/file/8896a303b70481dbfa6e3824a0d62ccd36acad29",
+          "size": 6377212,
+          "sha256": "aaa03416cdbd54eb155187b359e3ec3ed52ec73df4df35a0edd49429ff64d844"
+        },
+        {
+          "name": "gnutls28_3.7.9.orig.tar.xz.asc",
+          "url": "https://snapshot.debian.org/file/916229852eefcd91143e657e0ff35936b86aa769",
+          "size": 996,
+          "sha256": "da4a96b14edd3cd44971a36ba1e976af1057e57a2d6c21b0cc7025c983ee84cc"
+        }
+      ]
+    },
+    {
+      "package": "golang.org/x/crypto",
+      "version": "v0.55.0",
+      "url": "https://proxy.golang.org/golang.org/x/crypto/@v/v0.55.0.zip",
+      "files": [
+        {
+          "name": "golang.org-x-crypto-v0.55.0.zip",
+          "url": "https://proxy.golang.org/golang.org/x/crypto/@v/v0.55.0.zip",
+          "size": 2309586,
+          "sha256": "0660bba47b3643fe1beb1b97af93b6a4d2bf2ed069d9e52a2b1bdf6f17cf3e79"
+        }
+      ]
+    },
+    {
+      "package": "golang.org/x/sys",
+      "version": "v0.47.0",
+      "url": "https://proxy.golang.org/golang.org/x/sys/@v/v0.47.0.zip",
+      "files": [
+        {
+          "name": "golang.org-x-sys-v0.47.0.zip",
+          "url": "https://proxy.golang.org/golang.org/x/sys/@v/v0.47.0.zip",
+          "size": 2022425,
+          "sha256": "cdac013ddced0262926ec29ffcda645da39670e61c7e5b761e572b6b1809bb1b"
+        }
+      ]
+    },
+    {
+      "package": "golang.org/x/term",
+      "version": "v0.45.0",
+      "url": "https://proxy.golang.org/golang.org/x/term/@v/v0.45.0.zip",
+      "files": [
+        {
+          "name": "golang.org-x-term-v0.45.0.zip",
+          "url": "https://proxy.golang.org/golang.org/x/term/@v/v0.45.0.zip",
+          "size": 21694,
+          "sha256": "b3a3af689728b43012ae1b21482571a35c033c545e98e021606bd4fcf1f79108"
+        }
+      ]
+    },
+    {
+      "package": "keyutils",
+      "version": "1.6.3-2",
+      "url": "https://snapshot.debian.org/package/keyutils/1.6.3-2/",
+      "descriptor": "keyutils_1.6.3-2.dsc",
+      "files": [
+        {
+          "name": "keyutils_1.6.3-2.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/9e4cad249fb74c97b1f33beef69e7720fb125b94",
+          "size": 13196,
+          "sha256": "9b9b40729465d4895860838e82e13d2ee4ffc44a97c9acd1d47a51bd33ade899"
+        },
+        {
+          "name": "keyutils_1.6.3-2.dsc",
+          "url": "https://snapshot.debian.org/file/8d29bf795e35b76563a1cd0da524c31451b03cff",
+          "size": 2079,
+          "sha256": "77e6f0e5018f0f6cfb5a3689d7f185a014b2437d0a097609ffda32bfd3a64f28"
+        },
+        {
+          "name": "keyutils_1.6.3.orig.tar.gz",
+          "url": "https://snapshot.debian.org/file/7e5112d68eef5677e474d062282a0e1d1f19904c",
+          "size": 137022,
+          "sha256": "a61d5706136ae4c05bd48f86186bcfdbd88dd8bd5107e3e195c924cfc1b39bb4"
+        }
+      ]
+    },
+    {
+      "package": "krb5",
+      "version": "1.20.1-2+deb12u5",
+      "url": "https://snapshot.debian.org/package/krb5/1.20.1-2%2Bdeb12u5/",
+      "descriptor": "krb5_1.20.1-2+deb12u5.dsc",
+      "files": [
+        {
+          "name": "krb5_1.20.1-2+deb12u5.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/21b192bf47f949506fba47a842b5947590a90aa0",
+          "size": 112068,
+          "sha256": "195842a66252dfee21b3402b5048f8dea11ea92056742aedf71b356e26f4513f"
+        },
+        {
+          "name": "krb5_1.20.1-2+deb12u5.dsc",
+          "url": "https://snapshot.debian.org/file/6655dbff5f35427c8256ca03c11978e0f6d6111d",
+          "size": 3982,
+          "sha256": "643c1e56f5d2022f7685f5d5490a4fc348adc68a4bb42adbc1780e4a5b1bb05e"
+        },
+        {
+          "name": "krb5_1.20.1.orig.tar.gz",
+          "url": "https://snapshot.debian.org/file/06278439a6cd5a2aa861d8e877451b794487534b",
+          "size": 8661660,
+          "sha256": "704aed49b19eb5a7178b34b2873620ec299db08752d6a8574f95d41879ab8851"
+        },
+        {
+          "name": "krb5_1.20.1.orig.tar.gz.asc",
+          "url": "https://snapshot.debian.org/file/1cd01998135e3db3c4401b84459fb19ab8baabaf",
+          "size": 833,
+          "sha256": "2afeec5dbc586cc40b7975645e02b4c41c4d719dd02213e828c72d8239d55666"
+        }
+      ]
+    },
+    {
+      "package": "libffi",
+      "version": "3.4.4-1",
+      "url": "https://snapshot.debian.org/package/libffi/3.4.4-1/",
+      "descriptor": "libffi_3.4.4-1.dsc",
+      "files": [
+        {
+          "name": "libffi_3.4.4-1.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/02dbc0ec9926900ff91538a73a73b4d501eed68c",
+          "size": 10380,
+          "sha256": "161b210bfd2ada0b15b0d2a2a98ffc779cd4a68661a7fdf46f61732493db0895"
+        },
+        {
+          "name": "libffi_3.4.4-1.dsc",
+          "url": "https://snapshot.debian.org/file/dfcbb65ff9a96e2c3d6f9ea51b28ca5d74649e89",
+          "size": 1951,
+          "sha256": "21c9ef156b6766535cb014e0765142c8104ffbcd73f003ecfa80cfb314baa4f0"
+        },
+        {
+          "name": "libffi_3.4.4.orig.tar.gz",
+          "url": "https://snapshot.debian.org/file/ecc58fb89aac4329b34dd019fe337d291b47c799",
+          "size": 1362394,
+          "sha256": "d66c56ad259a82cf2a9dfc408b32bf5da52371500b84745f7fb8b645712df676"
+        }
+      ]
+    },
+    {
+      "package": "libidn2",
+      "version": "2.3.3-1",
+      "url": "https://snapshot.debian.org/package/libidn2/2.3.3-1/",
+      "descriptor": "libidn2_2.3.3-1.dsc",
+      "files": [
+        {
+          "name": "libidn2_2.3.3-1.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/ce86553b8feee18b3792bea34040b6b45d0cf610",
+          "size": 15964,
+          "sha256": "b040c12276e1128394c2f84c97f7e45f340867fa9d0d0a0b9d8f043b1977db99"
+        },
+        {
+          "name": "libidn2_2.3.3-1.dsc",
+          "url": "https://snapshot.debian.org/file/3c7b47297186ffc80d127a9c46a5638fffc69ab3",
+          "size": 2206,
+          "sha256": "13865e96a0fed8dcb82767db65c946b56ed44fc1806d80d407c512ded2a83984"
+        },
+        {
+          "name": "libidn2_2.3.3.orig.tar.gz",
+          "url": "https://snapshot.debian.org/file/e4b8ab8b705c8b0dd187af894f81f4667fb5a3ef",
+          "size": 2116946,
+          "sha256": "f3ac987522c00d33d44b323cae424e2cffcb4c63c6aa6cd1376edacbf1c36eb0"
+        },
+        {
+          "name": "libidn2_2.3.3.orig.tar.gz.asc",
+          "url": "https://snapshot.debian.org/file/2d2d8089f528f56f14528cbab5803507ac3941f3",
+          "size": 228,
+          "sha256": "e8f2bdce5def6c239c2cc3220e808b19b14d3f7eb3a0e14851dd5c16fc9ad0ec"
+        }
+      ]
+    },
+    {
+      "package": "libtasn1-6",
+      "version": "4.19.0-2+deb12u1",
+      "url": "https://snapshot.debian.org/package/libtasn1-6/4.19.0-2%2Bdeb12u1/",
+      "descriptor": "libtasn1-6_4.19.0-2+deb12u1.dsc",
+      "files": [
+        {
+          "name": "libtasn1-6_4.19.0-2+deb12u1.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/202449b91404227c489bd01d11f5666e15df4ca5",
+          "size": 24876,
+          "sha256": "878db2aeeb04e43a70750480a4f17498b7ed46fb5fe433acb6721b3e6d38088c"
+        },
+        {
+          "name": "libtasn1-6_4.19.0-2+deb12u1.dsc",
+          "url": "https://snapshot.debian.org/file/9e820b3858aa79e1859821c5cb6aabe43cf40a3f",
+          "size": 2694,
+          "sha256": "54eabe8526f590a52771d99ce8c592d3edd549e98d84ea6649db473d528cc6ec"
+        },
+        {
+          "name": "libtasn1-6_4.19.0.orig.tar.gz",
+          "url": "https://snapshot.debian.org/file/9c4b6616de65513a0a4d27e0b7f25184391ca8fd",
+          "size": 1786576,
+          "sha256": "1613f0ac1cf484d6ec0ce3b8c06d56263cc7242f1c23b30d82d23de345a63f7a"
+        },
+        {
+          "name": "libtasn1-6_4.19.0.orig.tar.gz.asc",
+          "url": "https://snapshot.debian.org/file/03c8e91a26463318aa4c6e82f717afd5b6cb5dc6",
+          "size": 228,
+          "sha256": "8410c0c004f3509c218a98b276b3308b9c46f48068e8b1a6d9ebfd61ea9f357a"
+        }
+      ]
+    },
+    {
+      "package": "libunistring",
+      "version": "1.0-2",
+      "url": "https://snapshot.debian.org/package/libunistring/1.0-2/",
+      "descriptor": "libunistring_1.0-2.dsc",
+      "files": [
+        {
+          "name": "libunistring_1.0-2.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/12854a9fbed96accade6380bebf7d765bfe8d344",
+          "size": 14520,
+          "sha256": "e550d94935cd06eafb0defd7b5d7c914c7bb80a8e818a49efcf7675206572450"
+        },
+        {
+          "name": "libunistring_1.0-2.dsc",
+          "url": "https://snapshot.debian.org/file/81ca3a1b654477664abd4373b9c86e0de5a66fe1",
+          "size": 2181,
+          "sha256": "9b9a9d9d4cd1c2118df8cf5ca0dfb787d89afcd99400d7cd01b4c4e9b0bc1ae5"
+        },
+        {
+          "name": "libunistring_1.0.orig.tar.xz",
+          "url": "https://snapshot.debian.org/file/ebae3103346745bef3534910a5c5afbf72099b2a",
+          "size": 2367800,
+          "sha256": "5bab55b49f75d77ed26b257997e919b693f29fd4a1bc22e0e6e024c246c72741"
+        },
+        {
+          "name": "libunistring_1.0.orig.tar.xz.asc",
+          "url": "https://snapshot.debian.org/file/aa83f58f72d2411794fbe23b5e864825ac4917f2",
+          "size": 833,
+          "sha256": "c1c2ae60eb971593da92e65384a5f1b181717e7b9654854f139f350c6cbe235d"
+        }
+      ]
+    },
+    {
+      "package": "libzstd",
+      "version": "1.5.4+dfsg2-5",
+      "url": "https://snapshot.debian.org/package/libzstd/1.5.4%2Bdfsg2-5/",
+      "descriptor": "libzstd_1.5.4+dfsg2-5.dsc",
+      "files": [
+        {
+          "name": "libzstd_1.5.4+dfsg2-5.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/7c5a8135d2e62e1d53be1bdc3e685ba5299c39dc",
+          "size": 216092,
+          "sha256": "82ce911445772861d0838bd4545f93bc50658bc7f3cefdb17a307dfb8ffca5d8"
+        },
+        {
+          "name": "libzstd_1.5.4+dfsg2-5.dsc",
+          "url": "https://snapshot.debian.org/file/96102b900f2902d56ddf0b77d81a19dc6b1f7f97",
+          "size": 2589,
+          "sha256": "8f602f92b575aa8b5e979196fb6ee82d78f233521dc9636526d3ecba1f63c1b1"
+        },
+        {
+          "name": "libzstd_1.5.4+dfsg2.orig.tar.xz",
+          "url": "https://snapshot.debian.org/file/37d1ae64b2e2f1882401b3ec596dd21ed20359ae",
+          "size": 1582660,
+          "sha256": "8cf4bbb65e77ec348d052c8d6230eba66d435bddf64c8b5be2fcb16880c19953"
+        },
+        {
+          "name": "libzstd_1.5.4+dfsg2.orig.tar.xz.asc",
+          "url": "https://snapshot.debian.org/file/c5077a159c76298359255ab0086b74162d14a64d",
+          "size": 833,
+          "sha256": "be007507630aabfc7d88d5d3c467115935ca22025253491d525e0119bbb23d40"
+        }
+      ]
+    },
+    {
+      "package": "lz4",
+      "version": "1.9.4-1",
+      "url": "https://snapshot.debian.org/package/lz4/1.9.4-1/",
+      "descriptor": "lz4_1.9.4-1.dsc",
+      "files": [
+        {
+          "name": "lz4_1.9.4-1.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/3fa9ab166d2b26d136ce89611c0f84068c998aa1",
+          "size": 8128,
+          "sha256": "47ceec5b95f42598f7b9280b03df9659f2ee6852720ec181488e83bd643f0e5f"
+        },
+        {
+          "name": "lz4_1.9.4-1.dsc",
+          "url": "https://snapshot.debian.org/file/7b6070bdca345a2da980501902a81a66a538b99b",
+          "size": 1951,
+          "sha256": "e16302bca544d08d106efc216541f4a0403c8f8a5fad5eaac7588223a55af263"
+        },
+        {
+          "name": "lz4_1.9.4.orig.tar.gz",
+          "url": "https://snapshot.debian.org/file/1d262fd78a0dbaa409e764979c6a643d0370f8d1",
+          "size": 354063,
+          "sha256": "0b0e3aa07c8c063ddf40b082bdf7e37a1562bda40a0ff5272957f3e987e0e54b"
+        }
+      ]
+    },
+    {
+      "package": "ncurses",
+      "version": "6.4-4",
+      "url": "https://snapshot.debian.org/package/ncurses/6.4-4/",
+      "descriptor": "ncurses_6.4-4.dsc",
+      "files": [
+        {
+          "name": "ncurses_6.4-4.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/28fc6bf9cf2b2c8dd1e1afa0487ea6920d2071b9",
+          "size": 56556,
+          "sha256": "97218f48c32e375121d33ebc8a0f53afadb776ddace9003f032970749a33677d"
+        },
+        {
+          "name": "ncurses_6.4-4.dsc",
+          "url": "https://snapshot.debian.org/file/a052edcd56ab64bb599227d224f00d18bb5fcd93",
+          "size": 4110,
+          "sha256": "a35710b02a3de6ab8f9da7fa2e3726a609cc26c936ad85b2094ef91aa996fc94"
+        },
+        {
+          "name": "ncurses_6.4.orig.tar.gz",
+          "url": "https://snapshot.debian.org/file/bb5eb3f34b3ecd5bac8d0b58164b847f135b3d62",
+          "size": 3612591,
+          "sha256": "6931283d9ac87c5073f30b6290c4c75f21632bb4fc3603ac8100812bed248159"
+        },
+        {
+          "name": "ncurses_6.4.orig.tar.gz.asc",
+          "url": "https://snapshot.debian.org/file/458b76ccb06a59345a4bf1706e552d78cef108f4",
+          "size": 729,
+          "sha256": "f9096c5311eab61908c142e77e58f503f9228e13d351365b3c331ca5ad5a67db"
+        }
+      ]
+    },
+    {
+      "package": "nettle",
+      "version": "3.8.1-2",
+      "url": "https://snapshot.debian.org/package/nettle/3.8.1-2/",
+      "descriptor": "nettle_3.8.1-2.dsc",
+      "files": [
+        {
+          "name": "nettle_3.8.1-2.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/0d65d117b540fc44d478388fb9976561f77f6121",
+          "size": 23396,
+          "sha256": "8f1eae9c6afffe545de294140f33d53352261478268dafee5ef72d840e1b3d7b"
+        },
+        {
+          "name": "nettle_3.8.1-2.dsc",
+          "url": "https://snapshot.debian.org/file/f1929f9a0f3a31c7b5c072bbd21deb1a488e091d",
+          "size": 2274,
+          "sha256": "a437e204da67612efb656cab354835f358b44c077c5c0a46d6e8c30b5c0bddff"
+        },
+        {
+          "name": "nettle_3.8.1.orig.tar.gz",
+          "url": "https://snapshot.debian.org/file/1be40366f8db2d5bb65e45883d6d76a96b39eb73",
+          "size": 2406251,
+          "sha256": "364f3e2b77cd7dcde83fd7c45219c834e54b0c75e428b6f894a23d12dd41cbfe"
+        },
+        {
+          "name": "nettle_3.8.1.orig.tar.gz.asc",
+          "url": "https://snapshot.debian.org/file/aacb0edd18d4f0999bbe587c3a8de81c468e5411",
+          "size": 573,
+          "sha256": "71fe31c44728fdc144cbf12f30ca5d483992c17fd23afabe58f89d4201f66ddb"
+        }
+      ]
+    },
+    {
+      "package": "node",
+      "version": "v24.18.1",
+      "url": "https://nodejs.org/dist/v24.18.1/node-v24.18.1.tar.xz",
+      "files": [
+        {
+          "name": "node-v24.18.1.tar.xz",
+          "url": "https://nodejs.org/dist/v24.18.1/node-v24.18.1.tar.xz",
+          "size": 54650432,
+          "sha256": "86d40d594bbdfcf69009a62fdf43cb19ae72b6cb5822d2bdd8349c5a1b2fa628"
+        }
+      ]
+    },
+    {
+      "package": "openldap",
+      "version": "2.5.13+dfsg-5",
+      "url": "https://snapshot.debian.org/package/openldap/2.5.13%2Bdfsg-5/",
+      "descriptor": "openldap_2.5.13+dfsg-5.dsc",
+      "files": [
+        {
+          "name": "openldap_2.5.13+dfsg-5.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/85f3a0603c1ea0a6e955ad342121bde20a407071",
+          "size": 164516,
+          "sha256": "161e22c1c79e2f7c6013cfc2bbf0265d6bbb78d91a0fcfa9ca866837f2c31d88"
+        },
+        {
+          "name": "openldap_2.5.13+dfsg-5.dsc",
+          "url": "https://snapshot.debian.org/file/05da628ca7088ac84b7dbb2b0a38cc3048c0b237",
+          "size": 3233,
+          "sha256": "3192f78a46825039c6c9de6808ae98ab3d1c8846f43d2109ed654fd9c33fe472"
+        },
+        {
+          "name": "openldap_2.5.13+dfsg.orig.tar.xz",
+          "url": "https://snapshot.debian.org/file/ebccbf4ba733bcf1d2bc41c3ecef4528a7de7878",
+          "size": 3727704,
+          "sha256": "1d95c400a3eae6730246614ef16883de3dbd1b14b01a1ebe3a9aa1ccad2c13ec"
+        }
+      ]
+    },
+    {
+      "package": "openssl",
+      "version": "3.0.22-1~deb12u2",
+      "url": "https://snapshot.debian.org/package/openssl/3.0.22-1~deb12u2/",
+      "descriptor": "openssl_3.0.22-1~deb12u2.dsc",
+      "files": [
+        {
+          "name": "openssl_3.0.22-1~deb12u2.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/8c2ffdb13c2e8e9e1ac6f740d66def6cba2549e7",
+          "size": 72104,
+          "sha256": "48971306c5df8124daea7f2bd0de2be7d711e18f2f53711c11327293732e42aa"
+        },
+        {
+          "name": "openssl_3.0.22-1~deb12u2.dsc",
+          "url": "https://snapshot.debian.org/file/eb6d0239f546f68a2f309e70f791c93205412ef0",
+          "size": 2742,
+          "sha256": "7c45299a4363febec120676393d4314841c7c50da244a6e6a256f072d632d337"
+        },
+        {
+          "name": "openssl_3.0.22.orig.tar.gz",
+          "url": "https://snapshot.debian.org/file/35825835dccec008fa886601c3b4d1e52a32544b",
+          "size": 15330396,
+          "sha256": "67ebca7e50d17383028045486653492195b83db95f8558709701bb47b5c1ef81"
+        },
+        {
+          "name": "openssl_3.0.22.orig.tar.gz.asc",
+          "url": "https://snapshot.debian.org/file/51e4e8ce6452a32a2a800cc933befafcec6e7199",
+          "size": 931,
+          "sha256": "b0cc4a379a7731c3a74c349f6756d85253d83099fd63352cf12407bce4395d19"
+        }
+      ]
+    },
+    {
+      "package": "p11-kit",
+      "version": "0.24.1-2",
+      "url": "https://snapshot.debian.org/package/p11-kit/0.24.1-2/",
+      "descriptor": "p11-kit_0.24.1-2.dsc",
+      "files": [
+        {
+          "name": "p11-kit_0.24.1-2.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/55376b034f5b5c97699b8bb867446b5a92ea1136",
+          "size": 23332,
+          "sha256": "9a14085b12cfd90e76008c2809e6557224243e1daeae4fbd7fad97e4396f730f"
+        },
+        {
+          "name": "p11-kit_0.24.1-2.dsc",
+          "url": "https://snapshot.debian.org/file/17b3318ae431350eb1430526086a6f2ef5ab1abd",
+          "size": 2501,
+          "sha256": "b88a483cb9afd5556ea4ac64d5df4543123a53bf0e50d1c01454887220259a89"
+        },
+        {
+          "name": "p11-kit_0.24.1.orig.tar.xz",
+          "url": "https://snapshot.debian.org/file/4d5c35c8c2d6ee12ed69ab58221d6d515c570089",
+          "size": 838304,
+          "sha256": "d8be783efd5cd4ae534cee4132338e3f40f182c3205d23b200094ec85faaaef8"
+        },
+        {
+          "name": "p11-kit_0.24.1.orig.tar.xz.asc",
+          "url": "https://snapshot.debian.org/file/62240aea977e7da2661a37ebace8f96c0627ff4c",
+          "size": 833,
+          "sha256": "48041a234bac05f70519b0d4727e78a129ea80a51baf92c7d419f80b7cbdf0ab"
+        }
+      ]
+    },
+    {
+      "package": "postgresql-17",
+      "version": "17.12-1.pgdg12+1",
+      "url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-17/postgresql-17_17.12-1.pgdg12+1.dsc",
+      "descriptor": "postgresql-17_17.12-1.pgdg12+1.dsc",
+      "files": [
+        {
+          "name": "postgresql-17_17.12-1.pgdg12+1.debian.tar.xz",
+          "url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-17/postgresql-17_17.12-1.pgdg12+1.debian.tar.xz",
+          "size": 34424,
+          "sha256": "827c3676ac1f4b36afbe898d1dfb964542a1bcee7ee753052cfb9057fdc4b7a3"
+        },
+        {
+          "name": "postgresql-17_17.12-1.pgdg12+1.dsc",
+          "url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-17/postgresql-17_17.12-1.pgdg12+1.dsc",
+          "size": 3290,
+          "sha256": "0cc2beed96cc5223cb0c3b40c599e608af78e5981b61af7da51f617cbb4d260b"
+        },
+        {
+          "name": "postgresql-17_17.12.orig.tar.bz2",
+          "url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-17/postgresql-17_17.12.orig.tar.bz2",
+          "size": 22292547,
+          "sha256": "9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55"
+        }
+      ]
+    },
+    {
+      "package": "postgresql-19",
+      "version": "19.0-2.pgdg12+1",
+      "url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-19/postgresql-19_19.0-2.pgdg12+1.dsc",
+      "descriptor": "postgresql-19_19.0-2.pgdg12+1.dsc",
+      "files": [
+        {
+          "name": "postgresql-19_19.0-2.pgdg12+1.debian.tar.xz",
+          "url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-19/postgresql-19_19.0-2.pgdg12+1.debian.tar.xz",
+          "size": 24956,
+          "sha256": "70932e1641de91259d8689800cad9ce41c2d154175a62ad04d5d8d852e7f6e1a"
+        },
+        {
+          "name": "postgresql-19_19.0-2.pgdg12+1.dsc",
+          "url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-19/postgresql-19_19.0-2.pgdg12+1.dsc",
+          "size": 3637,
+          "sha256": "208711eabb09777777e6929c352ef4054a48489b11cb3102297ade3e762e328f"
+        },
+        {
+          "name": "postgresql-19_19.0.orig.tar.bz2",
+          "url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-19/postgresql-19_19.0.orig.tar.bz2",
+          "size": 23982241,
+          "sha256": "a89fd70efbad6a08c7dbed8d4872e3af30170d9e5ca9dc7906523be95b4e692d"
+        }
+      ]
+    },
+    {
+      "package": "readline",
+      "version": "8.2-1.3",
+      "url": "https://snapshot.debian.org/package/readline/8.2-1.3/",
+      "descriptor": "readline_8.2-1.3.dsc",
+      "files": [
+        {
+          "name": "readline_8.2-1.3.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/8fef2c52ad945f1561798fc60249db324066f503",
+          "size": 30016,
+          "sha256": "8cd3c02d6c07b4cf57da607de168a9e347ee05c31857f0f6236fe3df4fc207d9"
+        },
+        {
+          "name": "readline_8.2-1.3.dsc",
+          "url": "https://snapshot.debian.org/file/e1c7e6d091e872bbf80e7ddb64bb99a3d037359e",
+          "size": 2553,
+          "sha256": "05497ea99bef3f14b8d502cbe3f84fe7bbc0bce1c4f139ca32f0fd60dcac977e"
+        },
+        {
+          "name": "readline_8.2.orig.tar.gz",
+          "url": "https://snapshot.debian.org/file/97ad98be243a857b639c0f3da2fe7d81c6d1d36e",
+          "size": 3043952,
+          "sha256": "3feb7171f16a84ee82ca18a36d7b9be109a52c04f492a053331d7d1095007c35"
+        }
+      ]
+    },
+    {
+      "package": "zlib",
+      "version": "1:1.2.13.dfsg-1",
+      "url": "https://snapshot.debian.org/package/zlib/1%3A1.2.13.dfsg-1/",
+      "descriptor": "zlib_1.2.13.dfsg-1.dsc",
+      "files": [
+        {
+          "name": "zlib_1.2.13.dfsg-1.debian.tar.xz",
+          "url": "https://snapshot.debian.org/file/41df4cb006cd857de65ec72f9538ffdf6d1d2f2c",
+          "size": 15700,
+          "sha256": "f66cf3d4f2d7defcd4d1fd1fb0a11ee39f1e01b42ec7d059c9dc5c1695133c44"
+        },
+        {
+          "name": "zlib_1.2.13.dfsg-1.dsc",
+          "url": "https://snapshot.debian.org/file/38bfe208218e987bd3710e5f6201f5ee6cc35f34",
+          "size": 2399,
+          "sha256": "3fa1e6b2fc525062aa88207dda52fed8e045373c809d362fe8a2bfbf7cf515a8"
+        },
+        {
+          "name": "zlib_1.2.13.dfsg.orig.tar.bz2",
+          "url": "https://snapshot.debian.org/file/4fec854a7c5fe543e44c12afa365642c0e6b5ded",
+          "size": 1239825,
+          "sha256": "71feb7947e3c00ef125f83b79a4e529bde31171e5babe48b391f06758d1ab0a1"
+        }
+      ]
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import type { StaffRole } from './identity.js';
+import { storableText } from './storable-text.js';
 
 export const IMPERSONATION_TTL_MS = 3_600_000;
 
@@ -63,11 +64,15 @@ export const tenantAuditEventSchema = z.object({
     'organization.linked',
     'organization.unlinked',
     'config_source.changed',
+    'member.email_changed',
+    'member.access_transferred',
   ]),
   actorUserId: z.string().min(1),
   actorEmail: z.string().min(1),
   subjectMemberId: z.string().nullable(),
   subjectLabel: z.string().nullable(),
+  relatedMemberId: z.string().nullable().default(null),
+  relatedLabel: z.string().nullable().default(null),
   reason: z.string().nullable(),
   at: z.string().datetime(),
 });
@@ -80,7 +85,9 @@ export type TenantAuditEventKind = TenantAuditEvent['kind'];
  * The subject label is resolved from the member at read time, so the append-only
  * trail keeps no copy of a personal datum that erasure has to reach.
  */
-export type TenantAuditEventInput = Omit<TenantAuditEvent, 'subjectLabel'>;
+export type TenantAuditEventInput = Omit<TenantAuditEvent, 'subjectLabel' | 'relatedMemberId' | 'relatedLabel'> & {
+  relatedMemberId?: string | null;
+};
 
 const tenantAuditEventCursorSchema = z.string().min(1).superRefine((value, ctx) => {
   const parts = value.split('~');
@@ -89,6 +96,7 @@ const tenantAuditEventCursorSchema = z.string().min(1).superRefine((value, ctx) 
       parts.length !== 2
       || !z.string().datetime().safeParse(decodeURIComponent(parts[0] ?? '')).success
       || decodeURIComponent(parts[1] ?? '').length === 0
+      || !storableText(decodeURIComponent(value))
     ) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Invalid audit event cursor' });
     }

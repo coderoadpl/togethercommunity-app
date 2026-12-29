@@ -36,3 +36,23 @@ it('leaves an order cancelled out of stock out of the 30-day revenue from the mo
 
   expect(await repository.revenueSince('workspace', since)).toEqual([{ currency: 'PLN', amountCents: 4900 }]);
 });
+
+it('counts orders for the 30-day summary by the same sale time as the revenue', async () => {
+  const repository = createOrderRepository(database.db);
+  const tenantId = 'sale-time-workspace';
+  await database.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Sale time workspace', createdAt: now });
+  await database.db.insert(members).values({ id: 'member', tenantId, userId: 'buyer', email: 'buyer@example.org', createdAt: now });
+  await database.db.insert(products).values({
+    id: 'poster', tenantId, type: 'physical', description: '', slug: 'poster', title: 'Poster', priceCents: 4900, currency: 'PLN', published: true, createdAt: now,
+  });
+  const failedBefore = '2026-10-20T10:00:00.000Z';
+  const insert = (id: string, status: 'paid' | 'failed', amountCents: number, createdAt: string, paidAt: string | null) => database.db.insert(orders).values({
+    id, tenantId, memberId: 'member', productId: 'poster', kind: 'recurring', status, amountCents, currency: 'PLN', provider: 'stripe', createdAt, paidAt,
+  });
+  await insert('settled-in-window', 'paid', 2900, failedBefore, now);
+  await insert('paid-before-window', 'paid', 1000, failedBefore, failedBefore);
+  await insert('failed-in-window', 'failed', 500, now, null);
+
+  expect(await repository.revenueSince(tenantId, since)).toEqual([{ currency: 'PLN', amountCents: 2900 }]);
+  expect(await repository.countSince(tenantId, since)).toBe(2);
+});

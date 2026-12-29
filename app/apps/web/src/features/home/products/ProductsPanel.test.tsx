@@ -470,6 +470,25 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
     expect(router.state.location.searchStr).toBe('');
   });
 
+  it.each([
+    ['shares the Studio host', false],
+    ['runs on its own host', true],
+  ] as const)('offers the test purchase link in the editor only where Checkout %s', async (_label, shown) => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing product fixture');
+    let surfacesRead = false;
+    server.use(http.get('/api/public/surfaces', () => {
+      surfacesRead = true;
+      const origin = window.location.origin;
+      return HttpResponse.json({ ok: true, data: { surfaces: ['studio'], origins: { studio: origin, member: origin, storefront: origin, checkout: shown ? 'https://pay.example.net' : origin } } });
+    }));
+    await renderProductsPanel([], '/panel/products/draft-1', [{ ...base, published: true, salesChannel: 'any' }]);
+    expect(await screen.findByRole('group', { name: en.studioEditor.share })).toBeVisible();
+    await waitFor(() => expect(surfacesRead).toBe(true));
+    if (shown) expect(await screen.findByTestId('studio-test-purchase')).toBeEnabled();
+    else await waitFor(() => expect(screen.queryByTestId('studio-test-purchase')).not.toBeInTheDocument());
+  });
+
   it.each(['any', 'sales_links_only'] as const)('uses the saved %s sales channel for the next step while a channel edit is unsaved', async (salesChannel) => {
     const base = initialProducts[0];
     if (base === undefined) throw new Error('Missing product fixture');

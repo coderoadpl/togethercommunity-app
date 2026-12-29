@@ -109,7 +109,7 @@ export const recordMemberSignIn = async (db: Db, tenantId: string, input: Member
     || current.accountIncarnation !== proof.binding.accountIncarnation
     || current.membershipIncarnation !== proof.binding.membershipIncarnation) return;
   await tx.insert(memberSignInProofs).values({ tenantId, eventId, memberId: member.id, userId: input.userId });
-});
+}, { isolationLevel: 'read committed' });
 
 // The persisted revision distinguishes transitions even when their timestamps and windows match.
 type GrantMemberEvent = Extract<MemberEvent, { type: 'grant' | 'revoke' }>;
@@ -177,6 +177,7 @@ const memberTimeline = async (db: Db, tenantId: string, memberId: string): Promi
     const parsed = memberEventSchema.safeParse(row);
     if (!parsed.success) return [];
     const event = parsed.data;
+    if (event.type === 'subscription-cancellation-requested' || event.type === 'subscription-cancellation-result') return [];
     if (event.type !== 'email-sent') return [event];
     const send = event.payload.mailKind === 'transactional' ? transactional : marketing;
     if (send !== null && send.ownerRecordedAt !== null) {

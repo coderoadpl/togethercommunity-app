@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { generateOidcSigningKey } from '#adapters/auth/oauth2-signing.js';
 import { databaseHostFingerprint } from '#adapters/crypto/database-fingerprint.js';
 import { isProductionEnvironment } from '#core/domain/index.js';
+import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
 
 import {
   createMultipleTenantsReporter,
@@ -21,6 +23,7 @@ import {
   selectTenantCreationMode,
   selectTenantRouting,
   selectTrustedAuthOrigins,
+  verifiedCustomHostCheck,
 } from './composition.js';
 import { envSchema, isLocalDevelopmentEnvironment, loadEnv } from './env.js';
 
@@ -31,13 +34,13 @@ describe('SIGN_IN_CLIENT_HOSTS', () => {
       .toEqual(new Map([['workspace', new Set(['callback.example.test'])]]));
   });
 
-  it('exits at startup when the allow-list is malformed without echoing its value', () => {
+  it('exits at startup when the allow-list is malformed without echoing its value', async () => {
     const value = 'workspace=https://callback.example.test';
     vi.stubEnv('SIGN_IN_CLIENT_HOSTS', value);
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('startup refused'); });
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
-      expect(loadEnv).toThrow('startup refused');
+      await expect(loadEnv()).rejects.toThrow('startup refused');
       expect(exit).toHaveBeenCalledWith(1);
       expect(log.mock.calls[0]?.[1]).toHaveProperty('SIGN_IN_CLIENT_HOSTS');
       expect(JSON.stringify(log.mock.calls)).not.toContain(value);
@@ -65,6 +68,115 @@ const productionEnvironment = (overrides: Record<string, string | undefined> = {
   MARKETING_TICK_SECRET: 'production-marketing-tick-secret',
   CRON_SECRET: 'production-cron-secret',
   ...overrides,
+});
+
+describe('OIDC provider environment', () => {
+  it('defaults to a dormant provider with no keys, host attestation or self-approval waivers', () => {
+    const env = envSchema.parse(productionEnvironment({ OIDC_SIGNING_KEYS: '' }));
+    expect(env.OIDC_PROVIDER).toBe('disabled');
+    expect(env.OIDC_SIGNING_KEYS).toBeUndefined();
+    expect(env.OIDC_HOST_ATTESTATION).toBe('disabled');
+    expect(env.OIDC_SELF_APPROVAL_CLIENT_IDS.size).toBe(0);
+  });
+
+  it('boots without provider configuration and neither generates nor imports signing keys', async () => {
+    for (const [name, setting] of Object.entries(productionEnvironment({ OIDC_PROVIDER: undefined, OIDC_SIGNING_KEYS: undefined }))) {
+      vi.stubEnv(name, setting);
+    }
+    const generate = vi.spyOn(crypto.subtle, 'generateKey');
+    const importKey = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      const env = await loadEnv();
+      expect(env.OIDC_PROVIDER).toBe('disabled');
+      expect(env.oidcSigning).toBeUndefined();
+      expect(generate).not.toHaveBeenCalled();
+      expect(importKey).not.toHaveBeenCalled();
+    } finally {
+      generate.mockRestore();
+      importKey.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('accepts only exact client IDs in the self-approval waiver list', () => {
+    const first = `sc_${'A'.repeat(22)}`;
+    const second = `sc_${'b'.repeat(22)}`;
+    expect(envSchema.parse({ OIDC_SELF_APPROVAL_CLIENT_IDS: `${first}, ${second}, ${first}` }).OIDC_SELF_APPROVAL_CLIENT_IDS)
+      .toEqual(new Set([first, second]));
+    for (const value of ['*', 'sc_tooshort', `${first},`]) {
+      expect(envSchema.safeParse({ OIDC_SELF_APPROVAL_CLIENT_IDS: value }).success).toBe(false);
+    }
+  });
+
+  it('allows host attestation in staging but never in production, even while the provider is disabled', () => {
+    const flags = { OIDC_HOST_ATTESTATION: 'enabled' };
+    expect(envSchema.parse({ NODE_ENV: 'production', APP_ENV: 'staging', ...flags }).OIDC_HOST_ATTESTATION).toBe('enabled');
+    const invalid = envSchema.safeParse(productionEnvironment(flags));
+    expect(invalid.success ? {} : invalid.error.flatten().fieldErrors).toHaveProperty('OIDC_HOST_ATTESTATION');
+  });
+
+  it('rejects a missing key ring, insecure cookies and an insecure or invalid platform origin in production', () => {
+    const flags = { OIDC_PROVIDER: 'enabled', SECURE_COOKIES: 'false', APP_BASE_URL: 'http://localhost:48730' };
+    const invalid = envSchema.safeParse(productionEnvironment(flags));
+    expect(invalid.success ? {} : invalid.error.flatten().fieldErrors)
+      .toEqual(expect.objectContaining({ OIDC_SIGNING_KEYS: expect.any(Array), SECURE_COOKIES: expect.any(Array), APP_BASE_URL: expect.any(Array) }));
+    const invalidDomain = envSchema.safeParse(productionEnvironment({ ...flags, APP_BASE_DOMAIN: 'example.test/path' }));
+    expect(invalidDomain.success ? {} : invalidDomain.error.flatten().fieldErrors).toHaveProperty('APP_BASE_DOMAIN');
+  });
+
+  it('validates the platform origin outside production too, allowing plain HTTP only on a local host in local development', async () => {
+    const keys = JSON.stringify([await generateOidcSigningKey()]);
+    const enabled = { OIDC_PROVIDER: 'enabled', OIDC_SIGNING_KEYS: keys };
+    const fieldErrors = (input: Record<string, string>) => {
+      const parsed = envSchema.safeParse({ ...enabled, ...input });
+      return parsed.success ? {} : parsed.error.flatten().fieldErrors;
+    };
+    expect(fieldErrors({ APP_BASE_URL: 'http://localhost:48730' })).toEqual({});
+    expect(fieldErrors({ APP_ENV: 'development', APP_BASE_URL: 'http://127.0.0.1:48730' })).toEqual({});
+    expect(fieldErrors({ APP_ENV: 'staging', APP_BASE_URL: 'http://localhost:48730' })).toHaveProperty('APP_BASE_URL');
+    expect(fieldErrors({ APP_ENV: 'preview', APP_BASE_URL: 'http://localhost:48730' })).toHaveProperty('APP_BASE_URL');
+    expect(fieldErrors({ APP_ENV: 'staging', APP_BASE_DOMAIN: 'example.test/path' })).toHaveProperty('APP_BASE_DOMAIN');
+    expect(fieldErrors({ APP_ENV: 'staging', APP_BASE_DOMAIN: 'example.test' })).toEqual({});
+    expect(fieldErrors({ OIDC_PROVIDER: 'disabled', APP_ENV: 'staging', APP_BASE_URL: 'http://localhost:48730' })).toEqual({});
+  }, 15_000);
+
+  it('loads one signer at startup with the exact secret on an enabled production deployment', async () => {
+    const key = await generateOidcSigningKey();
+    const value = ` ${JSON.stringify([key])}\n`;
+    for (const [name, setting] of Object.entries(productionEnvironment({
+      OIDC_PROVIDER: 'enabled', OIDC_SIGNING_KEYS: value, APP_BASE_URL: 'http://localhost:48730', APP_BASE_DOMAIN: 'example.test',
+    }))) vi.stubEnv(name, setting);
+    try {
+      const env = await loadEnv();
+      expect(env.OIDC_SIGNING_KEYS).toBe(value);
+      expect(env.oidcSigning?.jwks().keys.map(({ kid }) => kid)).toEqual([key.kid]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 15_000);
+
+  it('aborts boot without logging any of the malformed private key, and ignores it when disabled', async () => {
+    const key = await generateOidcSigningKey();
+    const value = `[{"d":"${key.d}"`;
+    for (const [name, setting] of Object.entries(productionEnvironment({
+      OIDC_PROVIDER: 'enabled', OIDC_SIGNING_KEYS: value, APP_BASE_DOMAIN: undefined,
+    }))) vi.stubEnv(name, setting);
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('startup refused'); });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(loadEnv()).rejects.toThrow('startup refused');
+      expect(exit).toHaveBeenCalledWith(1);
+      expect(log.mock.calls).toEqual([['Invalid environment:', { OIDC_SIGNING_KEYS: ['Invalid RS256 signing key configuration'] }]]);
+      expect(JSON.stringify(log.mock.calls)).not.toContain(key.d);
+      vi.stubEnv('OIDC_PROVIDER', 'disabled');
+      expect((await loadEnv()).oidcSigning).toBeUndefined();
+      expect(log).toHaveBeenCalledTimes(1);
+    } finally {
+      log.mockRestore();
+      exit.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  }, 15_000);
 });
 
 describe('production posture detection', () => {
@@ -466,6 +578,34 @@ describe('tenant routing mode', () => {
     expect(await memoized('course.acme.example')).toBe(true);
     expect(check).toHaveBeenCalledTimes(3);
   });
+
+  it('keeps no negative answer, so a host verified a moment later passes at once', async () => {
+    let verified = false;
+    const check = vi.fn(async () => verified);
+    const memoized = memoizeHostCheck(check, { ttlMs: 100, now: () => 1_000 });
+
+    expect(await memoized('course.acme.example')).toBe(false);
+    verified = true;
+    expect(await memoized('course.acme.example')).toBe(true);
+    verified = false;
+    expect(await memoized('course.acme.example')).toBe(true);
+    expect(check).toHaveBeenCalledTimes(2);
+  });
+
+  it('serves a verified custom host from memory for five seconds by default', async () => {
+    let at = 10_000;
+    const row = tenantDomainFixture({ id: 'domain-1', tenantId: 'tenant-1', domain: 'course.acme.example', verified: true });
+    const findByDomain = vi.fn(async () => row);
+    const isVerifiedCustomHost = verifiedCustomHostCheck({ findByDomain }, { now: () => at });
+
+    expect(await isVerifiedCustomHost('course.acme.example')).toBe(true);
+    at += 4_999;
+    expect(await isVerifiedCustomHost('course.acme.example')).toBe(true);
+    expect(findByDomain).toHaveBeenCalledTimes(1);
+    at += 1;
+    expect(await isVerifiedCustomHost('course.acme.example')).toBe(true);
+    expect(findByDomain).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('deployed auth origin policy', () => {
@@ -815,7 +955,7 @@ describe('platform data reset policy', () => {
     const create = vi.fn(adapters);
 
     expect(selectPlatformReset(
-      { ...environment, PLATFORM_OWNER_EMAILS: 'owner@example.test', PRODUCTION_DATABASE_FINGERPRINT: undefined },
+      { ...environment, PLATFORM_OWNER_EMAILS: 'owner@example.test', PRODUCTION_DATABASE_FINGERPRINT: undefined, DEPLOYMENT_EXPOSURE: 'private' },
       create,
     )).toBeUndefined();
     expect(create).not.toHaveBeenCalled();
@@ -828,6 +968,7 @@ describe('platform data reset policy', () => {
         APP_ENV: appEnv,
         PLATFORM_OWNER_EMAILS: 'Owner@Example.test',
         PRODUCTION_DATABASE_FINGERPRINT: 'deadbeef1234',
+        DEPLOYMENT_EXPOSURE: 'private',
       },
       adapters,
     );
@@ -841,9 +982,19 @@ describe('platform data reset policy', () => {
 
   it('composes an empty owner allowlist when none is configured', () => {
     expect(selectPlatformReset(
-      { NODE_ENV: 'production', APP_ENV: 'staging', PLATFORM_OWNER_EMAILS: undefined, PRODUCTION_DATABASE_FINGERPRINT: undefined },
+      { NODE_ENV: 'production', APP_ENV: 'staging', PLATFORM_OWNER_EMAILS: undefined, PRODUCTION_DATABASE_FINGERPRINT: undefined, DEPLOYMENT_EXPOSURE: 'private' },
       adapters,
     )).toMatchObject({ ownerEmails: [], productionDatabaseFingerprint: null });
+  });
+
+  it('composes nothing on a publicly reachable deployment, where the demo fixtures would publish the shared password', () => {
+    const create = vi.fn(adapters);
+
+    expect(selectPlatformReset(
+      { NODE_ENV: 'production', APP_ENV: 'staging', PLATFORM_OWNER_EMAILS: 'owner@example.test', PRODUCTION_DATABASE_FINGERPRINT: undefined, DEPLOYMENT_EXPOSURE: 'public' },
+      create,
+    )).toBeUndefined();
+    expect(create).not.toHaveBeenCalled();
   });
 });
 
@@ -858,6 +1009,7 @@ describe('smoke tenant reseed composition', () => {
   const database = {
     DATABASE_URL: 'postgres://together:together@db.internal:5432/together',
     PRODUCTION_DATABASE_FINGERPRINT: undefined,
+    DEPLOYMENT_EXPOSURE: 'private' as const,
   };
 
   it('seeds each smoke account from its own secret on production', () => {
@@ -919,6 +1071,48 @@ describe('smoke tenant reseed composition', () => {
     );
 
     expect(create).toHaveBeenCalledWith({ member: 'demo-password-15', creator: 'demo-password-15' });
+  });
+
+  it.each([
+    ['no member password', undefined, 'staging-creator-password'],
+    ['no creator password', 'staging-member-password', undefined],
+    ['the shared demo password', 'staging-member-password', 'demo-password-15'],
+  ])('composes nothing on a publicly reachable staging deployment with %s', (_name, member, creator) => {
+    const create = vi.fn(adapters);
+    const warn = vi.fn();
+
+    expect(selectSmokeTenantReseed(
+      {
+        ...database,
+        DEPLOYMENT_EXPOSURE: 'public',
+        NODE_ENV: 'production',
+        APP_ENV: 'staging',
+        SMOKE_MEMBER_PASSWORD: member,
+        SMOKE_CREATOR_PASSWORD: creator,
+      },
+      create,
+      { warn },
+    )).toBeUndefined();
+    expect(create).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it('seeds configured passwords on a publicly reachable staging deployment', () => {
+    const create = vi.fn(adapters);
+
+    expect(selectSmokeTenantReseed(
+      {
+        ...database,
+        DEPLOYMENT_EXPOSURE: 'public',
+        NODE_ENV: 'production',
+        APP_ENV: 'staging',
+        SMOKE_MEMBER_PASSWORD: 'staging-member-password',
+        SMOKE_CREATOR_PASSWORD: 'staging-creator-password',
+      },
+      create,
+      { warn: vi.fn() },
+    )).toMatchObject({ environment: 'staging' });
+    expect(create).toHaveBeenCalledWith({ member: 'staging-member-password', creator: 'staging-creator-password' });
   });
 
   it('composes nothing when a non-production deployment points at the production database', () => {
@@ -1037,6 +1231,58 @@ describe('visual clock policy', () => {
       expect(parsed.error.flatten().fieldErrors.TOGETHER_VISUAL_CLOCK).toContain(
         'TOGETHER_VISUAL_CLOCK cannot be enabled in production',
       );
+    }
+  });
+});
+
+describe('built-in storefront switch', () => {
+  it('stays disabled unless set and may be enabled behind a proxy that forwards /', () => {
+    expect(envSchema.parse({}).BUILTIN_STOREFRONT).toBe('disabled');
+    expect(envSchema.parse({ BUILTIN_STOREFRONT: 'enabled' }).BUILTIN_STOREFRONT).toBe('enabled');
+  });
+
+  it('refuses the switch on the static edge', () => {
+    const parsed = envSchema.safeParse({ BUILTIN_STOREFRONT: 'enabled', VERCEL_URL: 'preview.example.com' });
+
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.flatten().fieldErrors.BUILTIN_STOREFRONT).toEqual(['BUILTIN_STOREFRONT cannot be enabled on the static edge until it routes / to the server']);
+    }
+    expect(envSchema.safeParse({ BUILTIN_STOREFRONT: 'disabled', VERCEL_URL: 'preview.example.com' }).success).toBe(true);
+  });
+});
+
+describe('inline payment form flag', () => {
+  it('stays off by default', () => {
+    expect(envSchema.parse({}).STRIPE_ELEMENTS_ENABLED).toBe(false);
+    expect(envSchema.parse(productionEnvironment()).STRIPE_ELEMENTS_ENABLED).toBe(false);
+  });
+
+  it.each([
+    {},
+    { NODE_ENV: 'development', APP_ENV: 'development' },
+    { NODE_ENV: 'test', APP_ENV: '' },
+  ])('accepts the flag in local development and automated tests: %j', (environment) => {
+    expect(envSchema.parse({ ...environment, STRIPE_ELEMENTS_ENABLED: 'true' }).STRIPE_ELEMENTS_ENABLED).toBe(true);
+  });
+
+  it.each([
+    { APP_ENV: 'staging' },
+    { APP_ENV: 'preview' },
+    productionEnvironment(),
+    { APP_ENV: 'unknown' },
+    productionEnvironment({ APP_ENV: '' }),
+    productionEnvironment({ APP_ENV: undefined }),
+    { NODE_ENV: 'test', APP_ENV: 'staging' },
+  ])('refuses the flag outside local development: %j', (environment) => {
+    const parsed = envSchema.safeParse({ ...environment, STRIPE_ELEMENTS_ENABLED: 'true' });
+
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.flatten().fieldErrors.STRIPE_ELEMENTS_ENABLED).toEqual([
+        'STRIPE_ELEMENTS_ENABLED can only be enabled in local development '
+        + '(NODE_ENV must not be production and APP_ENV must be unset or development)',
+      ]);
     }
   });
 });

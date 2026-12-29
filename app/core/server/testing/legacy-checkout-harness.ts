@@ -16,14 +16,15 @@ import {
 } from '#core/domain/index.js';
 
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
-import type { AutoInvoiceJob, CheckoutConsentJob, EmailOutboxEnqueueInput, EnrollmentEmailOutboxRepository, PaymentProvider, TenantRepository } from '../ports.js';
+import type { CheckoutConsentJob, EmailOutboxEnqueueInput, EnrollmentEmailOutboxRepository, PaymentProvider, TenantRepository } from '../ports.js';
 import type { StockRepository } from '../stock-ports.js';
 import type { CheckoutDeps } from '../usecases/checkout.js';
 import type { StripeWebhookDeps } from '../usecases/stripe-webhook.js';
+import { createAutoInvoiceJobFake } from './auto-invoice-job-fake.js';
 import { InMemoryConsentConfirmationTokenRepository, InMemoryMarketingConsentRepository } from './marketing-fakes.js';
 import { createOrderRefundJobFake } from './order-refund-job-fake.js';
 import { createStockRepositoryFake } from './stock-fake.js';
-import { createInMemoryTenantDomainRepository } from './tenant-domain-fakes.js';
+import { surfaceOriginsFixture } from './surface-origin-fakes.js';
 import { inMemoryChangeSettings } from './tenant-settings-fake.js';
 import { workspaceOnlyPaymentSource } from './payment-source-fake.js';
 
@@ -97,7 +98,7 @@ export const createLegacyCheckoutHarness = (options: {
   const members = new Map<string, Member>();
   const grants = new Map<string, ProductGrant>();
   const orders: Order[] = [];
-  const autoInvoiceJobs: AutoInvoiceJob[] = [];
+  const autoInvoiceJobs = createAutoInvoiceJobFake();
   const consents: TermsConsent[] = [];
   const consentJobs: CheckoutConsentJob[] = [];
   const processed = new Map<string, { event: ProcessedPaymentEvent; workerId: string; done: boolean }>();
@@ -217,9 +218,13 @@ export const createLegacyCheckoutHarness = (options: {
       (mode === undefined || order.mode === mode) && (provider === undefined || order.provider === provider) &&
       Object.entries(ids).some(([key, value]) => order.providerObjectIds[key] === value)) ?? null,
     findLatestSubscriptionOrder: async () => null,
+    hasOtherFailedSubscriptionInvoice: async () => false,
     listAccessRetainingOrdersForMemberProduct: async () => [],
     markOrderRefunded: async () => null,
     markOrderPartiallyRefunded: async () => null,
+    markOrderPaid: async () => null,
+    attachPaymentReferences: async () => undefined,
+    revokeTransferredAccess: async () => 0,
   };
   const outboxMessages = new Map<string, EmailOutboxEnqueueInput>();
   const emailOutbox: EnrollmentEmailOutboxRepository = {
@@ -228,9 +233,10 @@ export const createLegacyCheckoutHarness = (options: {
       outboxMessages.set(message.id, message);
       return ok({ id: message.id });
     },
+    deferTenant: async () => undefined,
     claimBatch: async () => ok([]),
     markSent: async () => ok(undefined),
-    markFailed: async () => ok({ redacted: false }),
+    markFailed: async () => ok({ applied: true, redacted: false }),
   };
   const processedPaymentEvents: StripeWebhookDeps['processedPaymentEvents'] = {
     claim: async (_tenantId, event, lease) => {
@@ -248,8 +254,8 @@ export const createLegacyCheckoutHarness = (options: {
       if (processed.get(eventId)?.workerId === workerId) processed.delete(eventId);
     },
   };
-  const marketingConsents = new InMemoryMarketingConsentRepository();
   const confirmations = new InMemoryConsentConfirmationTokenRepository();
+  const marketingConsents = new InMemoryMarketingConsentRepository(confirmations);
   const enrollmentTransaction: StripeWebhookDeps['enrollmentTransaction'] = {
     run: async (operation) => operation({ members: memberRepository, grants: grantRepository, emailOutbox }),
   };
@@ -293,12 +299,7 @@ export const createLegacyCheckoutHarness = (options: {
         paymentRefunds,
         couponRedemptions: { counts: async () => ({ total: 0, member: 0 }), createOrderAndClaim: async () => false },
         emailOutbox,
-        autoInvoiceJobs: {
-          enqueue: async (_tenantId, job) => { autoInvoiceJobs.push(structuredClone(job)); return true; },
-          claimDue: async () => null,
-          reschedule: async () => undefined,
-          complete: async () => undefined,
-        },
+        autoInvoiceJobs: autoInvoiceJobs.repository,
         orderRefundJobs: refundJobs.repository,
         consents: {
           record: async (_tenantId, consent) => { consents.push(consent); },
@@ -315,6 +316,7 @@ export const createLegacyCheckoutHarness = (options: {
         },
         processedPaymentEvents,
         enrollmentTransaction,
+        freeCheckoutFulfilments: { lockStatus: async () => null },
       }),
     },
     enrollmentTransaction,
@@ -327,10 +329,7 @@ export const createLegacyCheckoutHarness = (options: {
     ids: { nextId: () => `webhook-id-${String(++webhookSequence)}` },
     consentTokens: { nextToken: () => `confirmation-${String(++webhookSequence)}` },
     clock,
-    tenantDomains: createInMemoryTenantDomainRepository(),
-    appBaseUrl: legacyBaseUrl,
-    baseDomain: 'example.com',
-    singleTenantMode: false,
+    surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: legacyBaseUrl, baseDomain: 'example.com', singleTenantMode: false }),
     exposeMagicLinks: false,
     logger: { warn: (message) => { warnings.push(message); }, error: (message) => { errors.push(message); } },
   };
@@ -343,7 +342,7 @@ export const createLegacyCheckoutHarness = (options: {
     stockFake,
     captures,
     orders,
-    autoInvoiceJobs,
+    autoInvoiceJobs: autoInvoiceJobs.jobs,
     refundJobs: refundJobs.jobs,
     errors,
     warnings,

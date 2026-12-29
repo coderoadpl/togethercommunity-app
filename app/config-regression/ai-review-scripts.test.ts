@@ -898,7 +898,7 @@ const changedEntryCount = (repository: string, base: string) => {
 
 type PreparationFixture = {
   repository: string;
-  baseRef: 'staging' | 'main';
+  baseRef: 'staging' | 'staging-next' | 'main';
   baseSha: string;
   headSha: string;
   headRef: string;
@@ -908,7 +908,7 @@ type PreparationFixture = {
 };
 
 const createPreparationFixture = (
-  baseRef: 'staging' | 'main',
+  baseRef: 'staging' | 'staging-next' | 'main',
   totalChanges = 1,
   includeMerge = false,
 ): PreparationFixture => {
@@ -934,13 +934,13 @@ const createPreparationFixture = (
     runGit(repository, 'checkout', 'main');
     runGit(repository, 'checkout', '-b', 'staging');
   } else {
-    runGit(repository, 'checkout', '-b', 'staging');
+    runGit(repository, 'checkout', '-b', baseRef);
   }
 
   const executionMarker = join(repository, 'UNTRUSTED_CODE_EXECUTED');
   let mergeSha = '';
   const headRef = baseRef === 'main' ? 'staging' : 'feature';
-  if (baseRef === 'staging') runGit(repository, 'checkout', '-b', headRef);
+  if (baseRef !== 'main') runGit(repository, 'checkout', '-b', headRef);
   if (includeMerge) runGit(repository, 'checkout', '-b', 'feature-work');
 
   if (totalChanges === 383) {
@@ -981,6 +981,73 @@ const createPreparationFixture = (
   return { repository, baseRef, baseSha, headSha, headRef, mergeSha, sideSha, executionMarker };
 };
 
+const createIntegrationInventoryFixture = (integration: 'merge' | 'fast-forward', mergeStagingForward: boolean) => {
+  const fixture = createPreparationFixture('main');
+  const { repository } = fixture;
+  const candidates: Record<number, object> = {};
+  const mergePullRequest = (
+    baseRef: string,
+    number: number,
+    options: { sourceRef?: string; referenceNumber?: number } = {},
+  ) => {
+    const sourceRef = options.sourceRef ?? `feature-${number}`;
+    if (options.sourceRef === undefined) {
+      runGit(repository, 'checkout', '-b', sourceRef, baseRef);
+      writeFixtureFile(repository, `feature-${number}.txt`, `Feature ${number}\n`);
+      runGit(repository, 'add', `feature-${number}.txt`);
+      runGit(repository, 'commit', '-m', `Feature ${number}`);
+    }
+    runGit(repository, 'checkout', baseRef);
+    runGit(repository, 'merge', '--no-ff', sourceRef, '-m', `Merge pull request #${options.referenceNumber ?? number} from fixture/${sourceRef}`);
+    const mergeSha = runGit(repository, 'rev-parse', 'HEAD');
+    candidates[number] = {
+      number,
+      title: `Merged feature ${number}`,
+      body: '',
+      merged_at: '2026-09-01T00:00:00Z',
+      merge_commit_sha: mergeSha,
+      base: { ref: baseRef },
+    };
+    return mergeSha;
+  };
+
+  mergePullRequest('staging', 70);
+  fixture.baseSha = runGit(repository, 'rev-parse', 'staging');
+  runGit(repository, 'update-ref', 'refs/heads/main', fixture.baseSha);
+  runGit(repository, 'checkout', '-b', 'staging-next', 'staging');
+  runGit(repository, 'checkout', '-b', 'nested-feature');
+  mergePullRequest('nested-feature', 88);
+  const unmergedSha = mergePullRequest('nested-feature', 89);
+  candidates[89] = { merged_at: null, merge_commit_sha: unmergedSha, base: { ref: 'staging-next' } };
+  mergePullRequest('nested-feature', 90);
+  candidates[90] = { merged_at: '2026-09-01T00:00:00Z', merge_commit_sha: fixture.sideSha, base: { ref: 'staging' } };
+  mergePullRequest('nested-feature', 91, { referenceNumber: 70 });
+  mergePullRequest('nested-feature', 92, { referenceNumber: 77 });
+  const featureMergeSha = mergePullRequest('staging-next', 77, { sourceRef: 'nested-feature' });
+  mergePullRequest('staging-next', 78);
+  const expectedIntegrationNumbers = [77, 78];
+  const expectedStagingNumbers: number[] = [];
+
+  if (integration === 'merge' || mergeStagingForward) {
+    mergePullRequest('staging', 79);
+    expectedStagingNumbers.push(79);
+  }
+  if (mergeStagingForward) {
+    mergePullRequest('staging-next', 80, { sourceRef: 'staging' });
+    expectedIntegrationNumbers.push(80);
+  }
+  if (integration === 'merge') {
+    mergePullRequest('staging', 81, { sourceRef: 'staging-next' });
+    expectedStagingNumbers.push(81);
+  } else {
+    runGit(repository, 'checkout', 'staging');
+    runGit(repository, 'merge', '--ff-only', 'staging-next');
+  }
+  fixture.headSha = runGit(repository, 'rev-parse', 'staging');
+  runGit(repository, 'update-ref', 'refs/pull/42/head', fixture.headSha);
+  return { fixture, candidates, expectedStagingNumbers, expectedIntegrationNumbers, featureMergeSha };
+};
+
 const pullMetadata = (
   fixture: PreparationFixture,
   changes: { headRef?: string; headRepo?: string; headSha?: string; title?: string } = {},
@@ -1009,6 +1076,7 @@ const runPreparation = (
     trustedRoot?: string;
     expectedHead?: string;
     candidate?: object;
+    candidates?: Record<number, object>;
     omitCandidate?: boolean;
     prepareMode?: 'prepare' | 'revalidate';
     environment?: NodeJS.ProcessEnv;
@@ -1037,6 +1105,9 @@ const runPreparation = (
     base: { ref: 'staging' },
   };
   if (!options.omitCandidate) writeFileSync(join(responses, 'pr-77.json'), JSON.stringify(candidate));
+  for (const [number, item] of Object.entries(options.candidates ?? {})) {
+    writeFileSync(join(responses, `pr-${number}.json`), JSON.stringify(item));
+  }
   writeExecutable(join(bin, 'git'), `#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >> "$GIT_STUB_CALLS"
@@ -1118,6 +1189,50 @@ describe('AI review preparation', () => {
     expect(outputValue(mainResult.output, 'fallback_model')).toBe('shared-fallback');
   });
 
+  it('uses the staging prompt and models while pinning and revalidating the actual staging-next base', () => {
+    const fixture = createPreparationFixture('staging-next');
+    const result = runPreparation(fixture, pullMetadata(fixture), {
+      environment: {
+        AI_REVIEW_MODEL: 'staging-primary',
+        AI_REVIEW_MODEL_MAIN: 'main-primary',
+        AI_REVIEW_MODEL_FALLBACK: 'shared-fallback',
+      },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(outputValue(result.output, 'review_mode')).toBe('staging');
+    expect(outputValue(result.output, 'primary_model')).toBe('staging-primary');
+    expect(outputValue(result.output, 'fallback_model')).toBe('shared-fallback');
+    expect(outputValue(result.output, 'base_ref')).toBe('staging-next');
+    expect(outputValue(result.output, 'base_sha')).toBe(fixture.baseSha);
+    expect(outputValue(result.output, 'head_sha')).toBe(fixture.headSha);
+    expect(result.output).toContain(readFileSync(join(root, '.github', 'ai-review', 'PROMPT-staging.md'), 'utf8'));
+    expect(result.output).not.toContain(readFileSync(join(root, '.github', 'ai-review', 'PROMPT-main.md'), 'utf8'));
+    expect(result.gitCalls).toContain('+refs/heads/staging-next:refs/ai-review/fetched-base');
+    expect(result.gitCalls).not.toContain('+refs/heads/staging:');
+
+    const current = runPreparation(fixture, pullMetadata(fixture), { prepareMode: 'revalidate' });
+    expect(current.status, current.stderr).toBe(0);
+    expect(outputValue(current.output, 'current')).toBe('true');
+    const retargeted = runPreparation(fixture, pullMetadata(fixture), {
+      prepareMode: 'revalidate', environment: { BASE_REF: 'staging' },
+    });
+    expect(retargeted.status, retargeted.stderr).toBe(0);
+    expect(outputValue(retargeted.output, 'current')).toBe('false');
+  });
+
+  it('rejects a moved staging-next base before preparing review evidence', () => {
+    const fixture = createPreparationFixture('staging-next');
+    runGit(fixture.repository, 'checkout', 'staging-next');
+    writeFixtureFile(fixture.repository, 'base-advanced.txt', 'base advanced\n');
+    runGit(fixture.repository, 'add', '-A');
+    runGit(fixture.repository, 'commit', '-m', 'Advance integration base');
+    const result = runPreparation(fixture);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('Fetched refs do not match pinned PR metadata');
+    expect(outputValue(result.output, 'prepared')).toBe('false');
+    expect(outputValue(result.output, 'reason')).toBe('base_moved');
+  });
+
   it('builds a compact, reconciling 383-file inventory with inert evidence', () => {
     const fixture = createPreparationFixture('main', 383, true);
     const result = runPreparation(fixture, pullMetadata(fixture, {
@@ -1157,14 +1272,14 @@ describe('AI review preparation', () => {
     expect(readFileSync(join(result.inputRoot, 'files.json'), 'utf8').length).toBeLessThan(300_000);
   });
 
-  it('accepts staging fork metadata but rejects the wrong main promotion source', () => {
-    const staging = createPreparationFixture('staging');
+  it.each(['staging', 'staging-next'] as const)('accepts %s fork metadata but rejects the wrong main promotion source', (baseRef) => {
+    const staging = createPreparationFixture(baseRef);
     const fork = runPreparation(staging, pullMetadata(staging, { headRepo: 'contributor/fork' }));
     expect(fork.status, fork.stderr).toBe(0);
     expect(JSON.parse(readFileSync(join(fork.inputRoot, 'context.json'), 'utf8')).fork).toBe(true);
 
     const main = createPreparationFixture('main');
-    const wrongSource = runPreparation(main, pullMetadata(main, { headRef: 'release' }));
+    const wrongSource = runPreparation(main, pullMetadata(main, { headRef: 'staging-next' }));
     expect(wrongSource.status).not.toBe(0);
     expect(wrongSource.stderr).toContain('Promotions must be same-repository staging to main');
     expect(wrongSource.gitCalls).not.toContain('fetch');
@@ -1237,6 +1352,66 @@ describe('AI review preparation', () => {
     expect(merged.unmatched_merges.some((entry: string) => entry.includes('#77'))).toBe(true);
     expect(merged.metadata_incomplete).toEqual([]);
     expect(context.completeness_errors).toEqual([]);
+  });
+
+  it.each([
+    ['merge', false], ['fast-forward', false], ['merge', true], ['fast-forward', true],
+  ] as const)('separates staging merges from ungated integration PRs exactly once after %s with staging forward-merge=%s', (integration, mergeStagingForward) => {
+    const { fixture, candidates, expectedStagingNumbers, expectedIntegrationNumbers, featureMergeSha } = createIntegrationInventoryFixture(integration, mergeStagingForward);
+    const result = runPreparation(fixture, pullMetadata(fixture), { candidates });
+    expect(result.status, result.stderr).toBe(0);
+    const merged = z.object({
+      merged_prs: z.array(z.object({ number: z.number(), merge_sha: z.string() })),
+      ungated_integration_prs: z.array(z.object({ number: z.number(), merge_sha: z.string(), base_ref: z.literal('staging-next') })),
+      metadata_incomplete: z.array(z.unknown()),
+    }).parse(JSON.parse(readFileSync(join(result.inputRoot, 'merged-prs.json'), 'utf8')));
+    expect(merged.merged_prs.map((entry) => entry.number).sort((left, right) => left - right)).toEqual(expectedStagingNumbers);
+    expect(merged.ungated_integration_prs.map((entry) => entry.number).sort((left, right) => left - right)).toEqual(expectedIntegrationNumbers);
+    expect(merged.ungated_integration_prs.find((entry) => entry.number === 77)?.merge_sha).toBe(featureMergeSha);
+    expect(merged.metadata_incomplete).toEqual([]);
+    expect(result.ghCalls.match(/repos\/coderoadpl\/togethercommunity-app\/pulls\/77\n/g)).toHaveLength(1);
+    if (integration === 'merge') {
+      const firstParentMerges = runGit(fixture.repository, 'rev-list', '--first-parent', '--merges', `${fixture.baseSha}..${fixture.headSha}`);
+      expect(firstParentMerges.split('\n')).not.toContain(featureMergeSha);
+    }
+  });
+
+  it.each([2, 4])('caps merged-PR metadata reads at %s with first-parent candidates first and explicit overflow', (budget) => {
+    const { fixture, candidates, expectedStagingNumbers, expectedIntegrationNumbers } = createIntegrationInventoryFixture('merge', true);
+    const result = runPreparation(fixture, pullMetadata(fixture), {
+      candidates, environment: { AI_REVIEW_PR_METADATA_BUDGET: String(budget) },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const orderedNumbers = [79, 81, 70, 77, 78, 80, 88, 89, 90];
+    const expectedReads = orderedNumbers.slice(0, budget);
+    const reads = [...result.ghCalls.matchAll(/repos\/coderoadpl\/togethercommunity-app\/pulls\/([1-9][0-9]*)/g)]
+      .map((match) => Number(match[1])).filter((number) => number !== 42);
+    expect(reads).toEqual(expectedReads);
+    const merged = z.object({
+      merged_prs: z.array(z.object({ number: z.number() })),
+      ungated_integration_prs: z.array(z.object({ number: z.number(), base_ref: z.literal('staging-next') })),
+      metadata_incomplete: z.array(z.object({ number: z.number(), error: z.string() })),
+    }).parse(JSON.parse(readFileSync(join(result.inputRoot, 'merged-prs.json'), 'utf8')));
+    expect(merged.merged_prs.map((entry) => entry.number).sort((left, right) => left - right))
+      .toEqual(expectedStagingNumbers.filter((number) => expectedReads.includes(number)));
+    expect(merged.ungated_integration_prs.map((entry) => entry.number).sort((left, right) => left - right))
+      .toEqual(expectedIntegrationNumbers.filter((number) => expectedReads.includes(number)));
+    expect(merged.metadata_incomplete.map((entry) => entry.number)).toEqual(orderedNumbers.slice(budget));
+    expect(merged.metadata_incomplete.every((entry) => entry.error === 'MetadataBudgetExceeded')).toBe(true);
+    const context = z.object({ completeness_errors: z.array(z.string()) })
+      .parse(JSON.parse(readFileSync(join(result.inputRoot, 'context.json'), 'utf8')));
+    expect(context.completeness_errors).toEqual(orderedNumbers.slice(budget).map((number) => `PR metadata unavailable for #${number}`));
+  });
+
+  it.each(['0', '-1', '251', 'not-a-number'])('rejects invalid metadata read budgets before candidate lookup: %s', (budget) => {
+    const fixture = createPreparationFixture('main', 3, true);
+    const result = runPreparation(fixture, pullMetadata(fixture), {
+      environment: { AI_REVIEW_PR_METADATA_BUDGET: budget },
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('AI_REVIEW_PR_METADATA_BUDGET must be an integer from 1 to 250');
+    expect(result.ghCalls).not.toContain('repos/coderoadpl/togethercommunity-app/pulls/77');
+    expect(outputValue(result.output, 'prepared')).not.toBe('true');
   });
 
   it('records a failed merged-PR GET as genuine incompleteness', () => {

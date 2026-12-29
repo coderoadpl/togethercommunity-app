@@ -46,7 +46,7 @@ const header = `name: ai-review
 # cancellation, and preparation failures stay red.
 on:
   pull_request:
-    branches: [staging, main]
+    branches: [staging, main, staging-next]
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited]
   workflow_dispatch:
     inputs:
@@ -93,7 +93,7 @@ const targetStep = `      - name: Validate review target
           [ "$EVENT_NAME" = workflow_dispatch ] && pr="$INPUT_PR"
           [[ "$pr" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid PR number" >&2; exit 1; }
           metadata="$(gh api --method GET "repos/coderoadpl/togethercommunity-app/pulls/$pr")"
-          base_ref="$(printf '%s' "$metadata" | jq -er 'select(.state == "open") | select(.base.repo.full_name == "coderoadpl/togethercommunity-app") | select(.base.ref == "staging" or .base.ref == "main") | .base.ref')"
+          base_ref="$(printf '%s' "$metadata" | jq -er 'select(.state == "open") | select(.base.repo.full_name == "coderoadpl/togethercommunity-app") | select(.base.ref == "staging" or .base.ref == "staging-next" or .base.ref == "main") | .base.ref')"
           base_sha="$(printf '%s' "$metadata" | jq -er '.base.sha | select(test("^[0-9a-f]{40}$"))')"
           head_sha="$(printf '%s' "$metadata" | jq -er '.head.sha | select(test("^[0-9a-f]{40}$"))')"
           draft="$(printf '%s' "$metadata" | jq -r '.draft')"

@@ -7,6 +7,7 @@ const emptyTimeline = () => HttpResponse.json({ ok: true, data: { entries: [], n
 
 export const server = setupServer(
   http.get('*/api/orders/:orderId/timeline', emptyTimeline),
+  http.get('*/api/orders/:orderId/vat-decision', () => HttpResponse.json({ ok: true, data: null })),
   http.get('*/api/tenant/settings', () => HttpResponse.json({ ok: true, data: {
     settings: { name: 'Workspace', billingPortalUrl: null, bunnyStreamLibraryId: null, invoicingProvider: null },
   } })),
@@ -26,6 +27,20 @@ export const server = setupServer(
   http.get('*/api/student/lessons/:lessonId/editions', () =>
     HttpResponse.json({ ok: true, data: { editions: [], currentEdition: null } }),
   ),
+  http.get('*/api/public/surfaces', () => {
+    const origin = window.location.origin;
+    return HttpResponse.json({ ok: true, data: {
+      surfaces: ['studio', 'member', 'storefront', 'checkout'],
+      origins: { studio: origin, member: origin, storefront: origin, checkout: origin },
+    } });
+  }),
+  http.get('*/api/tenant/surfaces', () => {
+    const origin = window.location.origin;
+    return HttpResponse.json({ ok: true, data: { surfaces: {
+      assignments: ['main', 'studio', 'member', 'storefront', 'checkout'].map((role) => ({ role, domain: null })),
+      origins: ['studio', 'member', 'storefront', 'checkout'].map((surface) => ({ surface, origin })),
+    } } });
+  }),
   http.get('*/api/change-proposals/summary', () =>
     HttpResponse.json({ ok: true, data: { pending: 0, pendingGroups: 0, hasProposals: false } }),
   ),
@@ -100,6 +115,9 @@ export const server = setupServer(
     }),
   ),
 );
+
+export const publicOffer = (data: unknown) =>
+  http.get('*/api/public/offer', () => HttpResponse.json({ ok: true, data }));
 
 export const anonymousMe = () =>
   http.get('*/api/me', () =>

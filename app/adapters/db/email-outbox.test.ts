@@ -8,6 +8,7 @@ import type { Db } from './client.js';
 import { createEmailOutboxRepository, createEnrollmentTransactionPort, createPlatformAuthSendLog, createPlatformTransactionalPool } from './email-outbox.js';
 import { createEmailEventRepository } from './email-events.js';
 import { createEmailSendRepository } from './email-sends.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import { appendEmailSentMemberEvents, createMemberEventRepository } from './member-events.js';
 import { createSchedulerRunRepository } from './scheduler-runs.js';
 import { emailEvents, emailOutbox, memberEvents, members, productGrants, products, schedulerRuns, tenantTransactionalEmailPools, tenants } from './schema.js';
@@ -17,7 +18,9 @@ const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:toge
 
 const NOW = '2026-07-21T12:00:00.000Z';
 let db: Db;
+let databaseUrl: string;
 let closeTestDatabase: () => Promise<void>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 
 afterAll(async () => {
   await closeTestDatabase();
@@ -26,6 +29,7 @@ afterAll(async () => {
 beforeAll(async () => {
   const testDatabase = await createTestDatabase('together_email_outbox_test', baseDatabaseUrl);
   db = testDatabase.db;
+  databaseUrl = testDatabase.url;
   closeTestDatabase = testDatabase.close;
   await db.insert(tenants).values({ id: 'tenant-outbox', slug: 'outbox', name: 'Outbox', createdAt: NOW });
   await db.insert(products).values({ id: 'product-outbox', tenantId: 'tenant-outbox', type: 'course', slug: 'course', title: 'Course', description: '', priceCents: 0, currency: 'PLN', published: true, accessItems: [], createdAt: NOW });
@@ -72,6 +76,13 @@ describe('email outbox database adapter', () => {
     expect(await db.select().from(emailOutbox).where(eq(emailOutbox.id, input.id))).toEqual([
       expect.objectContaining({ status: 'sent', to: input.to }),
     ]);
+    expect(await db.select().from(emailEvents).where(eq(emailEvents.id, `${input.id}:queued`))).toHaveLength(1);
+  });
+
+  it('keeps the message queued under the same id during the wait when the session default is repeatable read', async () => {
+    const input = { owner: { memberId: null, contactId: null }, id: 'notification:waited', tenantId: 'tenant-outbox', to: 'recipient@example.test', payload: payload(), now: NOW, onConflict: 'keep-existing' as const };
+    const enqueueOn = (session: Db) => createEmailOutboxRepository(session).enqueue(input);
+    expect(await takeAfterHolderCommits({ databaseUrl, sessionDefault: 'repeatable read', hold: enqueueOn, take: enqueueOn })).toEqual(ok({ id: input.id }));
     expect(await db.select().from(emailEvents).where(eq(emailEvents.id, `${input.id}:queued`))).toHaveLength(1);
   });
 
@@ -359,6 +370,71 @@ describe('email outbox database adapter', () => {
     expect(await db.select().from(emailOutbox).where(eq(emailOutbox.id, 'email-rollback'))).toEqual([]);
   });
 
+  it.each(['sent', 'sending'] as const)('ignores a late failure from a worker whose lease another worker recovered and left %s', async (status) => {
+    const repo = createEmailOutboxRepository(db);
+    const id = `late-failure-${status}`;
+    const recoveredAt = new Date(Date.parse(NOW) + 16 * 60 * 1000).toISOString();
+    const claim = (runId: string, now: string) => repo.claimBatch({ now, limit: 10, attemptsCap: 5, runId });
+    await enqueue(id, NOW, 'tenant-outbox');
+    expect(await claim('worker-a', NOW)).toMatchObject({ ok: true, value: [{ id, attempts: 0 }] });
+    expect(await claim('worker-b', recoveredAt)).toMatchObject({ ok: true, value: [{ id, attempts: 1 }] });
+    if (status === 'sent') {
+      expect(await repo.markSent({ id, sentAt: recoveredAt, sesMessageId: 'accepted-b', transport: 'platform', runId: 'worker-b' })).toEqual(ok(undefined));
+    }
+    const readRow = async () => (await db.select().from(emailOutbox).where(eq(emailOutbox.id, id)))[0];
+    const held = await readRow();
+
+    const lateFailure = await repo.markFailed({
+      id, attempts: 1, nextAttemptAt: recoveredAt, failedAt: recoveredAt, error: 'Provider unavailable', errorCode: 'unavailable', transport: 'platform', runId: 'worker-a',
+    });
+
+    expect(held).toMatchObject({ status, attempts: 1, sesMessageId: status === 'sent' ? 'accepted-b' : null });
+    expect(await readRow()).toEqual(held);
+    expect((await db.select({ type: emailEvents.type }).from(emailEvents).where(eq(emailEvents.refId, id))).map((event) => event.type)).not.toContain('failed');
+    expect(await claim('worker-c', recoveredAt)).toEqual(ok([]));
+    expect(lateFailure).toEqual(ok({ applied: false, redacted: true }));
+  });
+
+  it('does not send a platform message again after a late failure', async () => {
+    const repo = createEmailOutboxRepository(db);
+    const id = 'late-platform-failure';
+    const recoveredAt = new Date(Date.parse(NOW) + 16 * 60 * 1000).toISOString();
+    const claim = (runId: string, now: string) => repo.claimBatch({ now, limit: 10, attemptsCap: 5, runId });
+    await enqueue(id);
+    expect(await claim('worker-a', NOW)).toMatchObject({ ok: true, value: [{ id, tenantId: null, attempts: 0 }] });
+    expect(await claim('worker-b', recoveredAt)).toMatchObject({ ok: true, value: [{ id, attempts: 1 }] });
+    expect(await repo.markSent({ id, sentAt: recoveredAt, sesMessageId: 'accepted-b', transport: 'platform', runId: 'worker-b' })).toEqual(ok(undefined));
+    expect(await repo.markFailed({ id, attempts: 1, nextAttemptAt: recoveredAt, failedAt: recoveredAt, error: 'Provider unavailable', errorCode: 'unavailable', transport: 'platform', runId: 'worker-a' })).toMatchObject({ ok: true });
+
+    expect(await claim('worker-c', recoveredAt)).toEqual(ok([]));
+    expect(await db.select({ status: emailOutbox.status, sesMessageId: emailOutbox.sesMessageId }).from(emailOutbox)).toEqual([{ status: 'sent', sesMessageId: 'accepted-b' }]);
+  });
+
+  it('ends a recovered lease at a lowered cap without reusing its attempt or reviving it at a higher cap', async () => {
+    const repo = createEmailOutboxRepository(db);
+    const id = 'mixed-attempts-caps';
+    const later = (minutes: number) => new Date(Date.parse(NOW) + minutes * 60 * 1000).toISOString();
+    const claim = (runId: string, now: string, attemptsCap: number) => repo.claimBatch({ now, limit: 10, attemptsCap, runId });
+    const fail = (runId: string, now: string, attempts: number) => repo.markFailed({
+      id, attempts, nextAttemptAt: now, failedAt: now, error: 'Provider unavailable', errorCode: 'unavailable', transport: 'platform', runId,
+    });
+    const readRow = async () => (await db.select().from(emailOutbox).where(eq(emailOutbox.id, id)))[0];
+    await enqueue(id);
+    expect(await claim('first', NOW, 5)).toMatchObject({ ok: true, value: [{ id, attempts: 0 }] });
+    await fail('first', NOW, 1);
+    expect(await claim('worker-a', NOW, 5)).toMatchObject({ ok: true, value: [{ id, attempts: 1 }] });
+    expect(await claim('lower-cap', later(16), 1)).toEqual(ok([]));
+    expect.soft(await readRow()).toMatchObject({ status: 'failed', attempts: 2 });
+    expect.soft(await claim('worker-b', later(16), 5)).toEqual(ok([]));
+    const held = await readRow();
+
+    await fail('worker-a', later(16), 2);
+
+    expect(await readRow()).toEqual(held);
+    expect(held).toMatchObject({ status: 'failed', attempts: 2, nextAttemptAt: expect.stringContaining('9999-12-31') });
+    expect(await claim('worker-c', later(16), 5)).toEqual(ok([]));
+  });
+
   it('reclaims stale sending rows without touching fresh leases or exceeding the attempts cap', async () => {
     await Promise.all([
       enqueue('stale-sending'),
@@ -398,7 +474,7 @@ describe('email outbox database adapter', () => {
       ...instrumentation(),
     });
 
-    expect(result).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
+    expect(result).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 1 }));
     expect(sent).toEqual(['stale-sending@example.test']);
     const rows = await db.select().from(emailOutbox);
     expect(rows.find((row) => row.id === 'stale-sending')).toMatchObject({

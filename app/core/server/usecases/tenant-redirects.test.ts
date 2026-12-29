@@ -236,6 +236,22 @@ describe('tenant redirect management', () => {
     }]);
   });
 
+  it.each(['/shop', '/p/old-product', '/cart'])('lets an existing reserved source %s be retargeted and deleted, but not recreated', async (fromPath) => {
+    const original = redirectFixture({ fromPath });
+    const h = harness([original]);
+    expect(await updateTenantRedirect(ctx, {
+      id: original.id,
+      target: { kind: 'path', path: '/my/new-target' },
+      permanent: false,
+      locked: false,
+    }, h.deps)).toMatchObject({ ok: true, value: { fromPath, targetPath: '/my/new-target' } });
+    expect(await deleteTenantRedirect(ctx, { id: original.id }, h.deps)).toMatchObject({ ok: true });
+    expect(h.redirects.size).toBe(0);
+    expect(await createTenantRedirect(ctx, {
+      fromPath, target: { kind: 'path', path: '/my' }, permanent: false,
+    }, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+
   it('keeps an imported module target when its resolved course does not change', async () => {
     const original = redirectFixture({
       targetKind: 'module-as-course',
@@ -339,7 +355,7 @@ describe('tenant redirect management', () => {
   it('refuses a source path the platform serves itself', async () => {
     const h = harness();
 
-    for (const fromPath of ['/panel', '/My/courses/course-js', '/api/health']) {
+    for (const fromPath of ['/panel', '/My/courses/course-js', '/api/health', '/shop', '/Shop/old', '/p', '/p/old', '/cart', '/cart/old']) {
       expect(await createTenantRedirect(
         ctx,
         { fromPath, target: { kind: 'path', path: '/offer' }, permanent: true },

@@ -4,15 +4,44 @@ import type { Language } from '#core/domain/index.js';
 
 import { directSalesLinkCopyEn } from './direct-sales-link-copy.en.js';
 import { directSalesLinkCopyPl } from './direct-sales-link-copy.pl.js';
+import { formatDirectSalesLinkMoney } from './direct-sales-link-money.js';
 
 export const directSalesLinkCopy = (language: Language) => language === 'pl' ? directSalesLinkCopyPl : directSalesLinkCopyEn;
-
-export const formatDirectSalesLinkMoney = (language: Language, cents: number, currency: string): string =>
-  new Intl.NumberFormat(language, { style: 'currency', currency, minimumFractionDigits: cents % 100 === 0 ? 0 : 2 }).format(cents / 100);
 
 const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, (character) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[character] ?? character);
+
+export const DIRECT_SALES_LINK_SCRIPT = `
+(() => {
+  const page = document.querySelector('main');
+  const status = document.querySelector('[role="status"]');
+  const actions = document.querySelector('[data-error-actions]');
+  const retry = document.querySelector('[data-retry]');
+  const start = async (fromRetry) => {
+    page.dataset.state = 'loading';
+    status.textContent = page.dataset.redirecting;
+    actions.hidden = true;
+    let code = null;
+    try {
+      const response = await fetch(page.dataset.endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(page.dataset.couponCode === undefined ? {} : { couponCode: page.dataset.couponCode }), ...(page.dataset.currency === undefined ? {} : { currency: page.dataset.currency }), attribution: JSON.parse(page.dataset.attribution ?? '{}'), ...(page.dataset.returnUrl === undefined ? {} : { returnUrl: page.dataset.returnUrl }) }) });
+      const result = await response.json().catch(() => null);
+      code = typeof result?.error?.code === 'string' ? result.error.code : null;
+      if (!response.ok || result?.ok !== true || typeof result.data?.url !== 'string') throw new Error();
+      location.replace(result.data.url);
+    } catch {
+      const final = code === 'sold_out' || code === 'not_found';
+      page.dataset.state = 'error';
+      status.textContent = code === 'sold_out' ? page.dataset.soldOut : code === 'not_found' ? page.dataset.unavailable : page.dataset.temporaryProblem;
+      retry.hidden = final;
+      actions.hidden = false;
+      if (fromRetry && !final) retry.focus();
+    }
+  };
+  retry.addEventListener('click', () => { void start(true); });
+  return start(false);
+})();
+`;
 
 export const renderDirectSalesLinkPage = (input: {
   attribution?: Attribution | undefined;
@@ -105,36 +134,7 @@ ${input.error === undefined ? '' : `<div class="actions"><a href="${escapeHtml(i
 ${canSubmit ? `<div class="actions" data-error-actions hidden><button type="button" data-retry>${escapeHtml(copy.tryAgain)}</button><a href="${escapeHtml(input.homeUrl)}">${escapeHtml(copy.homeLink)}</a></div>` : ''}
 ${canSubmit ? `<noscript><form method="post" action="${escapeHtml(input.endpoint)}">${input.currency === undefined ? '' : `<input type="hidden" name="currency" value="${escapeHtml(input.currency)}">`}${input.returnUrl === undefined ? '' : `<input type="hidden" name="returnUrl" value="${escapeHtml(input.returnUrl)}">`}${input.couponCode === undefined ? '' : `<input type="hidden" name="couponCode" value="${escapeHtml(input.couponCode)}">`}${attribution.map(({ parameter, value }) => `<input type="hidden" name="${parameter}" value="${escapeHtml(value)}">`).join('')}<button type="submit">${escapeHtml(copy.continueToPayment)}</button></form></noscript>` : ''}
 </main>
-${canSubmit ? `<script nonce="${escapeHtml(input.nonce)}">
-(() => {
-  const page = document.querySelector('main');
-  const status = document.querySelector('[role="status"]');
-  const actions = document.querySelector('[data-error-actions]');
-  const retry = document.querySelector('[data-retry]');
-  const start = async (fromRetry) => {
-    page.dataset.state = 'loading';
-    status.textContent = page.dataset.redirecting;
-    actions.hidden = true;
-    let code = null;
-    try {
-      const response = await fetch(page.dataset.endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(page.dataset.couponCode === undefined ? {} : { couponCode: page.dataset.couponCode }), ...(page.dataset.currency === undefined ? {} : { currency: page.dataset.currency }), attribution: JSON.parse(page.dataset.attribution ?? '{}'), ...(page.dataset.returnUrl === undefined ? {} : { returnUrl: page.dataset.returnUrl }) }) });
-      const result = await response.json().catch(() => null);
-      code = typeof result?.error?.code === 'string' ? result.error.code : null;
-      if (!response.ok || result?.ok !== true || typeof result.data?.url !== 'string') throw new Error();
-      location.replace(result.data.url);
-    } catch {
-      const final = code === 'sold_out' || code === 'not_found';
-      page.dataset.state = 'error';
-      status.textContent = code === 'sold_out' ? page.dataset.soldOut : code === 'not_found' ? page.dataset.unavailable : page.dataset.temporaryProblem;
-      retry.hidden = final;
-      actions.hidden = false;
-      if (fromRetry && !final) retry.focus();
-    }
-  };
-  retry.addEventListener('click', () => { void start(true); });
-  return start(false);
-})();
-</script>` : ''}
+${canSubmit ? `<script nonce="${escapeHtml(input.nonce)}">${DIRECT_SALES_LINK_SCRIPT}</script>` : ''}
 </body>
 </html>`;
 };

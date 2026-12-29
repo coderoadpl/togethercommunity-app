@@ -3,6 +3,7 @@ import { acceptedSessionCookieNames } from './browser-session-token.js';
 export const AUTH_MAGIC_LINK_VERIFICATION_PATH = '/api/auth/magic-link/verify';
 export const AUTH_EMAIL_VERIFICATION_PATH = '/api/auth/verify-email';
 export const AUTH_EMAIL_SIGN_IN_PATH = '/api/auth/sign-in/email';
+export const AUTH_SOCIAL_SIGN_IN_PATH = '/api/auth/sign-in/social';
 export const AUTH_TOTP_ENROLLMENT_PATH = '/api/auth/two-factor/enable';
 export const AUTH_TOTP_VERIFICATION_PATH = '/api/auth/two-factor/verify-totp';
 export const AUTH_PASSKEY_AUTHENTICATION_PATH = '/api/auth/passkey/verify-authentication';

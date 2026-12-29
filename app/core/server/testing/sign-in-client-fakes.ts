@@ -1,4 +1,4 @@
-import { err, isSignInClientPlatformHost, ok, type SignInClientEvent, type SignInClientPublic } from '#core/domain/index.js';
+import { err, isSignInClientHostExcluded, ok, type SignInClientDirectOwnerEventKind, type SignInClientEvent, type SignInClientPublic } from '#core/domain/index.js';
 
 import type { SignInClientMutation, SignInClientRepository } from '../ports.js';
 
@@ -18,7 +18,7 @@ export const createInMemorySignInClientRepository = (options: { baseDomain?: str
     return { at: new Date(effective).toISOString(), shiftMs: effective - requested };
   };
 
-  const record = (tenantId: string, client: SignInClientPublic, kind: SignInClientEvent['kind'], stamp: SignInClientMutation) => {
+  const record = (tenantId: string, client: SignInClientPublic, kind: SignInClientDirectOwnerEventKind, stamp: SignInClientMutation) => {
     events.push({
       id: stamp.eventId, tenantId, clientId: client.id, kind, actorKind: 'direct_owner',
       credentialVersion: client.credentialVersion, occurredAt: stamp.at,
@@ -28,7 +28,7 @@ export const createInMemorySignInClientRepository = (options: { baseDomain?: str
   const repo: SignInClientRepository = {
     create: async (tenantId, input) => {
       if (reserved.has(input.redirectHost) || options.verifiedHosts?.has(input.redirectHost) === true
-        || (options.baseDomain !== undefined && isSignInClientPlatformHost(input.redirectHost, options.baseDomain))) {
+        || isSignInClientHostExcluded(input.redirectHost, options)) {
         return err('host_unavailable');
       }
       if (stored.has(input.id)) throw new Error('Duplicate sign-in client ID');
@@ -71,9 +71,10 @@ export const createInMemorySignInClientRepository = (options: { baseDomain?: str
       if (row === undefined) return err('client_not_found');
       if (row.publicClient.state === 'retired') return ok(structuredClone(row.publicClient));
       const { at } = transitionAt(row.publicClient, input.at);
+      const { id: clientId, redirectHost, createdAt, secretRotatedAt, credentialVersion } = row.publicClient;
       row.publicClient = {
-        ...row.publicClient, state: 'retired', name: null, redirectUris: [], secretExpiresAt: null,
-        retiredAt: at, updatedAt: at, credentialVersion: row.publicClient.credentialVersion + 1,
+        id: clientId, redirectHost, createdAt, secretRotatedAt, state: 'retired', name: null, redirectUris: [], secretExpiresAt: null,
+        retiredAt: at, hostVerifiedAt: null, activatedAt: null, updatedAt: at, credentialVersion: credentialVersion + 1,
       };
       row.secretHash = null;
       record(tenantId, row.publicClient, 'retired', { at, eventId: input.eventId });

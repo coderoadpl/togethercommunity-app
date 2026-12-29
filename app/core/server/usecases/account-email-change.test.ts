@@ -10,7 +10,7 @@ import type {
 } from '../account-email-change-ports.js';
 import type { Ctx } from '../context.js';
 import type { EmailOutboxEnqueueInput, PublicRateLimitRepository } from '../ports.js';
-import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
+import { mainDomainSurfaceOrigins, NO_CUSTOM_DOMAIN, SURFACE_SCENARIOS, type SurfaceScenario } from '../testing/surface-origin-fakes.js';
 import {
   confirmAccountEmailChange,
   EMAIL_CHANGE_RATE_LIMITS,
@@ -114,7 +114,8 @@ const createRequests = (
   return { repository, rows, discardPending };
 };
 
-const harness = (options: { password?: AccountPasswordCheck; now?: () => string; customDomain?: string } = {}) => {
+const routing = { appBaseUrl: 'https://platform.example.com', baseDomain: 'platform.example.com', singleTenantMode: false };
+const harness = (options: { password?: AccountPasswordCheck; now?: () => string; customDomain?: string; surfaces?: SurfaceScenario } = {}) => {
   const accounts = new Map([['user-1', 'member@example.test'], ['user-2', 'taken@example.test']]);
   const enqueue = vi.fn(async (input: EmailOutboxEnqueueInput): Promise<Result<{ id: string }, AppError>> => ok({ id: input.id }));
   const requests = createRequests(accounts, enqueue);
@@ -147,12 +148,9 @@ const harness = (options: { password?: AccountPasswordCheck; now?: () => string;
     limiter: { buckets, clock },
     ids,
     clock,
-    appBaseUrl: 'https://platform.example.com',
-    baseDomain: 'platform.example.com',
-    singleTenantMode: false,
-    tenantDomains: createInMemoryTenantDomainRepository(options.customDomain === undefined ? [] : [tenantDomainFixture({
-      id: 'domain-1', tenantId: 'tenant-1', domain: options.customDomain, verified: true, verifiedAt: NOW,
-    })]),
+    surfaceOrigins: options.customDomain === undefined
+      ? (options.surfaces ?? NO_CUSTOM_DOMAIN).origins('tenant-1', routing)
+      : mainDomainSurfaceOrigins('tenant-1', options.customDomain, routing),
   };
   const confirmDeps: ConfirmEmailChangeDeps = {
     requests: requests.repository,
@@ -191,6 +189,12 @@ describe('requestMyEmailChange', () => {
       tokenHash: `hash:${h.linkToken()}`,
       expiresAt: new Date(Date.parse(NOW) + EMAIL_CHANGE_TOKEN_TTL_MS).toISOString(),
     })]);
+  });
+
+  it.each(SURFACE_SCENARIOS)('sends the link to the member origin: $name', async (surfaces) => {
+    const h = harness({ surfaces });
+    await requestMyEmailChange(ctx(), input, h.requestDeps);
+    expect(h.sendEmailChangeLink.mock.lastCall?.[0].message.text).toContain(`https://${surfaces.host('member', 'acme.platform.example.com')}/confirm-email-change#token=`);
   });
 
   it('uses the verified custom domain and ignores any origin the caller sends', async () => {

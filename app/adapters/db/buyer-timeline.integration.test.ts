@@ -1,12 +1,14 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { buyerTimelineQuerySchema, type BuyerTimelinePage, type AppError, type Result } from '#core/domain/index.js';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createEmailHmac } from '../crypto/email-hmac.js';
+import { scrubErasedBuyerConversations } from './buyer-conversation-erasure.js';
 import { createBuyerConversationRepository } from './buyer-conversations.js';
 import { lockEmailEventErasure, shareEmailEventErasureLock } from './email-event-erasure.js';
 import { BUYER_CONTACT_EPOCH_EVENTS } from './buyer-timeline-owner.js';
 import { createBuyerTimelineRepository } from './buyer-timeline.js';
+import { createLockWaitWatch, SESSION_DEFAULTS } from './lock-wait-test-helpers.js';
 import { uniqueViolation } from './pg-errors.js';
 import { createMemberErasureRepository } from './repositories.js';
 import { buyerConversationAttachments, buyerConversationEntries, buyerConversations, emailEvents, emailOutbox, marketingContacts, marketingDirectoryEvents, members, orders, orderStaffRefunds, products, tenants } from './schema.js';
@@ -16,6 +18,7 @@ const at = '2026-11-25T10:00:00.000Z';
 const human = 'buyer@example.test';
 const hmac = createEmailHmac(Buffer.alloc(32, 7).toString('base64'));
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 const readPage = (result: Result<BuyerTimelinePage, AppError>) => {
   if (result.ok) return result.value;
   if (result.error.code === 'not_found') return null;
@@ -338,6 +341,39 @@ describe('durable buyer note writes', () => {
     }
     expect(await write).toMatchObject({ ok: false, error: { code: 'buyer_owner_erased' } });
     expect(await db.select().from(buyerConversations).where(eq(buyerConversations.tenantId, tenantId))).toEqual([]);
+  });
+
+  describe.each(SESSION_DEFAULTS)('after waiting for an erasure, with %s as the session default', (sessionDefault) => {
+    const slug = sessionDefault.replace(' ', '-');
+    const eraseBuyer = (tenantId: string) => async (tx: typeof database.db) => {
+      await lockEmailEventErasure(tx, tenantId);
+      await tx.update(members).set({ deletedAt: at }).where(and(eq(members.tenantId, tenantId), eq(members.id, 'buyer')));
+    };
+    const seedOrderNote = async (tenantId: string) => {
+      await seedTenant(tenantId);
+      const target = { scope: 'order', id: `${tenantId}-buyer-order` } as const;
+      const revision = requiredRevision(await timeline().forOrder(tenantId, target.id, first));
+      expect(await createBuyerConversationRepository(database.db).addNote(tenantId, target, note(revision))).toMatchObject({ ok: true });
+      return { target, revision };
+    };
+
+    it('refuses a note for the erased buyer', async () => {
+      const tenantId = `timeline-note-${slug}`;
+      const { target, revision } = await seedOrderNote(tenantId);
+      expect(await takeAfterHolderCommits({
+        databaseUrl: database.url, sessionDefault, hold: eraseBuyer(tenantId),
+        take: (db) => createBuyerConversationRepository(db).addNote(tenantId, target, note(revision)),
+      })).toMatchObject({ ok: false, error: { code: 'buyer_owner_erased' } });
+    });
+
+    it('finds the conversations of the erased buyer', async () => {
+      const tenantId = `timeline-scrub-${slug}`;
+      await seedOrderNote(tenantId);
+      expect(await takeAfterHolderCommits({
+        databaseUrl: database.url, sessionDefault, hold: eraseBuyer(tenantId),
+        take: (db) => scrubErasedBuyerConversations(db, tenantId, { apply: false, now: at }),
+      })).toMatchObject({ conversations: 1, entries: 1 });
+    });
   });
 
   it('rejects a competing writer instead of holding feedback behind a second write', async () => {

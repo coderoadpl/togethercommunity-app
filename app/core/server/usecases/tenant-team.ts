@@ -25,9 +25,11 @@ import type {
   TenantRepository,
   TenantTeamRepository,
 } from '../ports.js';
-import { resolveTenantOrigin, type TenantOriginDeps } from '../tenant-url.js';
+import { surfaceUrl } from '../surface-links.js';
+import type { SurfaceOriginDeps } from '../surface-origin.js';
 
-export interface TenantTeamDeps extends TenantOriginDeps {
+export interface TenantTeamDeps {
+  surfaceOrigins: SurfaceOriginDeps;
   team: TenantTeamRepository;
   authPort: Pick<AuthPort, 'ensureUser' | 'requestMagicLink'>;
   tenants: Pick<TenantRepository, 'findSettings'>;
@@ -71,7 +73,9 @@ export const addTenantAdmin = async (
     at: deps.clock.nowIso(),
   });
   const settings = await deps.tenants.findSettings(tenant.value);
-  const baseUrl = `${await resolveTenantOrigin({ id: tenant.value, slug: ctx.identity.tenantSlug }, deps)}/`;
+  const workspace = { id: tenant.value, slug: ctx.identity.tenantSlug };
+  const baseUrl = await surfaceUrl(workspace, 'studio', '/', deps.surfaceOrigins);
+  const memberUrl = await surfaceUrl(workspace, 'member', '/', deps.surfaceOrigins);
   await deps.authPort.requestMagicLink({
     email: parsed.data.email,
     callbackURL: baseUrl,
@@ -79,7 +83,7 @@ export const addTenantAdmin = async (
     tenantName: ctx.identity.tenantName ?? '',
     language: resolveEmailLanguage(settings?.defaultLanguage),
     baseUrl,
-    ...(settings === null ? {} : { branding: emailBrandingFrom(settings, baseUrl) }),
+    ...(settings === null ? {} : { branding: emailBrandingFrom(settings, memberUrl) }),
   });
   return ok({ status: 'invitation_sent' });
 };

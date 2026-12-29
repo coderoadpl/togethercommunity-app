@@ -21,7 +21,7 @@ import {
 } from '@mui/material';
 import { styled, useTheme } from '@mui/material/styles';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, Outlet, useLocation, useNavigate } from '@tanstack/react-router';
+import { Link, notFound, Outlet, useLocation, useNavigate } from '@tanstack/react-router';
 
 import { ApiError } from '#core/client/index.js';
 
@@ -36,6 +36,7 @@ import { NotificationBell } from '../../NotificationBell.js';
 import { useChangeProposalSummary } from '../../notifications-data.js';
 import { useSuppressGlobalChrome } from '../../components/ui/app-chrome.js';
 import { actions } from '../../api.js';
+import { hostRootRedirect, useHostSurfaces, useSurfaceLink, useSurfaceNavigate } from '../../host-surfaces.js';
 import { AppShell, BrandLoader, StatusView } from '../../components/layout/index.js';
 import { PageTabsProvider } from '../../components/layout/page-tabs.js';
 import { localizePanelError, useTranslations, type Messages } from '../../i18n/index.js';
@@ -57,6 +58,8 @@ import {
 } from '../../theme.js';
 import { MenuIcon, MessagesIcon, ProductsIcon, SignOutIcon } from './panel-icons.js';
 import { studioNavIcons } from './studio-nav-icons.js';
+import { StudioRecoveryBanner } from './StudioRecoveryBanner.js';
+import { useUnreachableStudioOrigin } from './studio-recovery.js';
 import { CommandPalette } from './CommandPalette.js';
 import { activeSubsection, groupedSubsections, studioDestinations, studioSection, studioSubsections } from './studio-navigation.js';
 import { PanelContextProvider, usePanelContext, type PanelTenant } from './panel-context.js';
@@ -168,8 +171,15 @@ const UserMenu = ({
   const t = useTranslations();
   const settings = useQuery(actions.tenantSettings);
   const messagesEnabled = settings.data?.settings.directMessagesEnabled !== false;
+  const surfaceLink = useSurfaceLink();
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
   const open = Boolean(anchorEl);
+  const memberAreaLinks = [
+    { path: '/start', testId: 'user-menu-member-view', icon: <studioNavIcons.courses />, label: t.panel.memberView },
+    { path: '/my/products', testId: 'user-menu-products', icon: <ProductsIcon />, label: t.student.myProducts },
+    ...(messagesEnabled ? [{ path: '/messages', testId: 'user-menu-messages', icon: <MessagesIcon />, label: t.messages.navLabel }] : []),
+    { path: '/account', testId: 'user-menu-account', icon: <ManageAccountIcon />, label: t.panel.myAccount },
+  ];
 
   return (
     <>
@@ -226,54 +236,22 @@ const UserMenu = ({
           <ColorSchemeSwitcher compact />
         </Box>
         <Divider />
-        <MenuItem
-          component={Link}
-          to="/start"
-          data-testid="user-menu-member-view"
-          sx={{ minHeight: '44px', px: '1rem' }}
-          onClick={() => setAnchorEl(null)}
-        >
-          <ListItemIcon><studioNavIcons.courses /></ListItemIcon>
-          <ListItemText primary={t.panel.memberView} />
-        </MenuItem>
-        <MenuItem
-          component={Link}
-          to="/my/products"
-          data-testid="user-menu-products"
-          sx={{ minHeight: '44px', px: '1rem' }}
-          onClick={() => setAnchorEl(null)}
-        >
-          <ListItemIcon>
-            <ProductsIcon />
-          </ListItemIcon>
-          <ListItemText primary={t.student.myProducts} />
-        </MenuItem>
-        {messagesEnabled ? (
-          <MenuItem
-            component={Link}
-            to="/messages"
-            data-testid="user-menu-messages"
-            sx={{ minHeight: '44px', px: '1rem' }}
-            onClick={() => setAnchorEl(null)}
-          >
-            <ListItemIcon>
-              <MessagesIcon />
-            </ListItemIcon>
-            <ListItemText primary={t.messages.navLabel} />
-          </MenuItem>
-        ) : null}
-        <MenuItem
-          component={Link}
-          to="/account"
-          data-testid="user-menu-account"
-          sx={{ minHeight: '44px', px: '1rem' }}
-          onClick={() => setAnchorEl(null)}
-        >
-          <ListItemIcon>
-            <ManageAccountIcon />
-          </ListItemIcon>
-          <ListItemText primary={t.panel.myAccount} />
-        </MenuItem>
+        {memberAreaLinks.map(({ path, testId, icon, label }) => {
+          const to = surfaceLink(path);
+          return to === null ? null : (
+            <MenuItem
+              key={path}
+              component={Link}
+              to={to}
+              data-testid={testId}
+              sx={{ minHeight: '44px', px: '1rem' }}
+              onClick={() => setAnchorEl(null)}
+            >
+              <ListItemIcon>{icon}</ListItemIcon>
+              <ListItemText primary={label} />
+            </MenuItem>
+          );
+        })}
         <MenuItem
           data-testid="sign-out"
           disabled={pending}
@@ -305,6 +283,7 @@ const PanelShell = ({ tenant, name, email, avatarUrl }: {
   const queryClient = useQueryClient();
   const isDesktop = useMediaQuery(theme.breakpoints.up('md'), { noSsr: true });
   const [mobileOpen, setMobileOpen] = useState(false);
+  const memberView = useSurfaceLink()('/start');
 
   const signOut = useMutation({
     ...actions.signOut,
@@ -322,6 +301,7 @@ const PanelShell = ({ tenant, name, email, avatarUrl }: {
   };
 
   const nav = <PanelNav onNavigate={goTo} />;
+  const unreachableStudioOrigin = useUnreachableStudioOrigin();
 
   return (
     <>
@@ -384,11 +364,11 @@ const PanelShell = ({ tenant, name, email, avatarUrl }: {
           )}
           <CommandPalette />
           <Box sx={{ flex: { xs: 'none', md: 1 } }} />
-          {isDesktop ? (
+          {isDesktop && memberView !== null ? (
             <Tooltip title={t.panel.memberView}>
               <Button
                 component={Link}
-                to="/start"
+                to={memberView}
                 color="inherit"
                 size="small"
                 startIcon={<studioNavIcons.courses />}
@@ -411,6 +391,9 @@ const PanelShell = ({ tenant, name, email, avatarUrl }: {
         </>
       }
     >
+      {unreachableStudioOrigin === null ? null : (
+        <StudioRecoveryBanner unreachableOrigin={unreachableStudioOrigin} canChangeAddress={tenant.staffRole === 'owner'} />
+      )}
       <PageTabsProvider tabs={<SectionNavigation />}>
         <Outlet />
       </PageTabsProvider>
@@ -489,21 +472,24 @@ export const PanelLayout = () => {
   const tenant = me.data?.tenant ?? null;
   const noTenant = me.isSuccess && !tenant;
   const memberOnly = tenant !== null && !tenant.staffRole;
+  const startLeadsBackHere = hostRootRedirect(useHostSurfaces()) !== null;
+  const surfaceNavigate = useSurfaceNavigate();
 
   useEffect(() => {
     if (unauthorized) {
       if (loginTarget !== null) void navigate({ href: loginTarget, replace: true });
       return;
     }
-    if (noTenant) void navigate({ to: '/' });
-    else if (memberOnly) void navigate({ to: '/my' });
-  }, [unauthorized, noTenant, memberOnly, loginTarget, navigate]);
+    if (noTenant && !startLeadsBackHere) surfaceNavigate('/');
+    else if (memberOnly) surfaceNavigate('/my');
+  }, [unauthorized, noTenant, startLeadsBackHere, memberOnly, loginTarget, navigate, surfaceNavigate]);
 
   const theme = useMemo(
     () => withAccentTokens(createThemeForMode('shadcn', tenant ? deterministicHue(tenant.slug) : 0, resolvedScheme, 'studio')),
     [tenant, resolvedScheme],
   );
 
+  if (noTenant && startLeadsBackHere) throw notFound();
   if (me.isPending || unauthorized || noTenant || memberOnly) {
     return (
       <ThemeProvider theme={theme}>

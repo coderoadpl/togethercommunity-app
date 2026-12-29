@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import recordedFixture from '../fixtures/anon-course.json';
 import type { CourseStructureWithAccess } from '#core/domain/index.js';
+import { previewLessonCounts } from '#core/domain/index.js';
 import { withPage } from '../page-decorators.js';
 
 const recordedStructure = recordedFixture.calls['publicCourseStructure:["course-js"]'].value.structure;
@@ -18,17 +19,18 @@ const guestFixture = (variant: 'product' | 'sales' | 'login') => ({
       ...recordedStructure,
       offer: { ...offer, product: variant === 'product' ? offer.product : null,
         salesUrl: variant === 'sales' ? 'https://courses.example.org/offer' : null },
-      modules: recordedStructure.modules.map((module, moduleIndex) => ({
-        ...module,
-        accessStatus: moduleIndex === 0 ? 'partially-accessible' : 'not-accessible',
-        chapters: module.chapters.map((chapter, chapterIndex) => ({ ...chapter,
-          accessStatus: moduleIndex === 0 && chapterIndex === 0 ? 'fully-accessible' : 'not-accessible',
-          lessons: chapter.lessons.map((lesson, lessonIndex) => {
+      modules: recordedStructure.modules.map((module, moduleIndex) => {
+        const chapters = module.chapters.map((chapter, chapterIndex) => {
+          const lessons = chapter.lessons.map((lesson, lessonIndex) => {
             const isPreview = moduleIndex === 0 && chapterIndex === 0 && lessonIndex === 0;
             return { ...lesson, isPreview, accessStatus: isPreview ? 'fully-accessible' : 'not-accessible' };
-          }),
-        })),
-      })),
+          });
+          return { ...chapter, accessStatus: moduleIndex === 0 && chapterIndex === 0 ? 'fully-accessible' : 'not-accessible',
+            ...previewLessonCounts(lessons), lessons };
+        });
+        return { ...module, accessStatus: moduleIndex === 0 ? 'partially-accessible' : 'not-accessible',
+          ...previewLessonCounts(chapters.flatMap((chapter) => chapter.lessons)), chapters };
+      }),
     } } },
   },
 });

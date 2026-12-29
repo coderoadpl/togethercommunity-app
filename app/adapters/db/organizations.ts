@@ -107,7 +107,7 @@ export const createOrganizationRepository = (db: Db): OrganizationRepository => 
     return ownerRows.length === 1
       ? { status: 'existing', organization: organizationSchema.parse(existing[0]) } as const
       : { status: 'conflict' } as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
   findById: async (organizationId) => {
     const rows = await db.select().from(organizations).where(eq(organizations.id, organizationId)).limit(1);
     return rows[0] === undefined ? null : organizationSchema.parse(rows[0]);
@@ -147,7 +147,7 @@ export const createOrganizationRepository = (db: Db): OrganizationRepository => 
     if (updated[0] === undefined) return null;
     await tx.insert(organizationAuditEvents).values({ ...audit, organizationId, data: { fields } });
     return { status: 'updated', organization: organizationSchema.parse(updated[0]), settings: settingsOf(updated[0]), changed: true } as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
 });
 
 const secretRow = (organizationId: string, key: string) =>
@@ -193,7 +193,7 @@ export const createOrganizationSecretRepository = (db: Db): OrganizationSecretRe
       ...audit, organizationId, data: { key: secret.key, group },
     });
     return { status: 'set', secret: organizationSecretSchema.parse(rows[0]) } as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
   delete: async (organizationId, { key, group, audit }) => db.transaction(async (tx) => {
     if ((await lockOrganization(tx, organizationId))?.status === 'suspended') return organizationSuspended;
     if (key === 'stripe.restrictedKey' || key === 'stripe.testRestrictedKey') {
@@ -215,7 +215,7 @@ export const createOrganizationSecretRepository = (db: Db): OrganizationSecretRe
       ...audit, organizationId, data: { key, group },
     });
     return { status: 'deleted', secret: organizationSecretSchema.parse(current) } as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
 });
 
 export const createTenantConfigSourceRepository = (db: Db): TenantConfigSourceRepository => ({
@@ -478,7 +478,7 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
     // Keep the lock and the read in separate statements: one combined statement would read a snapshot taken before a switch that held the fence committed.
     if (!await passStorageFence(tx, tenantId)) return { source: 'switching' } as const;
     return readInheritedStorage(tx, tenantId);
-  }),
+  }, { isolationLevel: 'read committed' }),
 });
 
 const memberAccountColumns = {
@@ -539,7 +539,7 @@ export const createOrganizationMemberRepository = (db: Db): OrganizationMemberRe
       userId: member.userId, email: verified[0].email, role: member.role, createdAt: member.createdAt,
     });
     return { status: 'added', member: added } as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
   changeRole: async (organizationId, { actorUserId, userId, role, audit }) => db.transaction(async (tx) => {
     const lock = await lockedMemberWrite(tx, organizationId, actorUserId);
     if (lock.status !== 'allowed') return lock;
@@ -550,7 +550,7 @@ export const createOrganizationMemberRepository = (db: Db): OrganizationMemberRe
     await tx.update(organizationMembers).set({ role }).where(memberRow(organizationId, userId));
     await tx.insert(organizationAuditEvents).values({ ...audit, organizationId, data: { from: current.role, to: role } });
     return { status: 'changed', member: { ...current, role } } as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
   remove: async (organizationId, { actorUserId, userId, audit }) => db.transaction(async (tx) => {
     const lock = await lockedMemberWrite(tx, organizationId, actorUserId);
     if (lock.status !== 'allowed') return lock;
@@ -560,7 +560,7 @@ export const createOrganizationMemberRepository = (db: Db): OrganizationMemberRe
     await tx.delete(organizationMembers).where(memberRow(organizationId, userId));
     await tx.insert(organizationAuditEvents).values({ ...audit, organizationId, data: { role: current.role } });
     return { status: 'removed', member: current } as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
 });
 
 export const createOrganizationAuditRepository = (db: Db): OrganizationAuditRepository => ({

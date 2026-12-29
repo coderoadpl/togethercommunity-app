@@ -209,10 +209,10 @@ describe('AI review workflow', () => {
     ])));
   });
 
-  it('emits one guarded check for staging and main pull requests plus diagnostic dispatch', () => {
+  it('emits one guarded check for staging, staging-next and main pull requests plus diagnostic dispatch', () => {
     expect(workflow.name).toBe('ai-review');
     expect(workflow.on.pull_request).toEqual({
-      branches: ['staging', 'main'],
+      branches: ['staging', 'main', 'staging-next'],
       types: ['opened', 'synchronize', 'reopened', 'ready_for_review', 'converted_to_draft', 'edited'],
     });
     expect(source).not.toContain('pull_request_target');
@@ -246,6 +246,47 @@ describe('AI review workflow', () => {
     });
     expect(stepById('target').run).toContain('repos/coderoadpl/togethercommunity-app/pulls/$pr');
     expect(stepById('prepare').run).toBe('bash "$GITHUB_WORKSPACE/.github/scripts/prepare-review.sh"');
+  });
+
+  it.each([
+    ['staging', true], ['staging-next', true], ['main', true],
+    ['feature', false], ['staging-next-feature', false],
+  ] as const)('validates the actual %s base before checking out trusted scripts', (baseRef, accepted) => {
+    const directory = mkdtempSync(join(tmpdir(), 'ai-review-target-'));
+    try {
+      const baseSha = 'a'.repeat(40);
+      const headSha = 'b'.repeat(40);
+      const metadata = join(directory, 'metadata.json');
+      const output = join(directory, 'output');
+      writeFileSync(metadata, JSON.stringify({
+        state: 'open', draft: false,
+        base: { ref: baseRef, sha: baseSha, repo: { full_name: 'coderoadpl/togethercommunity-app' } },
+        head: { sha: headSha },
+      }));
+      writeFileSync(output, '');
+      const gh = join(directory, 'gh');
+      writeFileSync(gh, '#!/usr/bin/env bash\nset -euo pipefail\ncat "$TARGET_METADATA"\n');
+      chmodSync(gh, 0o755);
+      const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', stepById('target').run ?? ''], {
+        cwd: directory,
+        env: {
+          ...process.env, PATH: `${directory}:${process.env.PATH ?? ''}`,
+          TARGET_METADATA: metadata, GITHUB_OUTPUT: output,
+          EVENT_NAME: 'pull_request', EVENT_PR: '42',
+          EVENT_BASE_SHA: baseSha, EVENT_HEAD_SHA: headSha,
+        },
+        encoding: 'utf8', timeout: 5_000,
+      });
+      expect(result.status === 0, result.stderr).toBe(accepted);
+      if (accepted) {
+        expect(readFileSync(output, 'utf8')).toContain(`base_ref=${baseRef}\n`);
+        expect(readFileSync(output, 'utf8')).toContain(`base_sha=${baseSha}\n`);
+      } else {
+        expect(readFileSync(output, 'utf8')).toBe('');
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('validates branch-routed model, turn, and timeout defaults before OAuth use', () => {

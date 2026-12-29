@@ -146,7 +146,14 @@ Complete item 11 before accepting payments.
 
 Before accepting new purchases, configure an active, non-imported product price
 for every sellable product. An intentionally free product needs an explicit
-zero price; the legacy product amount is not a configured price.
+zero price; the legacy product amount is not a configured price. Use the
+read-only [unpriced-product inventory](predeploy-unpriced-products.sql) before
+cutover and the read-only [stale-session inventory](open-stale-sessions.sql)
+afterward; cross-check its results with the provider's session status.
+Adding a configured price before deployment does not rescue sessions opened
+before that price existed: expire those sessions and start a new checkout.
+After a demo reseed, wait one minute before a test purchase because seeded price
+creation timestamps can be a few seconds in the future.
 
 After the last old application instance stops, inventory its open provider
 sessions immediately. Expire invalid sessions and ask their buyers to start a
@@ -176,9 +183,11 @@ stale session. This refusal does not create its order, access grants or coupon
 redemption, and does not automatically refund the payment. Expire still-open
 invalid sessions and manually refund paid refused sessions through the provider.
 Search webhook validation logs for `Checkout does not match its configured
-prices` and `Checkout requires configured price evidence`; an event retry does
-not repair an invalid quote. Do not silently rewrite the captured amount or
-invent a historical price row to make it pass. Rolling back reopens the original
+prices`, `Checkout requires configured price evidence`, and
+`Stripe checkout metadata references an unknown price` (a single-product
+checkout's price row may have been removed). An event retry does not repair an
+invalid quote. Do not silently rewrite the captured amount or invent a historical
+price row to make it pass. Rolling back reopens the original
 price-integrity defect.
 
 ### 6. Production e-mail provider

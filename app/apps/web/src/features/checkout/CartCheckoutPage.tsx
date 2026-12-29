@@ -72,6 +72,7 @@ const LazyInlineStripePayment = lazy(() => import('./InlineStripePayment.js').th
 type Translations = ReturnType<typeof useTranslations>;
 type OfferProduct = PublicOfferOutput['products'][number];
 type ProductOffer = { productId: string; offer: UseQueryResult<PublicOfferOutput> };
+type SessionStock = { version: number | undefined; cartKey: string; products: ReadonlyMap<string, OfferProduct> };
 const OFFER_REFRESH_TIMEOUT_MS = 10_000;
 const availableOfferData = (source: UseQueryResult<PublicOfferOutput>) => source.isError && source.error instanceof ApiError && source.error.appError.code === 'not_found' ? undefined : source.data;
 const newestOffer = (data: readonly PublicOfferOutput[]) => data.reduce<PublicOfferOutput | undefined>((latest, offer) =>
@@ -282,7 +283,16 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const catalogue = useQuery(actions.publicOffer);
   const [latestOffer, setLatestOffer] = useState<PublicOfferOutput>();
   const [lines, setLines] = useState(initialLines);
+  const [sessionStock, setSessionStock] = useState<SessionStock | null>(null);
   const sourceRefreshCount = useRef(0);
+  const sourceRefreshTimers = useRef(new Set<number>());
+  useLayoutEffect(() => {
+    const timers = sourceRefreshTimers.current;
+    return () => {
+      for (const timeout of timers) window.clearTimeout(timeout);
+      timers.clear();
+    };
+  }, []);
   const [sourceRefreshPending, setSourceRefreshPending] = useState(false);
   const [sourceRefreshError, setSourceRefreshError] = useState<unknown>(null);
   const paymentConfig = useQuery(actions.publicPaymentConfig);
@@ -315,8 +325,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const sourceForProduct = (productId: string) => offers.find((entry) => entry.productId === productId)?.offer ?? catalogue;
   const offerEntriesForLines = (lineList: readonly CartLine[]) => [...new Map(lineList.map(({ productId }) => {
     const source = sourceForProduct(productId);
-    const queryKey = offers.some((entry) => entry.productId === productId) ? actions.checkoutOffer(productId).queryKey : actions.publicOffer.queryKey;
-    return [source, { source, queryKey }] as const;
+    const descriptor = offers.some((entry) => entry.productId === productId) ? actions.checkoutOffer(productId) : actions.publicOffer;
+    return [source, { source, descriptor }] as const;
   })).values()];
   const cartOfferEntries = offerEntriesForLines(lines);
   const cartSources = cartOfferEntries.map(({ source }) => source);
@@ -333,7 +343,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const offersStillCurrent = () => {
     if (sourceRefreshCount.current > 0) return false;
     const sourceState = (productId?: string) => queryClient.getQueryState<PublicOfferOutput>(
-      productId === undefined ? actions.publicOffer.queryKey : actions.checkoutOffer(productId).queryKey,
+      (productId === undefined ? actions.publicOffer : actions.checkoutOffer(productId)).queryKey,
     );
     const allStates = [...offers.map(({ productId }) => sourceState(productId)), sourceState()];
     const currentStates = lines.map(({ productId }) => sourceState(offers.some((entry) => entry.productId === productId) ? productId : undefined));
@@ -351,6 +361,12 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   }));
   for (const product of catalogueData?.products ?? []) {
     if (!initialLines.some((line) => line.productId === product.id)) productsById.set(product.id, product);
+  }
+  if (sessionStock !== null && sessionStock.version === observedOffer?.contentVersion && sessionStock.cartKey === formatCartLinesParam(lines)) {
+    for (const [productId, product] of productsById) {
+      const submitted = sessionStock.products.get(productId);
+      if (submitted !== undefined) productsById.set(productId, { ...product, stock: submitted.stock, maxQuantity: submitted.maxQuantity });
+    }
   }
   const productsInCart = lines.flatMap((line) => {
     const product = productsById.get(line.productId);
@@ -393,7 +409,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const consentRequired = legal !== null && (legal.termsUrl !== null || legal.privacyUrl !== null);
   const consent = consentRequired ? { termsAccepted } : {};
 
-  const paymentRedirect = usePaymentRedirect(() => { inlineSessionRequestKey.current = null; });
+  const paymentRedirect = usePaymentRedirect(() => { inlineSessionRequestKey.current = null; setSessionStock(null); });
   const checkoutSession = useMutation({
     ...actions.createCartCheckoutSession,
     onSuccess: (data) => {
@@ -413,7 +429,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
       }
     },
   });
-  const refreshOfferEntries = (entries: readonly { source: UseQueryResult<PublicOfferOutput>; queryKey: readonly unknown[] }[]) => {
+  const refreshOfferEntries = (entries: ReturnType<typeof offerEntriesForLines>) => {
     if (entries.length === 0) return;
     sourceRefreshCount.current += 1;
     setSourceRefreshPending(true);
@@ -422,14 +438,18 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     const request = Promise.all(entries.map(({ source }) => source.refetch()));
     const deadline = new Promise<never>((_, reject) => {
       timeout = window.setTimeout(() => {
-        for (const { queryKey } of entries) void queryClient.cancelQueries({ queryKey, exact: true });
+        for (const { descriptor } of entries) void queryClient.cancelQueries({ ...descriptor, exact: true });
         reject(new Error('Offer refresh timed out'));
       }, OFFER_REFRESH_TIMEOUT_MS);
+      sourceRefreshTimers.current.add(timeout);
     });
     void Promise.race([request, deadline]).catch((error: unknown) => {
       setSourceRefreshError(error);
     }).finally(() => {
-      if (timeout !== undefined) window.clearTimeout(timeout);
+      if (timeout !== undefined) {
+        window.clearTimeout(timeout);
+        sourceRefreshTimers.current.delete(timeout);
+      }
       sourceRefreshCount.current -= 1;
       setSourceRefreshPending(sourceRefreshCount.current > 0);
     });
@@ -480,6 +500,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     const code = checkoutState.pickupPointCode;
     paymentRedirect.forget();
     inlineSessionRequestKey.current = checkoutRequestKey;
+    setSessionStock({ version: observedOffer?.contentVersion, cartKey: formatCartLinesParam(lines), products: new Map(readyItems.map(({ productId, product }) => [productId, product])) });
     checkoutSession.mutate(checkoutRequest(), {
       onSuccess: (data) => {
         if (inlineSessionRequestKey.current !== checkoutRequestKey) return;
@@ -487,7 +508,10 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
         else setInlineError(null);
       },
       onError: (error) => {
-        if (inlineSessionRequestKey.current === checkoutRequestKey) inlineSessionRequestKey.current = null;
+        if (inlineSessionRequestKey.current === checkoutRequestKey) {
+          inlineSessionRequestKey.current = null;
+          setSessionStock(null);
+        }
         if (error instanceof ApiError && error.appError.code === 'locker_phone_invalid') {
           dispatchCheckout({ type: 'lockerPhoneValidationFailed', phone: checkoutState.lockerPhone });
         }
@@ -503,6 +527,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     if (inline.confirming || inlineSessionRequestKey.current === null || inlineSessionRequestKey.current === checkoutRequestKey) return;
     inlineSessionRequestKey.current = null;
     inlineConfirm.current = null;
+    setSessionStock(null);
     if (checkoutSession.data?.clientSecret !== undefined) {
       inline.retire(checkoutSession.data.inlineGeneration);
       checkoutSession.reset();
@@ -530,6 +555,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     const remainingConsents = new Set(next.flatMap((line) => productsById.get(line.productId)?.marketingConsents.map((entry) => entry.definitionId) ?? []));
     setMarketingConsentDefinitionIds((ids) => ids.filter((id) => remainingConsents.has(id)));
     setLines(next);
+    setSessionStock(null);
     couponValidation.reset();
     inlineSessionRequestKey.current = null;
     inlineConfirm.current = null;
@@ -633,9 +659,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     <Stack useFlexGap spacing="1.125rem">
       <CheckoutTitle variant="h1">{t.checkout.cartTitle}</CheckoutTitle>
       {offersAligned ? null : <Alert severity="warning" action={
-        <Button type="button" color="inherit" disabled={refreshingOffers} onClick={() => {
-          for (const source of new Set(cartSources)) void source.refetch();
-        }}>{t.common.retry}</Button>
+        <Button type="button" color="inherit" disabled={refreshingOffers} onClick={() => refreshOfferEntries(cartOfferEntries)}>{t.common.retry}</Button>
       }>{t.checkout.cartOfferChanged}</Alert>}
       {currencyOptions.length > 1 ? (
         <FormControl>

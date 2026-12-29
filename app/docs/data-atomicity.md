@@ -1819,12 +1819,31 @@ change invalidates a hold even when prices and submitted fields are unchanged.
 Matching content revisions are a browser consistency check, not a transactional
 server snapshot or a quote locked until payment. A change not yet observed by
 the browser can still happen after its last read; the server prepares checkout
-from its own current data. The API client has no global application-level request timeout, but cart source
-activation refreshes have a 10-second deadline. At that deadline the cart
-cancels the affected query, leaves the form, and shows the existing Retry path;
-Pay and cart editing are not left disabled by a non-settling activation
-request. Other API calls retain their existing cancellation and timeout
-behavior.
+from its own current data. Once a cart session starts, the cart retains the
+submitted lines' stock and quantity caps while identifying that pending session
+or displaying its inline card form. A stock refresh caused by that checkout's
+own reservation therefore does not reduce its submitted quantity, show it as
+sold out or discard its provider response. Prices and the highest observed offer
+revision remain live. A buyer edit, a changed price or a changed revision still
+invalidates the session; a failed session or return from hosted payment releases
+the retained stock view.
+
+The API client has no global application-level request timeout. Cart activation
+refreshes and explicit Retry batches, including Retry in the revision warning,
+have a 10-second deadline. At that deadline the cart cancels the exact affected
+queries, leaves the form and shows the existing error/Retry view. Editing and
+Pay return only after a successful Retry; a late response from a cancelled
+batch cannot replace the retry's data.
+
+Automatic background refreshes, including focus refresh and a stock-refusal
+refresh, do not use that batch deadline. While one is pending, the cached cart
+remains visible and Pay is disabled with the loading label. If no session or
+locker/confirmation hold is pending, the other form controls and Remove remain
+available; a revision-warning Retry is disabled while fetching. A request that
+never settles produces no timeout error or active Retry by itself. Removing
+the affected source, where another cart line remains, or reloading the document
+can leave that state. Other API calls retain their existing cancellation and
+timeout behavior.
 
 The page's other visible-form loading, price, delivery and payment conditions
 still apply. A failed refresh with cached data is not ready. The held

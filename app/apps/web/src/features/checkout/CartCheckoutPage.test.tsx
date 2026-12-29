@@ -392,6 +392,42 @@ describe('inline payment attempt', () => {
     vi.restoreAllMocks();
   });
 
+  it.each(['idle', 'confirming'] as const)('keeps an %s inline session after its last unit is reserved', async (phase) => {
+    const { retired, bodies } = serveInlineCheckout();
+    let settle: (outcome: ConfirmOutcome) => void = () => undefined;
+    confirmPayment.mockImplementation(() => new Promise<ConfirmOutcome>((resolve) => { settle = resolve; }));
+    const { queryClient } = renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1`);
+    const email = await screen.findByLabelText(en.checkout.emailLabel);
+    await userEvent.type(email, 'buyer@example.test');
+    await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    const card = await screen.findByTestId('card-fields');
+    if (phase === 'confirming') {
+      await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+      await waitFor(() => expect(confirmPayment).toHaveBeenCalledOnce());
+    }
+    await act(async () => {
+      queryClient.setQueryData<PublicOfferOutput>(actions.checkoutOffer(ebook).queryKey, (data) => data === undefined ? undefined : {
+        ...data, products: data.products.map((product) => ({ ...product, ...soldOutStock })),
+      });
+      await new Promise((resolve) => { setTimeout(resolve, 0); });
+    });
+    expect(screen.getByTestId('card-fields')).toBe(card);
+    expect(screen.queryByText(en.checkout.cartLineSoldOut, { exact: false })).not.toBeInTheDocument();
+    expect(bodies).toHaveLength(1);
+    expect(retired).toEqual([]);
+    if (phase === 'confirming') {
+      await act(async () => { settle({ type: 'error', error: { message: 'Reservation payment refused' } }); });
+      expect(await screen.findByText('Reservation payment refused')).toBeVisible();
+      expect(screen.getByTestId('card-fields')).toBe(card);
+      expect(retired).toEqual([]);
+    }
+    await userEvent.type(email, 'x');
+    await waitFor(() => expect(screen.queryByTestId('card-fields')).not.toBeInTheDocument());
+    await waitFor(() => expect(retired).toHaveLength(1));
+    expect(bodies).toHaveLength(1);
+  });
+
   it('keeps the inline card form when only stock changes after session creation', async () => {
     const { retired } = serveInlineCheckout();
     const { queryClient } = renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1`);
@@ -404,6 +440,7 @@ describe('inline payment attempt', () => {
         ...data,
         products: data.products.map((product) => ({ ...product, stock: { ...product.stock, available: product.stock.available === null ? 9 : Math.max(0, product.stock.available - 1) } })),
       });
+      await new Promise((resolve) => { setTimeout(resolve, 0); });
     });
     expect(queryClient.getQueryData<PublicOfferOutput>(actions.checkoutOffer(ebook).queryKey)?.products[0]?.stock.available).not.toBeNull();
     expect(screen.getByTestId('card-fields')).toBe(card);
@@ -2303,22 +2340,90 @@ describe('hosted cart checkout', () => {
       await waitFor(() => expect(bodies).toHaveLength(1));
     });
 
-    it('shows Retry when a reactivated source never answers', async () => {
-      const fixture = await openReturningSourceCart(returningSourceCases[0]);
+    it.each([{ available: 1, quantity: 1, remaining: 0 }, { available: 3, quantity: 2, remaining: 1 }])(
+      'keeps the hosted session after reserving $quantity of $available units', async ({ available, quantity, remaining }) => {
+        const bodies: unknown[] = [];
+        let release: () => void = () => undefined;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        serve({ overrides: { [poster]: lowStock(available) } });
+        server.use(http.post('/api/public/checkout/session', async ({ request }) => {
+          bodies.push(await request.json());
+          await gate;
+          return HttpResponse.json({ ok: true, data: { url: 'https://checkout.example.test/held-stock' } });
+        }));
+        const assign = vi.fn();
+        const current = window.location;
+        vi.spyOn(window, 'location', 'get').mockImplementation(() => ({ ...current, assign }));
+        try {
+          const { queryClient } = renderCart(`${HOSTED_CART_PATH}?lines=${poster}.${quantity}`);
+          await userEvent.type(await screen.findByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+          await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+          await userEvent.click(screen.getByRole('radio', { name: /^Courier/u }));
+          await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+          await waitFor(() => expect(bodies).toHaveLength(1));
+          serve({ overrides: { [poster]: remaining === 0 ? soldOutStock : lowStock(remaining) } });
+          await act(async () => {
+            await queryClient.refetchQueries({ queryKey: actions.checkoutOffer(poster).queryKey, exact: true });
+            await new Promise((resolve) => { setTimeout(resolve, 0); });
+          });
+          expect(queryClient.getQueryData<PublicOfferOutput>(actions.checkoutOffer(poster).queryKey)?.products[0]?.stock.available).toBe(remaining);
+          expect(line(poster).queryByText(en.checkout.cartLineSoldOut, { exact: false })).not.toBeInTheDocument();
+          if (quantity > 1) expect(screen.getByTestId(`cart-quantity-${poster}`)).toHaveTextContent(String(quantity));
+          expect(summaryAmount('products')).toHaveTextContent(exact(pln(3500 * quantity)));
+          release();
+          await waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith('https://checkout.example.test/held-stock'));
+          expect(bodies).toHaveLength(1);
+          expect(bodies[0]).toMatchObject({ lines: [{ productId: poster, quantity }] });
+        } finally {
+          release();
+          vi.restoreAllMocks();
+        }
+      },
+    );
+
+    it.each(['activation', 'revision-warning Retry'] as const)('cancels a hanging %s refresh and recovers through Retry', async (entry) => {
+      const scenario = returningSourceCases[0];
+      const fixture = await openReturningSourceCart(scenario);
+      if (entry === 'revision-warning Retry') {
+        fixture.state.version = 2;
+        fixture.state.versionsByRef[scenario.activeRef] = 1;
+        await userEvent.click(fixture.add());
+        await screen.findByRole('button', { name: en.common.retry });
+      }
       const schedule = vi.spyOn(window, 'setTimeout');
+      const cancellation = vi.spyOn(fixture.queryClient, 'cancelQueries');
       const release = fixture.holdReturning();
       try {
-        fireEvent.click(fixture.add());
+        fireEvent.click(entry === 'activation' ? fixture.add() : screen.getByRole('button', { name: en.common.retry }));
+        await waitFor(() => expect(fixture.reads).toContain(scenario.returningRef));
         const deadline = await waitFor(() => {
           const registered = schedule.mock.calls.find(([, delay]) => delay === 10_000)?.[0];
           if (typeof registered !== 'function') throw new Error('Offer refresh deadline is missing');
           return registered;
         });
         await act(async () => { deadline(); });
-        expect(await screen.findByRole('button', { name: en.common.retry })).toBeVisible();
+        expect(cancellation).toHaveBeenCalledWith(expect.objectContaining({ queryKey: offerQueryKey(scenario.returningRef), exact: true }));
+        await waitFor(() => expect(fixture.queryClient.getQueryState(offerQueryKey(scenario.returningRef))?.fetchStatus).toBe('idle'));
+        const retry = await screen.findByRole('button', { name: en.common.retry });
         expect(screen.queryByTestId('checkout-pay-cta')).not.toBeInTheDocument();
+        expect(fixture.bodies).toEqual([]);
+        fixture.state.heldRef = null;
+        fixture.state.versionsByRef = {};
+        fixture.state.version = 3;
+        await userEvent.click(retry);
+        await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled());
+        expect(line(scenario.removed).getByRole('button', { name: en.checkout.cartRemove({ title: products[scenario.removed].title }) })).toBeEnabled();
+        fixture.state.version = 9;
+        await act(async () => {
+          release();
+          await new Promise((resolve) => { setTimeout(resolve, 0); });
+        });
+        expect(fixture.queryClient.getQueryData<PublicOfferOutput>(offerQueryKey(scenario.returningRef))?.contentVersion).toBe(3);
+        expect(screen.getByRole('link', { name: en.consent.terms })).toHaveAttribute('href', 'https://shop.example.test/terms-v3');
+        expect(screen.getByTestId('checkout-pay-cta')).toBeEnabled();
       } finally {
         schedule.mockRestore();
+        cancellation.mockRestore();
         release();
       }
     });

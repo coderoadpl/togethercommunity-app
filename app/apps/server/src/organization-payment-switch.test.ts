@@ -31,7 +31,7 @@ const sessions = new Map<string, Record<string, string>>();
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let deps: AppDeps;
 
-const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4', 'refused-checkout': '5', 'free-checkout': '6', 'direct-checkout': '7', 'refused-terms': '8', 'refused-stock': '9', 'single-connection-workspace': 'a', 'single-connection-organization': 'b', 'lease-lost': 'c', 'refused-coupon-stock': 'd', 'retry-source': 'e', 'refused-unit-stock': 'f', 'deadlock-workspace': '10', 'deadlock-organization': '11' };
+const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4', 'refused-checkout': '5', 'free-checkout': '6', 'direct-checkout': '7', 'refused-terms': '8', 'refused-stock': '9', 'single-connection-workspace': 'a', 'single-connection-organization': 'b', 'lease-lost': 'c', 'refused-coupon-stock': 'd', 'retry-source': 'e', 'refused-unit-stock': 'f', 'deadlock-workspace': '10', 'deadlock-organization': '11', 'free-repeat-single': '12', 'free-repeat-cart': '13' };
 const productOf = (tenantId: string) => `00000000-0000-4000-8000-${(PRODUCT_NUMBER[tenantId] ?? '9').padStart(12, '0')}`;
 
 const environmentFor = (databaseUrl: string) => envSchema.parse({
@@ -84,7 +84,7 @@ beforeAll(async () => {
   await db.insert(organizationStripeEndpoints).values({ organizationId: 'org-1', mode: 'live', endpointId: 'we_organization_switch', ...deps.secretCrypto.encrypt(organizationSecret),
     apiVersion: '2025-09-30.clover', updatedAt: at, updatedByUserId: 'org-owner' });
   for (const tenantId of Object.keys(PRODUCT_NUMBER)) {
-    const amountCents = tenantId === 'free-checkout' ? 0 : 4900;
+    const amountCents = tenantId.startsWith('free-') ? 0 : 4900;
     await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: tenantId, organizationId: 'org-1', createdAt: at,
       ...(tenantId === 'direct-checkout' ? { termsUrl: 'https://example.test/terms', privacyUrl: 'https://example.test/privacy' } : {}),
     });
@@ -566,6 +566,25 @@ describe('switching the payment source end to end', () => {
     });
     expect(response).toEqual(ok({ url: `https://checkout.example.test/${sessionId}` }));
     expect(stages).toEqual(['snapshot', 'promotion', 'session']);
+  });
+
+  it.each(['single', 'cart'] as const)('creates separate orders for identical free %s requests with the same attempt', async (kind) => {
+    const tenantId = `free-repeat-${kind}`;
+    const before = (await ordersOf(tenantId)).length;
+    const input = {
+      ...(kind === 'single' ? { productId: productOf(tenantId) } : { lines: [{ productId: productOf(tenantId), quantity: 1 }] }),
+      email: `repeat-free-${kind}@example.test`, language: 'en', inlineAttemptId: crypto.randomUUID(),
+    };
+    const app = buildApp(deps);
+    const request = () => app.request(`${baseUrl}${API_PATHS.checkoutSession}`, {
+      method: 'POST', headers: { [TENANT_HEADER]: tenantId, 'content-type': 'application/json' }, body: JSON.stringify(input),
+    });
+    const responses = [await request(), await request()];
+    expect(responses.map((response) => response.status)).toEqual([200, 200]);
+    const results = await Promise.all(responses.map((response) => response.json()));
+    const urls = results.map((result) => z.object({ ok: z.literal(true), data: z.object({ free: z.literal(true), url: z.string() }) }).parse(result).data.url);
+    expect(new Set(urls).size).toBe(2);
+    expect(await ordersOf(tenantId)).toHaveLength(before + 2);
   });
 
   it('lets a workspace without credentials switch after completing a free order', async () => {

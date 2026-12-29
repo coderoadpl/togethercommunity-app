@@ -15,7 +15,7 @@ import {
   SvgIcon,
   Typography,
 } from '@mui/material';
-import { useMutation, useQuery, type UseQueryResult } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import DOMPurify from 'dompurify';
 import { z } from 'zod';
@@ -72,6 +72,11 @@ const LazyInlineStripePayment = lazy(() => import('./InlineStripePayment.js').th
 type Translations = ReturnType<typeof useTranslations>;
 type OfferProduct = PublicOfferOutput['products'][number];
 type ProductOffer = { productId: string; offer: UseQueryResult<PublicOfferOutput> };
+type SessionStock = { version: number | undefined; cartKey: string; products: ReadonlyMap<string, OfferProduct> };
+const OFFER_REFRESH_TIMEOUT_MS = 10_000;
+const availableOfferData = (source: UseQueryResult<PublicOfferOutput>) => source.isError && source.error instanceof ApiError && source.error.appError.code === 'not_found' ? undefined : source.data;
+const newestOffer = (data: readonly PublicOfferOutput[]) => data.reduce<PublicOfferOutput | undefined>((latest, offer) =>
+  latest === undefined || offer.contentVersion > latest.contentVersion ? offer : latest, undefined);
 type CartItem =
   | { kind: 'missing'; productId: string }
   | { kind: 'unavailable'; productId: string; product: OfferProduct }
@@ -274,8 +279,22 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const t = useTranslations();
   const { language } = useLanguage();
   useSuppressGlobalChrome();
+  const queryClient = useQueryClient();
   const catalogue = useQuery(actions.publicOffer);
+  const [latestOffer, setLatestOffer] = useState<PublicOfferOutput>();
   const [lines, setLines] = useState(initialLines);
+  const [sessionStock, setSessionStock] = useState<SessionStock | null>(null);
+  const sourceRefreshCount = useRef(0);
+  const sourceRefreshTimers = useRef(new Set<number>());
+  useLayoutEffect(() => {
+    const timers = sourceRefreshTimers.current;
+    return () => {
+      for (const timeout of timers) window.clearTimeout(timeout);
+      timers.clear();
+    };
+  }, []);
+  const [sourceRefreshPending, setSourceRefreshPending] = useState(false);
+  const [sourceRefreshError, setSourceRefreshError] = useState<unknown>(null);
   const paymentConfig = useQuery(actions.publicPaymentConfig);
   const mapIdentity = useHostSession({ enabled: paymentConfig.data?.furgonetkaMap !== undefined });
   const testSession = useMutation({
@@ -303,12 +322,51 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const [inlineError, setInlineError] = useState<string | null>(null);
   const inline = useInlineCheckoutAttempt();
 
+  const sourceForProduct = (productId: string) => offers.find((entry) => entry.productId === productId)?.offer ?? catalogue;
+  const offerEntriesForLines = (lineList: readonly CartLine[]) => [...new Map(lineList.map(({ productId }) => {
+    const source = sourceForProduct(productId);
+    const descriptor = offers.some((entry) => entry.productId === productId) ? actions.checkoutOffer(productId) : actions.publicOffer;
+    return [source, { source, descriptor }] as const;
+  })).values()];
+  const cartOfferEntries = offerEntriesForLines(lines);
+  const cartSources = cartOfferEntries.map(({ source }) => source);
+  const offerSources = [...offers.map(({ offer }) => offer), catalogue];
+  const observedOffer = newestOffer([
+    ...[...cartSources, ...offerSources].flatMap((source) => source.isSuccess ? [source.data] : []),
+    ...(latestOffer === undefined ? [] : [latestOffer]),
+  ]);
+  useLayoutEffect(() => {
+    if (observedOffer !== undefined && observedOffer !== latestOffer) setLatestOffer(observedOffer);
+  }, [latestOffer, observedOffer]);
+  const offersAligned = cartSources.every((source) => source.data?.contentVersion === observedOffer?.contentVersion);
+  const offerSnapshot = JSON.stringify({ version: observedOffer?.contentVersion, tenant: observedOffer?.tenant });
+  const offersStillCurrent = () => {
+    if (sourceRefreshCount.current > 0) return false;
+    const sourceState = (productId?: string) => queryClient.getQueryState<PublicOfferOutput>(
+      (productId === undefined ? actions.publicOffer : actions.checkoutOffer(productId)).queryKey,
+    );
+    const allStates = [...offers.map(({ productId }) => sourceState(productId)), sourceState()];
+    const currentStates = lines.map(({ productId }) => sourceState(offers.some((entry) => entry.productId === productId) ? productId : undefined));
+    const currentOffer = newestOffer([
+      ...[...currentStates, ...allStates].flatMap((state) => state?.status === 'success' && state.data !== undefined ? [state.data] : []),
+      ...(latestOffer === undefined ? [] : [latestOffer]),
+    ]);
+    return currentStates.every((state) => state?.status === 'success' && state.fetchStatus === 'idle' && state.data?.contentVersion === currentOffer?.contentVersion) &&
+      offerSnapshot === JSON.stringify({ version: currentOffer?.contentVersion, tenant: currentOffer?.tenant });
+  };
+  const catalogueData = availableOfferData(catalogue);
   const productsById = new Map(offers.flatMap(({ productId, offer }) => {
-    const product = offer.data?.products.find((candidate) => candidate.id === productId);
+    const product = availableOfferData(offer)?.products.find((candidate) => candidate.id === productId);
     return product === undefined ? [] : [[productId, product] as const];
   }));
-  for (const product of catalogue.data?.products ?? []) {
+  for (const product of catalogueData?.products ?? []) {
     if (!initialLines.some((line) => line.productId === product.id)) productsById.set(product.id, product);
+  }
+  if (sessionStock !== null && sessionStock.version === observedOffer?.contentVersion && sessionStock.cartKey === formatCartLinesParam(lines)) {
+    for (const [productId, product] of productsById) {
+      const submitted = sessionStock.products.get(productId);
+      if (submitted !== undefined) productsById.set(productId, { ...product, stock: submitted.stock, maxQuantity: submitted.maxQuantity });
+    }
   }
   const productsInCart = lines.flatMap((line) => {
     const product = productsById.get(line.productId);
@@ -346,12 +404,12 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const shipping = delivery.status === 'ready' ? { shipping: delivery.shipping } : {};
   const marketingConsents = [...new Map(readyItems.flatMap((item) => item.product.marketingConsents)
     .map((definition) => [definition.definitionId, definition] as const)).values()];
-  const tenant = offers.find(({ offer }) => offer.data !== undefined)?.offer.data?.tenant;
+  const tenant = observedOffer?.tenant;
   const legal = tenant?.legal ?? null;
   const consentRequired = legal !== null && (legal.termsUrl !== null || legal.privacyUrl !== null);
   const consent = consentRequired ? { termsAccepted } : {};
 
-  const paymentRedirect = usePaymentRedirect(() => { inlineSessionRequestKey.current = null; });
+  const paymentRedirect = usePaymentRedirect(() => { inlineSessionRequestKey.current = null; setSessionStock(null); });
   const checkoutSession = useMutation({
     ...actions.createCartCheckoutSession,
     onSuccess: (data) => {
@@ -367,11 +425,35 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
           window.location.assign(storefrontCartAddress);
           return;
         }
-        for (const { offer } of offers) void offer.refetch();
-        if (lines.some((line) => !initialLines.some((entry) => entry.productId === line.productId))) void catalogue.refetch();
+        for (const source of new Set(cartSources)) void source.refetch();
       }
     },
   });
+  const refreshOfferEntries = (entries: ReturnType<typeof offerEntriesForLines>) => {
+    if (entries.length === 0) return;
+    sourceRefreshCount.current += 1;
+    setSourceRefreshPending(true);
+    setSourceRefreshError(null);
+    let timeout: number | undefined;
+    const request = Promise.all(entries.map(({ source }) => source.refetch()));
+    const deadline = new Promise<never>((_, reject) => {
+      timeout = window.setTimeout(() => {
+        for (const { descriptor } of entries) void queryClient.cancelQueries({ ...descriptor, exact: true });
+        reject(new Error('Offer refresh timed out'));
+      }, OFFER_REFRESH_TIMEOUT_MS);
+      sourceRefreshTimers.current.add(timeout);
+    });
+    void Promise.race([request, deadline]).catch((error: unknown) => {
+      setSourceRefreshError(error);
+    }).finally(() => {
+      if (timeout !== undefined) {
+        window.clearTimeout(timeout);
+        sourceRefreshTimers.current.delete(timeout);
+      }
+      sourceRefreshCount.current -= 1;
+      setSourceRefreshPending(sourceRefreshCount.current > 0);
+    });
+  };
   const [autoValidatedFor, setAutoValidatedFor] = useState<string | null>(null);
   const [autoCouponCode, setAutoCouponCode] = useState(initialCouponCode);
   const autoValidationKey = `${email}|${cartKey}|${currency ?? ''}|${String(subtotalCents)}`;
@@ -414,10 +496,11 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     ...(appliedCoupon === undefined ? {} : { couponCode }),
   });
   const startCheckout = () => {
-    if (inlineSessionRequestKey.current !== null) return;
+    if (inlineSessionRequestKey.current !== null || !offersStillCurrent()) return;
     const code = checkoutState.pickupPointCode;
     paymentRedirect.forget();
     inlineSessionRequestKey.current = checkoutRequestKey;
+    setSessionStock({ version: observedOffer?.contentVersion, cartKey: formatCartLinesParam(lines), products: new Map(readyItems.map(({ productId, product }) => [productId, product])) });
     checkoutSession.mutate(checkoutRequest(), {
       onSuccess: (data) => {
         if (inlineSessionRequestKey.current !== checkoutRequestKey) return;
@@ -425,7 +508,10 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
         else setInlineError(null);
       },
       onError: (error) => {
-        if (inlineSessionRequestKey.current === checkoutRequestKey) inlineSessionRequestKey.current = null;
+        if (inlineSessionRequestKey.current === checkoutRequestKey) {
+          inlineSessionRequestKey.current = null;
+          setSessionStock(null);
+        }
         if (error instanceof ApiError && error.appError.code === 'locker_phone_invalid') {
           dispatchCheckout({ type: 'lockerPhoneValidationFailed', phone: checkoutState.lockerPhone });
         }
@@ -434,33 +520,42 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
       },
     });
   };
-  const checkoutRequestKey = JSON.stringify({ request: checkoutRequest(), currency, prices: readyItems.map(({ unitCents, product }) => [unitCents, product.prices]), payableCents, testEnabled, stripeConfigured, publishableKey, changingMode: testSession.isPending });
+  const checkoutRequestKey = JSON.stringify({ offerSnapshot, request: checkoutRequest(), currency, prices: readyItems.map(({ unitCents, product }) => [unitCents, product.prices]), payableCents, testEnabled, stripeConfigured, publishableKey, changingMode: testSession.isPending });
   const inlineSessionMatches = checkoutSession.data?.clientSecret !== undefined && inlineSessionRequestKey.current === checkoutRequestKey;
   const inlineClientSecret = inlineSessionMatches ? checkoutSession.data?.clientSecret : undefined;
   useLayoutEffect(() => {
     if (inline.confirming || inlineSessionRequestKey.current === null || inlineSessionRequestKey.current === checkoutRequestKey) return;
     inlineSessionRequestKey.current = null;
     inlineConfirm.current = null;
+    setSessionStock(null);
     if (checkoutSession.data?.clientSecret !== undefined) {
       inline.retire(checkoutSession.data.inlineGeneration);
       checkoutSession.reset();
     }
     setInlineError(null);
   }, [checkoutRequestKey, checkoutSession, inline]);
+  const refreshingOffers = sourceRefreshPending || cartSources.some((source) => source.fetchStatus !== 'idle');
+  const checkoutReady = offersAligned && !refreshingOffers && paymentConfig.isSuccess && cartSources.every((source) => source.isSuccess) &&
+    allReady && currency !== null && delivery.status !== 'incomplete' && !testSession.isPending &&
+    !checkoutSession.isPending && !inline.confirming && !couponResolving && !(testEnabled && payableCents === 0) &&
+    (payableCents === 0 || stripeConfigured);
   const lockerHold = useLockerHold({
     state: checkoutState,
     delivery,
     checkLocker,
-    ready: !couponResolving && delivery.status !== 'incomplete' && allReady && currency !== null,
-    requestKey: JSON.stringify({ payableCents, currency, testEnabled, stripeConfigured, request: checkoutRequest() }),
+    ready: checkoutReady,
+    requestKey: JSON.stringify({ offerSnapshot, payableCents, currency, testEnabled, stripeConfigured, request: checkoutRequest() }),
     proceed: startCheckout,
   });
 
   const changeLines = (next: readonly CartLine[]) => {
     if (inline.confirming) return;
+    const nextEntries = offerEntriesForLines(next);
+    if (nextEntries.some(({ source }) => !cartSources.includes(source))) refreshOfferEntries(nextEntries);
     const remainingConsents = new Set(next.flatMap((line) => productsById.get(line.productId)?.marketingConsents.map((entry) => entry.definitionId) ?? []));
     setMarketingConsentDefinitionIds((ids) => ids.filter((id) => remainingConsents.has(id)));
     setLines(next);
+    setSessionStock(null);
     couponValidation.reset();
     inlineSessionRequestKey.current = null;
     inlineConfirm.current = null;
@@ -469,8 +564,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     checkoutSession.reset();
   };
 
-  const loading = offers.some(({ offer }) => offer.isPending) || paymentConfig.isPending;
-  const failedOffer = offers.find(({ offer }) => offer.isError && !(offer.error instanceof ApiError && offer.error.appError.code === 'not_found'));
+  const loading = cartSources.some((source) => source.isPending) || paymentConfig.isPending;
+  const failedOffer = cartSources.find((source) => source.isError && !(source.error instanceof ApiError && source.error.appError.code === 'not_found'));
   const socialLinks = tenant?.socialLinks ?? [];
   const socialFooter = socialLinks.length > 0 ? <TenantSocialLinks links={socialLinks} /> : undefined;
 
@@ -482,16 +577,17 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     );
   }
 
-  if (failedOffer !== undefined || paymentConfig.isError) {
+  if (sourceRefreshError !== null || failedOffer !== undefined || paymentConfig.isError) {
     return (
       <FocusCard brand={<BrandMark size="compact" />} eyebrow={t.checkout.checkoutEyebrow} footer={socialFooter} width="wide">
         <StatusView state={{
           kind: 'error',
-          message: localizeError(failedOffer?.offer.error ?? paymentConfig.error, t),
+          message: localizeError(sourceRefreshError ?? failedOffer?.error ?? paymentConfig.error, t),
           retry: {
             label: t.common.retry,
             onRetry: () => {
-              for (const { offer } of offers) void offer.refetch();
+              setSourceRefreshError(null);
+              refreshOfferEntries(cartOfferEntries);
               void paymentConfig.refetch();
             },
           },
@@ -502,7 +598,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
 
   if (items.length === 0) return <CartNotice title={t.checkout.cartEmptyTitle} body={t.checkout.cartEmptyBody} />;
 
-  const suggestions = !allReady || currency === null ? [] : (catalogue.data?.products ?? []).flatMap((product) => {
+  const suggestions = !allReady || currency === null ? [] : (catalogueData?.products ?? []).flatMap((product) => {
     if (product.personalization != null || product.vatRate == null || product.variants.length > 1 ||
       lines.some((line) => line.productId === product.id)) return [];
     const line = { productId: product.id, quantity: 1 };
@@ -534,7 +630,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     const product = details.success ? productsById.get(details.data.productId) : undefined;
     return product === undefined ? checkoutSessionError(error, t) : t.checkout.cartStockRefusal({ title: product.title });
   };
-  const pending = checkoutSession.isPending || lockerHold.holding || inline.confirming;
+  const pending = sourceRefreshPending || checkoutSession.isPending || lockerHold.holding || inline.confirming;
 
   const payReason = blockedByLines ? t.checkout.cartPayBlockedLines
     : delivery.status !== 'incomplete' ? null
@@ -543,16 +639,15 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
           : delivery.missing === 'locker_phone' ? t.checkout.payBlockedLockerPhone
             : t.checkout.payBlockedLockerRejected;
 
-  const payDisabled = !allReady || currency === null || delivery.status === 'incomplete' || testSession.isPending || pending ||
-    couponResolving || (testEnabled && payableCents === 0) || (payableCents > 0 && !stripeConfigured);
+  const payDisabled = !checkoutReady || lockerHold.holding;
   const hosted = stripeConfigured && payableCents > 0 && allReady && currency !== null;
   const price = currency === null ? '—' : formatPrice(payableCents, currency, language);
-  const payLabel = inlineSessionMatches ? inline.confirming ? t.checkout.payPending : t.checkout.payIdle({ price }) : inlineAvailable && checkoutSession.isPending ? t.checkout.inlineLoading : currency === null ? t.checkout.cartPay : payableCents === 0
+  const payLabel = refreshingOffers ? t.checkout.loading : inlineSessionMatches ? inline.confirming ? t.checkout.payPending : t.checkout.payIdle({ price }) : inlineAvailable && checkoutSession.isPending ? t.checkout.inlineLoading : currency === null ? t.checkout.cartPay : payableCents === 0
     ? pending ? t.checkout.freePending : t.checkout.freeIdle({ price })
     : pending ? t.checkout.payPending : hosted ? t.checkout.goToPayment({ price }) : t.checkout.payIdle({ price });
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (payDisabled) return;
+    if (payDisabled || !offersStillCurrent()) return;
     if (inlineSessionMatches) {
       if (inlineConfirm.current === null) setInlineError(t.checkout.inlineLoading);
       else void inlineConfirm.current();
@@ -563,6 +658,9 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const summary = (
     <Stack useFlexGap spacing="1.125rem">
       <CheckoutTitle variant="h1">{t.checkout.cartTitle}</CheckoutTitle>
+      {offersAligned ? null : <Alert severity="warning" action={
+        <Button type="button" color="inherit" disabled={refreshingOffers} onClick={() => refreshOfferEntries(cartOfferEntries)}>{t.common.retry}</Button>
+      }>{t.checkout.cartOfferChanged}</Alert>}
       {currencyOptions.length > 1 ? (
         <FormControl>
           <FormLabel id="cart-currency-choice">{t.checkout.currencyChoiceLabel}</FormLabel>

@@ -4654,6 +4654,37 @@ describe('external refund fulfilment', () => {
 });
 
 describe('shipped checkout fulfilment', () => {
+  const zeroProductShipping = () => {
+    const h = shippedPayment((lines) => lines.slice(0, 1));
+    const productLine = h.snapshot.lines[0];
+    const shipping = h.snapshot.lines[1];
+    if (productLine === undefined || shipping === undefined) throw new Error('Missing shipped checkout lines');
+    h.snapshot.lines = [{ ...productLine, grossCents: 0, netCents: 0, vatCents: 0 }, shipping];
+    h.session.amountTotalCents = shipping.grossCents;
+    h.session.discountTotalCents = 0;
+    h.session.metadata.priceId = null;
+    return h;
+  };
+
+  it('rejects a shipped historical checkout with a zero product line when the configured price is positive', async () => {
+    const h = zeroProductShipping();
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Checkout does not match its configured prices')));
+    expect(h.orders).toHaveLength(0);
+    expect(h.grants.size).toBe(0);
+  });
+
+  it('accepts a shipped checkout with a zero product line when the configured price is explicitly free', async () => {
+    const h = zeroProductShipping();
+    h.deps.prices.listActiveByProducts = async () => [{
+      id: 'price-free-shipped', tenantId: tenantA.id, productId: 'product-1', kind: 'one_time', interval: null,
+      amountCents: 0, currency: 'PLN', active: true, createdAt: now,
+    }];
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders).toMatchObject([{ amountCents: 1499 }]);
+    expect(h.orders[0]?.lines[0]).toMatchObject({ productId: 'product-1', grossCents: 0 });
+    expect(h.grants.size).toBe(1);
+  });
+
   it.each([true, false])('accepts a foreign paid address only when the snapshot allows it: %s', async (allowed) => {
     const h = shippedPayment(undefined, { ...lockerShipping, carrier: 'other', pickupPoint: null, allowedCountries: allowed ? ['GB'] : ['PL'] });
     h.session.shipping = { ...collectedShipping, phone: '+44 7700 900000', address: { ...collectedShipping.address, country: 'GB', postalCode: 'SW1A 1AA' } };

@@ -634,22 +634,25 @@ const applyCheckoutCompleted = async (
   const amountCents = event.checkoutSession.amountTotalCents ?? couponContext?.session.finalCents ??
     (snapshot === null ? price?.amountCents : snapshot.lines.reduce((sum, line) => sum + line.grossCents, 0) - (event.checkoutSession.discountTotalCents ?? 0));
   if (amountCents === undefined) return err(validation('Checkout total is missing'));
-  if (amountCents === 0 || event.checkoutSession.paymentStatus === 'no_payment_required') {
-    if (amountCents !== 0) return err(validation('A payment-free checkout must have a zero total'));
-    const lines = snapshot === null ? [{
-      productId: metadata.productId,
-      ...(price === null ? {} : { priceId: price.id }),
-      grossCents: couponContext?.session.originalCents ?? event.checkoutSession.discountTotalCents ?? 0,
-    }] : productLines(snapshot.lines).map((line, _index, all) =>
-      line.priceId === undefined && all.length === 1 && price !== null ? { ...line, priceId: price.id } : line);
+  const paymentFree = amountCents === 0 || event.checkoutSession.paymentStatus === 'no_payment_required';
+  const lines = snapshot === null ? [{
+    productId: metadata.productId,
+    ...(price === null ? {} : { priceId: price.id }),
+    grossCents: couponContext?.session.originalCents ?? event.checkoutSession.discountTotalCents ?? 0,
+  }] : productLines(snapshot.lines).map((line, _index, all) =>
+    line.priceId === undefined && all.length === 1 && price !== null ? { ...line, priceId: price.id } : line);
+  if (paymentFree || lines.some((line) => line.grossCents === 0)) {
+    if (paymentFree && amountCents !== 0) return err(validation('A payment-free checkout must have a zero total'));
     const currency = snapshot?.currency ?? price?.currency ?? couponContext?.session.currency ?? (await deps.products.findById(tenant.id, metadata.productId))?.currency ?? '';
     const evidence = await verifyCheckoutPriceEvidence(tenant.id, lines, currency, deps.prices, { acceptReplacedPrice: provider === 'stripe' });
     if (!evidence.ok) return evidence;
-    const grossCents = lines.reduce((sum, line) => sum + line.grossCents, 0);
-    if (grossCents > 0 && (couponContext === null || couponContext.session.finalCents !== 0 ||
-      couponContext.session.originalCents !== grossCents || couponContext.session.discountCents !== grossCents ||
-      event.checkoutSession.discountTotalCents !== grossCents || !await couponStillAttributable(tenant, couponContext, snapshot, deps, grossCents))) {
-      return err(validation('A payment-free checkout requires a full validated discount or zero configured prices'));
+    if (paymentFree) {
+      const grossCents = lines.reduce((sum, line) => sum + line.grossCents, 0);
+      if (grossCents > 0 && (couponContext === null || couponContext.session.finalCents !== 0 ||
+        couponContext.session.originalCents !== grossCents || couponContext.session.discountCents !== grossCents ||
+        event.checkoutSession.discountTotalCents !== grossCents || !await couponStillAttributable(tenant, couponContext, snapshot, deps, grossCents))) {
+        return err(validation('A payment-free checkout requires a full validated discount or zero configured prices'));
+      }
     }
   }
   const choice = await checkoutInvoiceChoice(tenant.id, event, deps);

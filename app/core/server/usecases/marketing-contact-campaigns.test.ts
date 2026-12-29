@@ -62,12 +62,26 @@ describe('contact campaign lifecycle authorization', () => {
     expect(await scheduleMarketingContactCampaign(ctx, { campaignId: 'campaign', sendAt: deps.clock.nowIso() }, deps)).toMatchObject({ ok: true });
     expect(deps.contactCampaigns.schedule).toHaveBeenCalledExactlyOnceWith('tenant-a', { campaignId: 'campaign', sendAt: deps.clock.nowIso(), asOf: deps.clock.nowIso() });
   });
+  it('uses a supplied campaign read only for the authorized tenant and requested id', async () => {
+    const readCampaign = { ...draft(), audienceVersion: 2 as const, audience };
+    const deps = fixture(readCampaign);
+    const findById = vi.spyOn(deps.campaigns, 'findById');
+    const input = { campaignId: readCampaign.id, sendAt: deps.clock.nowIso() };
+
+    expect(await scheduleMarketingContactCampaign(marketingContactCtx(), input, deps, readCampaign)).toMatchObject({
+      ok: true, value: { tenantId: 'tenant-a', id: input.campaignId, status: 'scheduled' },
+    });
+    expect(deps.contactCampaigns.schedule).toHaveBeenCalledExactlyOnceWith('tenant-a', { ...input, asOf: deps.clock.nowIso() });
+    expect(findById).not.toHaveBeenCalled();
+  });
   it.each(['tenant', 'campaign'] as const)('rejects a supplied campaign read with a mismatched %s before scheduling', async (mismatch) => {
     const stored = { ...draft(), audienceVersion: 2 as const, audience };
     const deps = fixture(stored);
-    const read = { ...stored, ...(mismatch === 'tenant' ? { tenantId: 'tenant-b' } : { id: 'another-campaign' }) };
-    expect(await scheduleMarketingContactCampaign(marketingContactCtx(), { campaignId: stored.id, sendAt: deps.clock.nowIso() }, deps, read)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    const findById = vi.spyOn(deps.campaigns, 'findById');
+    const readCampaign = { ...stored, ...(mismatch === 'tenant' ? { tenantId: 'tenant-b' } : { id: 'another-campaign' }) };
+    expect(await scheduleMarketingContactCampaign(marketingContactCtx(), { campaignId: stored.id, sendAt: deps.clock.nowIso() }, deps, readCampaign)).toMatchObject({ ok: false, error: { code: 'not_found' } });
     expect(deps.contactCampaigns.schedule).not.toHaveBeenCalled();
+    expect(findById).not.toHaveBeenCalled();
   });
   it('schedules legacy overlapping audiences after normalizing include lists', async () => {
     const stored = { ...audience, includeLists: ['keep', 'overlap'], excludeLists: ['overlap'] };

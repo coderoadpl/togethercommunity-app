@@ -1927,16 +1927,25 @@ survives in the back-forward cache. A new press after return may start checkout;
 the old lookup alone cannot. These are browser continuation guards, not
 server-side request deduplication or cancellation of a session already started.
 
-Returning with browser Back releases the checkout submission guard, including
-a free order. Identical repeated free single-product and cart requests, even
-with the same `inlineAttemptId`, currently create distinct consent captures,
-checkout snapshots, free fulfilment event IDs and orders. Free fulfilment is
-idempotent for a stored event ID, not for the browser attempt. The paid attempt
-repository advances its generation on each claim and fences provider sessions;
-its provider-only fields do not persist a free request's original result.
-There is no durable binding from a browser attempt to its original free result.
+A persisted browser return releases the paid hosted checkout submission guard.
+A free checkout accepted with `free: true` instead keeps its original status
+address for the page's lifetime and shows a submitted notice without a payable
+form, including after a persisted return. Stopped hosted navigation offers the
+same returned URL without a second checkout request. These are browser guards,
+not durable request bindings; they do not deduplicate reloads, tabs or API calls.
+
+Identical repeated free single-product and cart requests, even with the same
+`inlineAttemptId`, currently create distinct consent captures, checkout
+snapshots, free fulfilment event IDs and orders. Free fulfilment is idempotent
+for a stored event ID, not for the browser attempt. The paid attempt repository
+advances its generation on each claim and fences provider sessions; its
+provider-only fields do not persist a free request's original result. No
+migration or free-attempt result binding is added, so that limitation remains.
 Giving only the event a deterministic ID would not make the earlier consent,
-coupon and stock-reservation preparation idempotent.
+coupon and stock-reservation preparation idempotent. Ordinary hosted requests
+without an attempt can also leave two payable sessions. The
+[server-owned hosted attempt protocol](hosted-checkout-attempts.md) is a
+schema-dependent proposal, not an implemented duplicate-charge safeguard.
 
 ## Sales links and order lines
 

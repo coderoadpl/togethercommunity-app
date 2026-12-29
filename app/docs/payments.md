@@ -73,6 +73,36 @@ The success return page polls `GET /api/public/checkout/session-status?session_i
 
 The status endpoint returns `mode` and `purchaseKind` only when the request carries `statusVersion=2` or a later whole-number version up to `1000`. The return page sends `2`. Without the parameter the two fields are left out. A page without `statusVersion` support refuses a response with fields it does not know. A server without `statusVersion` support ignores the parameter, so the page also accepts a response without them. Servers and pages with `statusVersion` support share this contract in either direction, including when their consumer-sales report versions differ. When confirmed mode is missing, a paid `cs_test_` session accepted by the server supplies the test notice; editable address flags never establish confirmed mode. A server without `statusVersion` support also refuses a well-formed `free_` identifier with the validation message `Invalid checkout session id`; after two failed attempts the page stops polling and shows the neutral order-not-confirmed page, with email, sign-in and seller-contact guidance and a "Check again" action to start a new check. Other status errors retain the ordinary error card.
 
+## Returning to the checkout form
+
+After a free checkout returns `free: true`, the single-product, sales-link and
+cart forms keep the original status address for that page's lifetime. If the
+initial navigation is stopped or the browser restores the form from its
+back-forward cache, the page shows **Order submitted** and **View order status**
+instead of another payable form. Submitted does not mean confirmed: a durable
+free fulfilment can still be waiting for its retry. The status link opens the
+original return address, where the normal confirmation flow above decides the
+outcome. The notice and link have English and Polish copy; the notice text sits
+in a polite live region.
+
+If navigation to a returned paid hosted session was stopped, **Continue to
+payment** opens that same URL without creating another session. Changing the
+checkout request invalidates the remembered URL. A persisted return from the
+hosted payment page still releases the submission guard and permits another
+request; it does not prove that the earlier session expired or was not paid.
+A late successful session answer after the React page unmounts does not navigate;
+the mutation observer already enforces this, and regression tests retain it.
+Offer-price changes during a pending parcel-locker lookup invalidate the held
+submission rather than starting payment with the old selection.
+
+These are page-lifetime safeguards, not server deduplication. Reloads, another
+tab and repeated API calls can still create distinct free orders or more than
+one payable hosted session. The
+[server-owned replacement protocol](hosted-checkout-attempts.md) is design only:
+it needs an additive schema change for buyer ownership, payment-account binding
+and a durable paid result. The current server is not a duplicate-charge
+safeguard for ordinary hosted requests without an attempt.
+
 ## Checkout analytics
 
 Owners configure **Studio → Settings → Analytics** through the existing
@@ -1009,13 +1039,15 @@ a retire that names an older generation
 changes nothing, so a late retire never expires a newer session. The route
 refuses every request while the deployment flag is off.
 
-Repeating an identical request does not return the earlier provider session:
-the provider idempotency key covers only retries inside one request, because
-each request carries fresh checkout and consent record ids. A repeated request
-replaces the earlier session instead. A session whose request never returned it
-(the server stopped after creating it, or the request was overtaken and could
-not expire it) never reaches the buyer and expires after at most 60 minutes
-unless a later request or retire expires it first.
+Repeating an identical request that names an attempt does not return the
+earlier provider session: the provider idempotency key covers only retries
+inside one request, because each request carries fresh checkout and consent
+record ids. A repeated request for that attempt replaces the earlier session
+instead. An ordinary hosted request that names no attempt creates a separate
+session and does not expire its predecessor. A session bound to an attempt whose
+request never returned it (the server stopped after creating it, or the request
+was overtaken and could not expire it) never reaches the buyer and expires after
+at most 60 minutes unless a later request or retire expires it first.
 While a payment is confirming, the order summary, the form and the test-mode
 switch are locked, and only one confirmation can run per page.
 

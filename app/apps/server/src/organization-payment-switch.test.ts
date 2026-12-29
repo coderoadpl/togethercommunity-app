@@ -568,7 +568,7 @@ describe('switching the payment source end to end', () => {
     expect(stages).toEqual(['snapshot', 'promotion', 'session']);
   });
 
-  it.each(['single', 'cart'] as const)('creates separate orders for identical free %s requests with the same attempt', async (kind) => {
+  it.each(['single', 'cart'] as const)('known defect: creates separate orders for identical free %s requests with the same attempt', async (kind) => {
     const tenantId = `free-repeat-${kind}`;
     const before = (await ordersOf(tenantId)).length;
     const input = {

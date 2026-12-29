@@ -693,6 +693,108 @@ describe('organization invoicing over the database', () => {
     }
   });
 
+  it('issues five domestic invoices concurrently with a pool of five connections', async () => {
+    const tenantId = 'pool-five-domestic';
+    const pool = new pg.Pool({ connectionString: database.url, max: 5, connectionTimeoutMillis: 1000 });
+    invoicePools.push(pool);
+    const target = drizzle(pool, { schema: dbSchema });
+    await db.insert(tenants).values({
+      id: tenantId, slug: tenantId, name: 'Pool Five Workspace', createdAt: at, invoicingProvider: 'ksef',
+      ksefSubmissionMode: 'automatic', invoiceVatRatePercent: 23, invoiceSellerName: 'Example Seller', invoiceSellerAddress: 'Seller Street 1',
+    });
+    await createTenantSecretRepository(db).upsert(tenantId, {
+      id: `${tenantId}-ksef-token`, tenantId, key: 'ksef.token', ...crypto.encrypt('workspace-token'), maskedPreview: '***', updatedAt: at,
+    });
+    await createTenantSecretRepository(db).upsert(tenantId, {
+      id: `${tenantId}-ksef-nip`, tenantId, key: 'ksef.contextNip', ...crypto.encrypt(workspaceNip), maskedPreview: '***', updatedAt: at,
+    });
+    await db.insert(members).values({ id: `${tenantId}-buyer`, tenantId, userId: `${tenantId}-buyer`, email: 'buyer@example.test', createdAt: at });
+    await db.insert(products).values({ id: `${tenantId}-product`, tenantId, type: 'course', slug: 'course', title: 'Course', description: '', priceCents: 7900, currency: 'PLN', createdAt: at });
+    const orderIds = Array.from({ length: 5 }, (_, index) => orderId(tenantId, index + 1));
+    await db.insert(orders).values(orderIds.map((id) => ({
+      id, tenantId, memberId: `${tenantId}-buyer`, productId: `${tenantId}-product`, kind: 'one_time' as const,
+      status: 'paid' as const, amountCents: 7900, currency: 'PLN', provider: 'simulated' as const, createdAt: at,
+    })));
+    const dependencies = invoiceDeps(target);
+    const results = await Promise.all(orderIds.map((id) => requestInvoice(staffCtx(tenantId), id, dependencies)));
+    expect(results).toHaveLength(5);
+    expect(results.every((result) => result.ok && result.value.status === 'queued')).toBe(true);
+    expect(pool.totalCount).toBeLessThanOrEqual(5);
+  });
+
+  it('does not hold the OSS lock while consulting VIES', async () => {
+    const tenantId = 'vies-lock-boundary';
+    const enabled = { ...CROSS_BORDER_VAT_DISABLED, enabled: true, ossRegistered: true, vatUeRegistered: true };
+    await db.insert(tenants).values({
+      id: tenantId, slug: tenantId, name: 'VIES Lock Workspace', createdAt: at, invoicingProvider: 'ksef', ksefSubmissionMode: 'automatic',
+      invoiceVatRatePercent: 23, invoiceSellerName: 'Example Seller', invoiceSellerAddress: 'Seller Street 1', crossBorderVat: { ...enabled, enabled: false },
+    });
+    for (const [key, value] of [['ksef.token', 'workspace-token'], ['ksef.contextNip', workspaceNip]] as const) {
+      await createTenantSecretRepository(db).upsert(tenantId, { id: `${tenantId}-${key}`, tenantId, key, ...crypto.encrypt(value), maskedPreview: '***', updatedAt: at });
+    }
+    await db.insert(members).values({ id: `${tenantId}-buyer`, tenantId, userId: `${tenantId}-buyer`, email: 'buyer@example.test', createdAt: at });
+    await db.insert(products).values({ id: `${tenantId}-product`, tenantId, type: 'digital_download', slug: 'download', title: 'Download', description: '', priceCents: 10_000, currency: 'PLN', createdAt: at });
+    const makeOrder = (suffix: string) => orderSchema.parse({
+      id: `${tenantId}-${suffix}`, tenantId, memberId: `${tenantId}-buyer`, productId: `${tenantId}-product`, priceId: null,
+      kind: 'one_time', status: 'paid', amountCents: 10_000, currency: 'PLN', provider: 'simulated', providerObjectIds: { paymentIntent: suffix },
+      couponId: null, discountCents: 0, createdAt: '2027-01-01T10:00:00.000Z', paidAt: '2027-01-01T10:00:00.000Z',
+      billing: { nip: null, companyName: 'Example GmbH', address: 'Example Street 1', postalCode: '10115', city: 'Berlin', country: 'DE', euVatId: 'DE123456789' },
+      lines: [{ productId: `${tenantId}-product`, name: 'Download', productType: 'digital_download', quantity: 1, grossCents: 10_000, netCents: 8130, vatCents: 1870, vatRate: 23, vatExemptionBasis: null, issuedCount: 0 }],
+    });
+    const earlier = makeOrder('earlier');
+    const target = makeOrder('target');
+    await db.insert(orders).values([earlier, target]);
+    const decisions = createOrderVatDecisionRepository(db);
+    await decisions.decide(tenantId, {
+      orderId: earlier.id, mode: 'live', taxYear: 2027, taxPointDate: '2027-01-01', readThresholdTotals: false,
+    }, () => ok({
+      orderId: earlier.id, mode: 'live', status: 'pending', decidedAt: at, taxYear: 2027, taxPointDate: '2027-01-01', buyerCountry: 'DE',
+      deliveryCountry: null, currency: 'PLN', exchangeRate: null, lines: [], thresholdNetPlnCents: 0, thresholdExceeded: false,
+      destinationTaxation: false, settings: enabled, sellerVatExempt: false, pendingReason: null,
+      vies: { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, requestDate: null, checkedAt: null },
+      evidence: [], flags: [], manualReasons: [], legalBasis: [],
+    }));
+    const dependencies = invoiceDeps();
+    let lockHeld = false;
+    const originalLock = dependencies.invoices.withInvoiceOrderLock;
+    if (originalLock === undefined) throw new Error('Missing order lock');
+    dependencies.invoices.withInvoiceOrderLock = (workspace, orderId, work) => originalLock(workspace, orderId, async (locked) => {
+      if (locked.crossBorder === undefined) throw new Error('Missing transaction-bound VAT repositories');
+      const bound = locked.crossBorder.decisions;
+      return work({ ...locked, crossBorder: { ...locked.crossBorder, decisions: {
+        ...bound,
+        withOssThresholdLock: async (scopedWorkspace, mode, callback) => bound.withOssThresholdLock(scopedWorkspace, mode, async () => {
+          lockHeld = true;
+          try { return await callback(); } finally { lockHeld = false; }
+        }),
+      } } });
+    });
+    let viesCalls = 0;
+    let entered = () => {};
+    let release = () => {};
+    const enteredSecondVies = new Promise<void>((resolve) => { entered = resolve; });
+    const releaseSecondVies = new Promise<void>((resolve) => { release = resolve; });
+    const validConsultation = {
+      status: 'valid' as const, countryCode: 'DE', vatNumber: '123456789', name: 'Example GmbH', requestIdentifier: 'WAPI1', requestDate: at, checkedAt: at,
+    };
+    dependencies.crossBorder = {
+      settings: createTenantRepository(db), decisions, exchangeRates: { midRateBefore: unexpectedTransport },
+      vies: { checkVatNumber: async () => {
+        viesCalls += 1;
+        if (lockHeld) throw new Error('VIES was called while the OSS lock was held');
+        if (viesCalls === 2) { entered(); await releaseSecondVies; }
+        return validConsultation;
+      } },
+      paymentCountry: { cardCountry: async () => 'DE' },
+    };
+    const running = requestInvoice(staffCtx(tenantId), target.id, dependencies);
+    await enteredSecondVies;
+    await expect(decisions.withOssThresholdLock(tenantId, 'live', async () => true)).resolves.toBe(true);
+    release();
+    expect(await running).toMatchObject({ ok: true, value: { status: 'queued' } });
+    expect(viesCalls).toBe(2);
+  });
+
   it('serializes iFirma issuance against concurrent invoicing source switches without deadlocks or mixed credentials', async () => {
     const workspaceId = 'ifirma-race';
     await db.insert(tenants).values({

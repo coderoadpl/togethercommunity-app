@@ -450,9 +450,11 @@ observed, so unavailable names rotate through the bounded batch. Live pending
 checks retain their separate twenty-second budget. Expired rows are excluded
 before ranking live pending checks; crossing a deadline during a live check
 causes no extra deletion. Each locked expiry decision uses one timestamp for
-both its final proof check and deletion eligibility. A successful proof ends
-that expiry path without requesting deletion locks. A failure on one row does
-not stop the remaining work. An owner check can also
+its final proof check, recorded ownership evidence and deletion eligibility.
+A successful proof ends that expiry path without requesting deletion locks.
+Expected provider failures are counted without stopping the remaining names;
+infrastructure and programming rejections propagate to the shared server error
+boundary instead of returning a successful run summary. An owner check can also
 expire its requested row. Until cleanup, an overdue row may remain listed; a new
 add can reclaim it subject to the final ownership check above. Addresses shows
 up to six names only while expiry is their latest lifecycle event in this
@@ -461,6 +463,8 @@ is possible with all six slots occupied. Six expired entries still prevent addin
 a different hostname until cleanup frees a slot; the renewal allowance applies
 only to the same expired hostname. A new DNS attachment has a fresh id,
 token and checklist. Refusals reveal neither another workspace nor its deadline.
+An expected final-observation failure on another workspace's reservation retains
+the ordinary held-name conflict rather than exposing the provider failure.
 
 This policy bounds one attachment, not reservations across its manual removal
 and re-addition by the same workspace. A new attachment starts a new period.
@@ -994,6 +998,12 @@ four hosting-provider settings (`DOMAIN_PROVISIONER_TOKEN`,
 | `DOMAIN_PROVISIONER_PROJECT_ID` | The project the domains attach to. Required together with the token. |
 | `DOMAIN_PROVISIONER_TEAM_ID` | Set when the project lives in a team. |
 | `DOMAIN_PROVISIONER_GIT_BRANCH` | Legacy Vercel-mode deployments only: routes attached domains at a branch deployment (for example `staging` on legacy Vercel staging). Leave unset in DNS or manual mode on Kubernetes. |
+
+Changing `DOMAIN_PROVISIONER_GIT_BRANCH` does not retarget existing provider
+attachments. Ordinary status reads and reuse require the configured branch;
+a different branch remains unavailable and its ownership observation defers
+expiry. Changing this setting requires a separately planned migration of the
+provider attachments, not just a configuration edit.
 
 These keys deliberately avoid the `VERCEL_` prefix: the platform injects its own
 `VERCEL_*` system variables (including a project id) into every deployment, and

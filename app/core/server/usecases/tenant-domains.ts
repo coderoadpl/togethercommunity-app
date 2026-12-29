@@ -329,8 +329,7 @@ const preserveOverdueOwnership = async (
   const proved = row.provider === 'dns' ? observed.value.dnsProof?.ownership === true
     : observed.value.verified && (!observed.value.misconfigured || (row.verification.length > 0 && observed.value.verification.length === 0));
   if (proved) {
-    const now = deps.clock.nowIso();
-    await deps.tenantDomains.patch(row.tenantId, row.id, { ownershipVerifiedAt: now, lastCheckedAt: now },
+    await deps.tenantDomains.patch(row.tenantId, row.id, { ownershipVerifiedAt: at, lastCheckedAt: at },
       row.provider === 'dns' && row.ownershipToken !== null ? { provider: 'dns', ownershipToken: row.ownershipToken } : undefined);
   }
   return ok(proved);
@@ -412,7 +411,7 @@ const addTenantDomainUnderLock = async (
   const at = deps.clock.nowIso();
   if (previous !== null) {
     const proof = await preserveOverdueOwnership(previous, deps, at);
-    if (!proof.ok) return proof;
+    if (!proof.ok) return previous.tenantId === tenant.value ? proof : err(appError('conflict', DOMAIN_UNAVAILABLE));
   }
   const current = previous === null ? null : await deps.tenantDomains.findAnyByDomain(domain);
   const heldUntil = current === null ? null : pendingCustomDomainExpiresAt(current);
@@ -792,17 +791,12 @@ export const runTenantDomainChecks = async (
   const expired = await deps.tenantDomains.listExpiredPending(deps.clock.nowIso(), TENANT_DOMAIN_CHECK_BATCH);
   for (const row of expired) {
     if (Date.parse(deps.clock.nowIso()) - expiryStartedAt + TENANT_DOMAIN_EXPIRY_REFRESH_BUDGET_MS > TENANT_DOMAIN_EXPIRY_BUDGET_MS) break;
-    try {
-      const removed = await expireRequestedDomain(row, deps, TENANT_DOMAIN_EXPIRY_REFRESH_BUDGET_MS);
-      if (!removed.ok) {
-        result.failed += 1;
-        continue;
-      }
-      if (removed.value) invalidateSurfaceOrigins(row.tenantId, deps.surfaceOrigins);
-    } catch {
+    const removed = await expireRequestedDomain(row, deps, TENANT_DOMAIN_EXPIRY_REFRESH_BUDGET_MS);
+    if (!removed.ok) {
       result.failed += 1;
-      deps.logger?.warn('[tenant-domain] An expired reservation could not be cleaned up.');
+      continue;
     }
+    if (removed.value) invalidateSurfaceOrigins(row.tenantId, deps.surfaceOrigins);
   }
   // Manual mode reports no verification at all, so a tick could only learn nothing and
   // then blame correct DNS for the operator flip that is actually missing.
@@ -820,10 +814,7 @@ export const runTenantDomainChecks = async (
     const elapsed = Date.parse(deps.clock.nowIso()) - startedAt;
     if (elapsed + TENANT_DOMAIN_REFRESH_BUDGET_MS > TENANT_DOMAIN_CHECK_TIME_BUDGET_MS) break;
     const deadline = AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS);
-    const refreshed = await refreshTenantDomain(row, deps, null, deadline).catch(() => {
-      deps.logger?.warn('[tenant-domain] A scheduled domain check could not be completed.');
-      return err(appError('unavailable', 'The domain check could not be completed.'));
-    });
+    const refreshed = await refreshTenantDomain(row, deps, null, deadline);
     if (!refreshed.ok && deadline.aborted) break;
     result.checked += 1;
     if (!refreshed.ok) {

@@ -1765,11 +1765,25 @@ describe('pending domain expiry', () => {
     };
     const { deps, rows, events } = harness({ now: boundary, provisioner,
       rows: [pending({ provider: 'dns', ownershipToken: 'existing-token' })] });
-    expect(await addTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: false, error: { code: 'unavailable' } });
+    expect(await addTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
     expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { failed: 1 } });
     expect(rows).toMatchObject([{ id: 'expired', tenantId: 't-globex', ownershipVerifiedAt: null }]);
     expect(events).toEqual([]);
     expect(add).not.toHaveBeenCalled();
+  });
+
+  it('records overdue ownership at the locked decision instant', async () => {
+    let now = boundary;
+    const provisioner = new FakeProvisioner({ provider: 'dns' });
+    vi.spyOn(provisioner, 'verify').mockImplementation(async () => {
+      now = new Date(Date.parse(boundary) + 1000).toISOString();
+      return ok({ verified: false, misconfigured: true, verification: [], records: [],
+        dnsProof: { ownership: true, routing: false, pendingMessage: null } });
+    });
+    const { deps, rows } = harness({ provisioner, clock: { nowIso: () => now },
+      rows: [pending({ provider: 'dns', ownershipToken: 'existing-token' })] });
+    expect(await addTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(rows[0]?.ownershipVerifiedAt).toBe(boundary);
   });
 
   it('finishes pooled budget and routing reads outside the host operation', async () => {
@@ -1954,18 +1968,46 @@ describe('pending domain expiry', () => {
     expect(rows.map((row) => row.id)).toEqual(['later']);
   });
 
-  it('continues the sweep and live checks after one expiry database error', async () => {
-    const { deps, rows } = harness({ now: boundary, rows: [pending(),
+  it('propagates an expiry database rejection without disguising it as a provider result', async () => {
+    const failure = new Error('Synthetic database failure', { cause: new Error('Synthetic connection failure') });
+    const { deps, rows, warnings } = harness({ now: boundary, rows: [pending(),
       pending({ id: 'expired-two', domain: 'other.example.net' }),
       pending({ id: 'fresh', provider: 'vercel', createdAt: boundary, domain: 'fresh.example.net' })] });
-    const repository = deps.tenantDomains;
-    let failed = false;
-    deps.tenantDomains = { ...repository, withHostLock: (name, operation) => {
-      if (!failed) { failed = true; return Promise.reject(new Error('Synthetic database failure')); }
-      return repository.withHostLock(name, operation);
-    } };
-    expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { failed: 1, checked: 1 } });
-    expect(rows.map((row) => row.id)).toEqual(['expired', 'fresh']);
+    deps.tenantDomains.withHostLock = async () => { throw failure; };
+    await expect(runTenantDomainChecks(deps)).rejects.toBe(failure);
+    expect(rows.map((row) => row.id)).toEqual(['expired', 'expired-two', 'fresh']);
+    expect(warnings).toEqual([]);
+  });
+
+  it.each(['status', 'patch', 'markVerified'] as const)('propagates a live %s rejection with its original cause', async (operation) => {
+    const failure = new Error('Synthetic live-check failure', { cause: new Error('Synthetic infrastructure failure') });
+    const provisioner = new FakeProvisioner({ provider: 'vercel',
+      status: { verified: true, misconfigured: operation !== 'markVerified', verification: [TXT_RECORD] } });
+    const { deps, warnings } = harness({ provisioner, now: boundary,
+      rows: [pending({ id: 'fresh', provider: 'vercel', createdAt: boundary })] });
+    if (operation === 'status') vi.spyOn(provisioner, 'status').mockRejectedValue(failure);
+    else if (operation === 'patch') vi.spyOn(deps.tenantDomains, 'patch').mockRejectedValue(failure);
+    else vi.spyOn(deps.tenantDomains, 'markVerified').mockRejectedValue(failure);
+    await expect(runTenantDomainChecks(deps)).rejects.toBe(failure);
+    expect(warnings).toEqual([]);
+  });
+
+  it('continues expiry and live checks after expected provider Result failures', async () => {
+    const observed: string[] = [];
+    const provisioner = new FakeProvisioner({ provider: 'vercel' });
+    vi.spyOn(provisioner, 'status').mockImplementation(async (name) => {
+      observed.push(name);
+      return name === 'healthy.example.net'
+        ? ok({ verified: true, misconfigured: false, verification: [], records: [] })
+        : err(integrationUnavailable('Observation unavailable'));
+    });
+    const { deps, rows } = harness({ provisioner, now: boundary, rows: [pending({ provider: 'vercel' }),
+      pending({ id: 'failed-live', tenantId: 't-acme', domain: 'failed.example.net', provider: 'vercel', createdAt: boundary }),
+      pending({ id: 'healthy', domain: 'healthy.example.net', provider: 'vercel', createdAt: boundary })] });
+    expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { checked: 2, verified: 1, failed: 2 } });
+    expect(observed).toEqual([domain, 'failed.example.net', 'healthy.example.net']);
+    expect(rows.find((row) => row.id === 'expired')?.lastCheckedAt).toBe(boundary);
+    expect(rows.find((row) => row.id === 'healthy')?.verified).toBe(true);
   });
 
 });

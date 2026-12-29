@@ -1,7 +1,7 @@
 import { Alert, Checkbox, FormControl, FormControlLabel, FormLabel, MenuItem, Select, Stack, Typography } from '@mui/material';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { CROSS_BORDER_VAT_DISABLED, registrationImpliesDestinationChoice, type CrossBorderVatSettings, type CrossBorderVatSettingsInput } from '#core/domain/index.js';
+import { CROSS_BORDER_VAT_DISABLED, registrationImpliesDestinationChoice, warsawCalendarDate, type CrossBorderVatSettings, type CrossBorderVatSettingsInput } from '#core/domain/index.js';
 import type { OssThresholdCounter } from '#core/domain/cross-border-vat.js';
 
 import { actions } from '../../../api.js';
@@ -10,7 +10,7 @@ import { localizeError, useLanguage, useTranslations } from '../../../i18n/index
 import { formatPrice } from '../../../lib/format.js';
 import { useInvoiceSettingsSave } from './use-invoice-settings-save.js';
 
-const todayIsoDate = (): string => new Date().toISOString().slice(0, 10);
+const todayIsoDate = (): string => warsawCalendarDate(new Date().toISOString());
 
 const destinationTaxationNotice = (value: OssThresholdCounter, copy: CrossBorderMessages): { severity: 'info' | 'warning'; text: string } => {
   if (!value.ossRegistered && (value.exceeded || value.destinationTaxationChosen)) return { severity: 'warning', text: copy.registrationMissing };
@@ -52,7 +52,10 @@ export const CrossBorderVatSettingsSection = ({ canEdit, stored, outdated = fals
   const counter = useQuery({ ...actions.ossThresholdCounter, enabled: current.enabled });
   const { save: update, saving } = useInvoiceSettingsSave();
   const disabled = !canEdit || saving || outdated;
-  const counterIsCurrent = !saving && !outdated && counter.fetchStatus === 'idle' && !counter.isError;
+  const queryClient = useQueryClient();
+  const counterIsCurrent = !saving && !outdated && !counter.isError && counter.data !== undefined
+    && queryClient.getQueryState(actions.ossThresholdCounter.queryKey)?.isInvalidated !== true;
+  const bindingUnknown = current.enabled && current.destinationTaxationChosen && (!counterIsCurrent || counter.fetchStatus !== 'idle');
   const bindingEnds = counter.data?.destinationChoiceBindingEnds ?? null;
   const bound = current.destinationTaxationChosen && bindingEnds !== null && todayIsoDate() < bindingEnds;
   const save = (edit: CrossBorderVatSettingsInput) => update.mutate({ crossBorderVat: edit });
@@ -61,13 +64,13 @@ export const CrossBorderVatSettingsSection = ({ canEdit, stored, outdated = fals
       <Typography variant="h3" component="h3">{copy.heading}</Typography>
       <Typography variant="body2" color="text.secondary">{copy.intro}</Typography>
       <FormControlLabel
-        control={<Checkbox checked={current.enabled} disabled={disabled || bound} onChange={(event) => save({ enabled: event.target.checked })} />}
+        control={<Checkbox checked={current.enabled} disabled={disabled || (current.enabled && (bound || bindingUnknown))} onChange={(event) => save({ enabled: event.target.checked })} />}
         label={copy.enabled}
       />
       {current.enabled ? (
         <>
           <FormControlLabel
-            control={<Checkbox checked={current.destinationTaxationChosen} disabled={disabled || bound} onChange={(event) => save({ destinationTaxationChosen: event.target.checked })} />}
+            control={<Checkbox checked={current.destinationTaxationChosen} disabled={disabled || bound || bindingUnknown} onChange={(event) => save({ destinationTaxationChosen: event.target.checked })} />}
             label={copy.destinationTaxationChosen}
           />
           {bound && bindingEnds !== null ? <Typography variant="body2" color="text.secondary">{copy.destinationChoiceBinding(bindingEnds)}</Typography> : null}

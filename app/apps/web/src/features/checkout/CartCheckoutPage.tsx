@@ -67,6 +67,7 @@ import { chosenShippingRate, createCheckoutState, geowidgetAccess, lockerRefusal
 import { useLockerCheck, useLockerHold } from './use-locker-check.js';
 import { useInlineCheckoutAttempt } from './use-inline-checkout-attempt.js';
 import { usePaymentRedirect } from './use-payment-redirect.js';
+import { CheckoutSubmissionNotice } from './CheckoutSubmissionNotice.js';
 const LazyInlineStripePayment = lazy(() => import('./InlineStripePayment.js').then(({ InlineStripePayment }) => ({ default: InlineStripePayment })));
 
 type Translations = ReturnType<typeof useTranslations>;
@@ -504,7 +505,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     checkoutSession.mutate(checkoutRequest(), {
       onSuccess: (data) => {
         if (inlineSessionRequestKey.current !== checkoutRequestKey) return;
-        if (data.url !== undefined) paymentRedirect.leaveFor(data.url);
+        if (data.url !== undefined) paymentRedirect.leaveFor(data.url, { freeOrder: data.free === true });
         else setInlineError(null);
       },
       onError: (error) => {
@@ -523,6 +524,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const checkoutRequestKey = JSON.stringify({ offerSnapshot, request: checkoutRequest(), currency, prices: readyItems.map(({ unitCents, product }) => [unitCents, product.prices]), payableCents, testEnabled, stripeConfigured, publishableKey, changingMode: testSession.isPending });
   const inlineSessionMatches = checkoutSession.data?.clientSecret !== undefined && inlineSessionRequestKey.current === checkoutRequestKey;
   const inlineClientSecret = inlineSessionMatches ? checkoutSession.data?.clientSecret : undefined;
+  const resumePaymentUrl = inlineSessionRequestKey.current === checkoutRequestKey ? paymentRedirect.hostedUrl : null;
   useLayoutEffect(() => {
     if (inline.confirming || inlineSessionRequestKey.current === null || inlineSessionRequestKey.current === checkoutRequestKey) return;
     inlineSessionRequestKey.current = null;
@@ -568,6 +570,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const failedOffer = cartSources.find((source) => source.isError && !(source.error instanceof ApiError && source.error.appError.code === 'not_found'));
   const socialLinks = tenant?.socialLinks ?? [];
   const socialFooter = socialLinks.length > 0 ? <TenantSocialLinks links={socialLinks} /> : undefined;
+
+  if (paymentRedirect.submittedUrl !== null) return <CheckoutSubmissionNotice url={paymentRedirect.submittedUrl} footer={socialFooter} />;
 
   if (loading) {
     return (
@@ -642,12 +646,16 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const payDisabled = !checkoutReady || lockerHold.holding;
   const hosted = stripeConfigured && payableCents > 0 && allReady && currency !== null;
   const price = currency === null ? '—' : formatPrice(payableCents, currency, language);
-  const payLabel = refreshingOffers ? t.checkout.loading : inlineSessionMatches ? inline.confirming ? t.checkout.payPending : t.checkout.payIdle({ price }) : inlineAvailable && checkoutSession.isPending ? t.checkout.inlineLoading : currency === null ? t.checkout.cartPay : payableCents === 0
+  const payLabel = refreshingOffers ? t.checkout.loading : resumePaymentUrl !== null ? t.checkout.continuePayment : inlineSessionMatches ? inline.confirming ? t.checkout.payPending : t.checkout.payIdle({ price }) : inlineAvailable && checkoutSession.isPending ? t.checkout.inlineLoading : currency === null ? t.checkout.cartPay : payableCents === 0
     ? pending ? t.checkout.freePending : t.checkout.freeIdle({ price })
     : pending ? t.checkout.payPending : hosted ? t.checkout.goToPayment({ price }) : t.checkout.payIdle({ price });
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (payDisabled || !offersStillCurrent()) return;
+    if (resumePaymentUrl !== null) {
+      paymentRedirect.leaveFor(resumePaymentUrl);
+      return;
+    }
     if (inlineSessionMatches) {
       if (inlineConfirm.current === null) setInlineError(t.checkout.inlineLoading);
       else void inlineConfirm.current();

@@ -1954,6 +1954,57 @@ describe('checkout personalisation', () => {
   });
 });
 
+it.each(['single', 'cart', 'sales-link', 'subscription', 'direct-sales-link'] as const)(
+  'known defect: leaves two unbound hosted sessions payable for repeated %s submissions', async (kind) => {
+    const h = await directCheckout();
+    const checkoutProductId = kind === 'cart' ? '00000000-0000-4000-8000-000000000001' : product.id;
+    if (kind === 'cart') {
+      const first = h.products[0];
+      if (first === undefined) throw new Error('Missing product fixture');
+      h.products[0] = { ...first, id: checkoutProductId };
+    }
+    let nextId = 0;
+    h.deps.ids = { nextId: () => `checkout-record-${String(++nextId)}` };
+    h.deps.prices.findById = async () => recurringPrice;
+    const open = new Set<string>();
+    const create = vi.spyOn(h.deps.payment, 'createCheckoutSession').mockImplementation(async () => {
+      const sessionId = `cs_live_example_${String(open.size + 1)}`;
+      open.add(sessionId);
+      return ok({ sessionId, url: `https://checkout.example.test/${sessionId}` });
+    });
+    const expire = vi.spyOn(h.deps.payment, 'expireCheckoutSession').mockImplementation(async ({ sessionId }) => {
+      open.delete(sessionId);
+      return ok({ expired: true });
+    });
+    const { createCheckoutSession, startCheckoutSession } = await import('./checkout.js');
+    const { validateCartSelection } = await import('./checkout-cart.js');
+    const input = {
+      productId: checkoutProductId, email: 'buyer@example.test',
+      ...(kind === 'subscription' ? { priceId: recurringPrice.id } : {}),
+      ...(kind === 'sales-link' ? { salesLinkSlug: h.link.slug } : {}),
+    };
+    const start = async () => {
+      if (kind === 'direct-sales-link') return h.start();
+      if (kind !== 'cart') return createCheckoutSession(tenant, 'https://workspace.example.test', input, h.deps);
+      const selection = await validateCartSelection(tenant.id, { lines: [{ productId: checkoutProductId, quantity: 1 }], email: input.email }, h.deps);
+      if (!selection.ok) return selection;
+      return startCheckoutSession(tenant, 'https://workspace.example.test', input, selection.value, h.deps);
+    };
+
+    expect(await start()).toMatchObject({ ok: true });
+    expect(await start()).toMatchObject({ ok: true });
+
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(expire).not.toHaveBeenCalled();
+    expect(open).toEqual(new Set(['cs_live_example_1', 'cs_live_example_2']));
+    expect(h.snapshots.map((snapshot) => snapshot.providerSessionId)).toEqual([...open]);
+    for (const [request] of create.mock.calls) {
+      expect(request).not.toHaveProperty('inlineAttempt');
+      expect(request).not.toHaveProperty('idempotencyKey');
+    }
+  },
+);
+
 const withElements = (deps: CheckoutDeps) => {
   deps.stripeElementsEnabled = true;
   deps.secretCrypto = {

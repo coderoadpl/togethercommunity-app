@@ -14,7 +14,7 @@ import {
   Stack,
   Typography,
 } from '@mui/material';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import type {
   ExemptionBasisKind,
@@ -94,11 +94,9 @@ const KsefCredentialsPointer = () => {
 
 export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
-  const queryClient = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
-  const { save: updateSettings, saving } = useInvoiceSettingsSave();
-  const rereading = settings.fetchStatus !== 'idle' && queryClient.getQueryState(actions.tenantSettings.queryKey)?.isInvalidated === true;
-  const settingsAreCurrent = settings.isSuccess && !rereading;
+  const { save: updateSettings, saving, settingsReadRequired } = useInvoiceSettingsSave();
+  const settingsAreCurrent = settings.isSuccess && !settingsReadRequired;
   const disabled = !canEdit || !settingsAreCurrent || saving;
   const enabled = settings.data?.settings.autoIssueInvoices ?? false;
   const scope = settings.data?.settings.autoIssueInvoiceScope ?? 'b2b_only';

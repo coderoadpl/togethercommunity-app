@@ -377,7 +377,8 @@ Use the owner-controlled deployment path to opt in:
 2. Generate `DOMAIN_CHECK_SECRET` with `openssl rand -hex 32` and set that field
    on the existing `together-app-env` item in the secret store. Reconcile the
    opt-in overlay with the same `SECRETS_GENERATION` convention as the main
-   secrets overlay. Wait for the `together-domain-check-env` Secret to sync.
+   secrets overlay; this triggers pickup without waiting for the daily refresh.
+   Confirm the `together-domain-check-env` Secret syncs.
    The signer key is optional at the app's Secret reference, but DNS mode
    refuses to boot without it. It is not part of the shared app Secret,
    CronJob credentials or migration credentials.

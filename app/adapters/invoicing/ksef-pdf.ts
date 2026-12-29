@@ -6,11 +6,11 @@ import type { KsefInvoicePdf } from '#core/server/index.js';
 
 const decodeXml = (value: string): string =>
   value
-    .replaceAll('&amp;', '&')
     .replaceAll('&lt;', '<')
     .replaceAll('&gt;', '>')
     .replaceAll('&quot;', '"')
-    .replaceAll('&apos;', "'");
+    .replaceAll('&apos;', "'")
+    .replaceAll('&amp;', '&');
 
 const section = (xml: string, tag: string): string =>
   new RegExp(`<${tag}>[\\s\\S]*?</${tag}>`, 'u').exec(xml)?.[0] ?? '';

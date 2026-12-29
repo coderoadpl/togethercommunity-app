@@ -154,6 +154,32 @@ describe('KSeF invoice PDF', () => {
     expect(createHash('sha256').update(bytes).digest('hex')).toBe('071a59ab0e7aa8cc0a676f4cd48fa827a3822462479db254bdad8bdc1424b94e');
   });
 
+  it('decodes XML entities once so literal entity sequences round-trip verbatim', () => {
+    const encodedXml = renderFa3Invoice({
+      invoiceNumber: 'FV/2026/000004',
+      issueDate: '2026-07-28',
+      generatedAt: '2026-07-28T09:00:00.000Z',
+      seller: {
+        nip: '5555555555',
+        name: 'A & B <C> "D" \'E\'',
+        addressLine: '1 Simple St, 00-001 Warsaw',
+      },
+      buyer: {
+        nip: '1111111111',
+        name: 'Buyer &amp; Co',
+        addressLine: '2 Long St, 30-001 Krakow',
+      },
+      productName: '&lt; &gt; &quot; &apos; &amp;',
+      grossAmountCents: 12300,
+      discountCents: 0,
+      vat: { kind: 'rate', percent: 23 },
+    });
+    const lines = pdfText(encodedXml).map(({ text }) => text);
+    expect(lines).toContain('A & B <C> "D" \'E\'');
+    expect(lines).toContain('Buyer &amp; Co');
+    expect(lines).toContain('&lt; &gt; &quot; &apos; &amp;');
+  });
+
   it('wraps a 100-character row at word boundaries without losing text or overlapping following content', () => {
     const fragment = 'Advanced course for new engineers';
     const name = `${fragment} ${fragment} ${fragment.slice(0, -1)}`;

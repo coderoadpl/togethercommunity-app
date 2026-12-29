@@ -306,8 +306,22 @@ transaction's level.
   serializes on the tenant-scoped order row with `FOR UPDATE`. The billing
   correction and its audit event commit together, before or after an invoice
   claim, never during it. KSeF number allocation, held-row update, frozen
-  artifact, lifecycle event, and dispatcher job commit together. The iFirma
-  claim commits before the provider call.
+  artifact, lifecycle event, and dispatcher job commit together. The locked
+  context also supplies transaction-bound VAT-decision and workspace-settings
+  repositories. KSeF issuing and sending use those bindings for their final
+  exposure check and `OrderVatDecisionRepository.withOssThresholdLock`.
+  The order row is locked before the workspace/mode advisory lock, matching
+  `decide`. The exposure read, number allocation and `createFrozenKsef` write
+  use the same physical connection and outer `READ COMMITTED` transaction;
+  nested transaction calls are savepoints, not additional pool checkouts.
+  The advisory lock stays held through the outer commit or rollback. The
+  final check re-reads the stored decision, current settings, destination-choice
+  coverage and OSS exposure; any changed eligibility refuses the freeze and
+  requires a retry. Disabled-handling VIES consultation happens before
+  `withInvoiceOrderLock`; no VIES call runs while the order or workspace/mode lock
+  is held. VIES remains an external read, not a transactional
+  write, and the lock does not serialize changes to the workspace settings. The
+  iFirma claim commits before the provider call.
 - Coupons: `CouponManagementRepository.create`,
   `CouponManagementRepository.archive`, and
   `CouponRedemptionRepository.createOrderAndClaim` keep coupon projections,
@@ -330,9 +344,23 @@ transaction's level.
 - One-stop-shop threshold: `OrderVatDecisionRepository.decide` locks the order
   row with `FOR UPDATE`, takes the advisory lock of the workspace and payment
   mode (`oss-threshold:<tenantId>:<mode>`), and only then reads the stored
-  decision and the threshold totals. It runs at an explicit `READ COMMITTED`,
-  so the totals include the sale of a decision it waited for. The decision row
-  commits in the same transaction.
+  decision and, for an outcome, the threshold totals. The election-reservation
+  path passes `readThresholdTotals: false` and skips the totals read; it returns
+  independent empty totals to the callback. It runs at an explicit
+  `READ COMMITTED`, so an outcome's totals include the sale of a decision it
+  waited for. The decision row commits in the same transaction.
+  `OrderVatDecisionRepository.withOssThresholdLock` states `READ COMMITTED`
+  and takes that same advisory lock while it awaits caller-supplied work. It
+  does not take an order lock itself. In KSeF issuing it is called through the
+  repository bound to `withInvoiceOrderLock`, after the order lock; its
+  transaction is a savepoint of that invoice transaction. The final exposure
+  read and frozen-invoice write therefore use the existing invoice connection,
+  rather than separate pool connections. Standalone use opens its own
+  transaction and does not automatically rebind a caller's other repositories;
+  it cannot make writes through those other connections part of its commit.
+  Its serialization covers `decide` reservations and outcomes in the same
+  workspace and mode, not other modes, workspaces, settings writers or external
+  VIES responses.
 - Moderation: `PostReportRepository.open`, `PostReportRepository.resolve`,
   `PostReportRepository.resolveAllForPost`, and `MemberRepository.setBanned`
   keep moderation projections and events consistent.
@@ -1020,6 +1048,8 @@ the code and is not complete:
   `OrganizationFurgonetkaSettingsStore.read`, `rotateOrganizationWebhook` and
   `sanitizeFurgonetkaConnections`;
 - invoices: `InvoiceRepository.withInvoiceOrderLock`,
+  `OrderVatDecisionRepository.decide`,
+  `OrderVatDecisionRepository.withOssThresholdLock`,
   `KsefNumberRepository.allocate`, and the `claimDue` methods of
   `KsefSubmissionJobRepository` and `AutoInvoiceJobRepository`;
 - accounts: `ImpersonationSessionRepository.open`,
@@ -1897,16 +1927,25 @@ survives in the back-forward cache. A new press after return may start checkout;
 the old lookup alone cannot. These are browser continuation guards, not
 server-side request deduplication or cancellation of a session already started.
 
-Returning with browser Back releases the checkout submission guard, including
-a free order. Identical repeated free single-product and cart requests, even
-with the same `inlineAttemptId`, currently create distinct consent captures,
-checkout snapshots, free fulfilment event IDs and orders. Free fulfilment is
-idempotent for a stored event ID, not for the browser attempt. The paid attempt
-repository advances its generation on each claim and fences provider sessions;
-its provider-only fields do not persist a free request's original result.
-There is no durable binding from a browser attempt to its original free result.
+A persisted browser return releases the paid hosted checkout submission guard.
+A free checkout accepted with `free: true` instead keeps its original status
+address for the page's lifetime and shows a submitted notice without a payable
+form, including after a persisted return. Stopped hosted navigation offers the
+same returned URL without a second checkout request. These are browser guards,
+not durable request bindings; they do not deduplicate reloads, tabs or API calls.
+
+Identical repeated free single-product and cart requests, even with the same
+`inlineAttemptId`, currently create distinct consent captures, checkout
+snapshots, free fulfilment event IDs and orders. Free fulfilment is idempotent
+for a stored event ID, not for the browser attempt. The paid attempt repository
+advances its generation on each claim and fences provider sessions; its
+provider-only fields do not persist a free request's original result. No
+migration or free-attempt result binding is added, so that limitation remains.
 Giving only the event a deterministic ID would not make the earlier consent,
-coupon and stock-reservation preparation idempotent.
+coupon and stock-reservation preparation idempotent. Ordinary hosted requests
+without an attempt can also leave two payable sessions. The
+[server-owned hosted attempt protocol](hosted-checkout-attempts.md) is a
+schema-dependent proposal, not an implemented duplicate-charge safeguard.
 
 ## Sales links and order lines
 

@@ -209,10 +209,19 @@ describe('K3s release workflows', () => {
     expect(smoke).not.toContain('rollback-production');
   });
 
-  it('runs every PostgreSQL migration job on and verifies PostgreSQL 17', () => {
+  it('verifies PostgreSQL 17 for migration services and records the self-host Compose exception', () => {
     const ci = z.object({ jobs: z.record(workflowJobSchema) }).parse(parse(read(repo, '.github/workflows/ci.yml')));
     const postgresJobs = Object.entries(ci.jobs).filter(([, job]) => job.steps.some((step) => step.name === 'Start service container: postgres'));
     expect(postgresJobs.map(([name]) => name).sort()).toEqual(['check', 'e2e', 'smoke']);
+    const quickstart = ci.jobs['smoke']?.steps.find((step) => step.run === 'pnpm run quickstart:probe');
+    expect(quickstart).toBeDefined();
+    const compose = z.object({ services: z.object({ postgres: z.object({ image: z.string() }) }) })
+      .parse(parse(read(app, 'docker-compose.yml')));
+    expect(compose.services.postgres.image).toMatch(/^public\.ecr\.aws\/docker\/library\/postgres:16-bookworm@sha256:[a-f0-9]{64}$/u);
+    const probe = read(app, 'scripts/quickstart-probe.ts');
+    expect(probe).toContain("['up', '-d']");
+    expect(read(app, 'docker-entrypoint.sh')).toContain('migrate');
+    expect(read(app, 'docs/migration-release-classes.md')).toContain('The self-host quickstart probe is an explicit exception');
     for (const [, job] of postgresJobs) {
       const service = job.steps.find((step) => step.name === 'Start service container: postgres');
       expect(service?.with?.image).toMatch(/^public\.ecr\.aws\/docker\/library\/postgres:17@sha256:[a-f0-9]{64}$/u);
@@ -370,11 +379,11 @@ describe('K3s release workflows', () => {
 });
 
 describe('K3s release artifacts', () => {
-  it('orders journal migrations, defaults missing classes, skips extra declarations, and normalizes invalid classes', () => {
+  it('preserves journal order, defaults missing classes, skips extra declarations, and normalizes invalid classes', () => {
     expect(migrationManifest({ entries: [
-      { idx: 2, tag: '0002_later' },
       { idx: 0, tag: '0000_first' },
       { idx: 1, tag: '0001_invalid' },
+      { idx: 2, tag: '0002_later' },
     ] }, {
       '0000_first.sql': { class: 'alone' },
       '0001_invalid.sql': { class: 'unsafe' },

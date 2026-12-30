@@ -1,4 +1,4 @@
-import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -14,25 +14,26 @@ export const migrationManifest = (journal, declarations) => {
   const declarationMap = typeof declarations === 'object' && declarations !== null && !Array.isArray(declarations)
     ? declarations
     : {};
-  return journal.entries
-    .map((entry) => {
-      if (typeof entry !== 'object' || entry === null || !Number.isSafeInteger(entry.idx) || entry.idx < 0 || typeof entry.tag !== 'string') {
-        throw new Error('Migration journal entry has an invalid shape');
-      }
-      const declared = declarationMap[`${entry.tag}.sql`];
-      const declaredClass = typeof declared === 'object' && declared !== null && 'class' in declared
-        ? declared.class
-        : undefined;
-      return {
-        idx: entry.idx,
-        tag: entry.tag,
-        class: typeof declaredClass === 'string' && releaseClasses.has(declaredClass)
-          ? declaredClass
-          : 'unknown-needs-review',
-      };
-    })
-    .sort((left, right) => left.idx - right.idx)
-    .map(({ tag, class: migrationClass }) => ({ tag, class: migrationClass }));
+  if (journal.entries.length === 0) throw new Error('Migration journal must not be empty');
+  const tags = new Set();
+  return journal.entries.map((entry, index) => {
+    if (typeof entry !== 'object' || entry === null || typeof entry.tag !== 'string' || entry.tag.length === 0) {
+      throw new Error('Migration journal entry has an invalid shape');
+    }
+    if (entry.idx !== index) throw new Error('Migration journal idx must match its array position');
+    if (tags.has(entry.tag)) throw new Error('Migration journal contains a duplicate tag');
+    tags.add(entry.tag);
+    const declared = declarationMap[`${entry.tag}.sql`];
+    const declaredClass = typeof declared === 'object' && declared !== null && 'class' in declared
+      ? declared.class
+      : undefined;
+    return {
+      tag: entry.tag,
+      class: typeof declaredClass === 'string' && releaseClasses.has(declaredClass)
+        ? declaredClass
+        : 'unknown-needs-review',
+    };
+  });
 };
 
 const buildRelease = ({ target, app, edge, backup, commit, sequence, edgeMode = 'default' }) => {
@@ -72,7 +73,7 @@ const buildRelease = ({ target, app, edge, backup, commit, sequence, edgeMode = 
   }, null, 2) + '\n');
 };
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const [, , target, app, edge, commit, sequence, edgeMode = 'default', backup] = process.argv;
   if (process.argv.length !== 9) {
     throw new Error('Usage: node deploy/build-release.mjs <new-output> <app-digest> <edge-digest> <commit> <release-sequence> <default|wildcard> <backup-digest>');

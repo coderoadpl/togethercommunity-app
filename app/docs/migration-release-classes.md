@@ -19,8 +19,9 @@ planning; the application repository does not calculate an overall release class
 `backupDigest` (`sha256:` followed by 64 lowercase hexadecimal digits, excluding
 the zero placeholder) and `migrations`. Future format changes must be additive.
 Each migration contains only its journal `tag` (without `.sql`) and `class`.
-The manifest includes the entire journal, sorted by `idx`, rather than the
-set difference from another release. Extra declarations without journal entries
+The manifest includes the entire journal in its array order, rather than the
+set difference from another release. A nonempty journal must have distinct tags
+and each `idx` must equal its array position; malformed journals stop the build. Extra declarations without journal entries
 are omitted. Missing declarations and invalid class values both become
 `unknown-needs-review`: a package for a planned maintenance window can still
 be signed without passing through an unrecognized classification string.
@@ -28,19 +29,33 @@ The separate migration release lint continues to reject missing or invalid
 class declarations in pull requests.
 
 The production workflow builds the app and manifest from the same checkout.
-Before signing, it runs Node without network access in the app image addressed
-by its published digest, checks that the baked `APP_COMMIT_SHA` equals
-`GITHUB_SHA`, and reads `/app/drizzle/meta/_journal.json`. It compares both the
-migration count and the ordered tags against the manifest. This proves that
+Before signing, it runs Node without network access, capabilities, privilege
+escalation, or a writable root filesystem in the app image addressed by its
+published digest. It checks that the baked `APP_COMMIT_SHA` equals `GITHUB_SHA`
+and reads both the journal and release class declarations from `/app/drizzle`.
+It compares the complete ordered tag–class pairs against the manifest, using
+the same normalization rules for missing or invalid classes and never sorting
+either side. This proves that
 the package covers the same journal as that exact image; its count also equals
 that image's `/api/health` `expectedMigrations`, which uses the journal length.
 It does not prove that a database has applied those migrations or that the old
 application is compatible with the new schema.
 
-CI migration jobs (`check`, `smoke`, and every `e2e` matrix entry) use a pinned
-PostgreSQL 17 image. After the service container becomes healthy and before
+The primary CI migration services (`check`, `smoke`, and every `e2e` matrix
+entry) use a pinned PostgreSQL 17 image. After the service container becomes healthy and before
 migrations, each job queries `SHOW server_version_num` using `psql` inside that
 container and fails unless the value is within 170000–179999.
+The `check` job sets `MIGRATION_TEST_PG_CONTAINER=postgres` so migration dump
+and restore tests use that container's PostgreSQL tools instead of the runner's
+possibly older clients. Temporary databases for local PoC, subscription, and
+marketing E2E scripts also use PostgreSQL 17.
+
+The self-host quickstart probe is an explicit exception: the `smoke` job also
+runs `quickstart:probe`, which starts `docker-compose.yml` and applies migrations
+using its pinned PostgreSQL 16 image. That probe tests the supported self-host
+configuration; it does not use or inherit the primary service's version check.
+Both that Compose file and `docker-compose.dev.yml` keep their existing major
+versions because their persistent volumes require a separate upgrade decision.
 
 ## Classes
 

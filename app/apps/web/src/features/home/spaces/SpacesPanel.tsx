@@ -15,7 +15,7 @@ import { localizePanelError, useLanguage, useTranslations, type Messages } from 
 import { useSurfaceLink } from '../../../host-surfaces.js';
 import { formatRelativeTime } from '../../../lib/format.js';
 import { DashboardCard, DashboardCardLink, DataValue, ModerationItem, SpaceIdentity, StatusPill, StudioTableFrame, VisuallyHidden } from '../../../theme.js';
-import { ActionGlyph, ActionIcon } from '../studio-action-icons.js';
+import { ActionIcon } from '../studio-action-icons.js';
 
 type SpaceFilter = 'all' | 'active' | 'archived';
 
@@ -60,7 +60,7 @@ const SpaceRow = ({ space, productTitles }: { space: StaffSpace; productTitles: 
   return (
     <tr data-testid="space-row">
       <td>
-        <SpaceIdentity>
+        <SpaceIdentity seed={space.name}>
           <span className="SpaceIdentity-cover" aria-hidden>{space.name.trim().charAt(0).toUpperCase()}</span>
           <span className="SpaceIdentity-text">
             <Link className="SpaceIdentity-name" to="/panel/spaces/$spaceId" params={{ spaceId: space.id }} data-testid={`space-manage-${space.id}`}>
@@ -144,7 +144,7 @@ const ModerationCard = () => {
         <div className="DashboardCard-body">
           {items.map((item) => (
             <ModerationItem key={item.report.id}>
-              <span className="ModerationItem-icon"><ActionGlyph name="flag" /></span>
+              <span className="ModerationItem-icon"><ActionIcon name="flag" /></span>
               <span className="ModerationItem-text">
                 <span className="ModerationItem-reason">{reasonLabel(item.report.reason, t)}</span>
                 <span className="ModerationItem-where">

@@ -202,6 +202,7 @@
   "apps/server/src/change-proposal-file-routes.test.ts",
   "apps/server/src/change-proposal-image-routes.test.ts",
   "apps/server/src/change-proposal-panel.test.ts",
+  "apps/server/src/checkout-configured-price.test.ts",
   "apps/server/src/composition.test.ts",
   "apps/server/src/create-auth.trusted-origins.test.ts",
   "apps/server/src/dns-tenant-domains.integration.test.ts",

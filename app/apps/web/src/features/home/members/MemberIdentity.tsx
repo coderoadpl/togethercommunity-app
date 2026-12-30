@@ -11,10 +11,8 @@ const initials = (member: MemberName): string => {
   return letters.join('').toLocaleUpperCase();
 };
 
-const hue = (memberId: string): number => [...memberId].reduce((sum, char) => sum + char.charCodeAt(0), 0);
-
 export const MemberAvatar = ({ member, large = false }: { member: MemberName; large?: boolean }) => (
-  <InitialsAvatar hue={hue(member.id)} large={large} aria-hidden>{initials(member)}</InitialsAvatar>
+  <InitialsAvatar seed={member.email.toLowerCase()} large={large} aria-hidden>{initials(member)}</InitialsAvatar>
 );
 
 const memberStatus = (t: Messages, member: MemberWithProductIds): { label: string; tone: StatusTone; testId?: string } => {

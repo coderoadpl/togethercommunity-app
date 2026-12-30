@@ -2,7 +2,7 @@ import type { ElementType } from 'react';
 import { Accordion, Alert, Backdrop, Badge, Box, Breadcrumbs, Button, ButtonBase, Chip, Dialog, DialogActions, DialogTitle, Drawer, IconButton, LinearProgress, Link, List, ListItem, ListItemButton, ListItemText, MenuItem, OutlinedInput, Paper, Popover, Stack, SvgIcon, TableCell, TableContainer, Tabs, TextField, Typography } from '@mui/material';
 import { alpha, createTheme, darken, lighten, styled, type CSSObject, type Theme, type TypographyVariantsOptions } from '@mui/material/styles';
 
-import { accentOnSurface, type AccentGradient } from './theme-branding.js';
+import { accentGradient, accentOnSurface, deterministicAccent, type AccentGradient } from './theme-branding.js';
 
 import { progressTokens } from './theme-progress.js';
 
@@ -31,6 +31,7 @@ const FONT_DISPLAY =
 
 declare module '@mui/material/styles' {
   interface Theme {
+    surface?: ThemeSurface;
     headerRule?: string;
     borderStrong?: string;
     numericFontFamily?: string;
@@ -57,6 +58,7 @@ declare module '@mui/material/styles' {
     accentText?: string;
   }
   interface ThemeOptions {
+    surface?: ThemeSurface;
     headerRule?: string;
     borderStrong?: string;
     numericFontFamily?: string;
@@ -465,6 +467,7 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
     tooltipText: SHADCN_TOOLTIP_TEXT,
   } = tokens;
   return createTheme({
+    surface,
     headerRule: `1px solid ${SHADCN_BORDER}`,
     borderStrong: SHADCN_BORDER_STRONG,
     focusRing: member ? accentOnSurface(SHADCN_RING, SHADCN_BG) : scheme === 'dark' ? SHADCN_RING : SHADCN_EMBER_ACTIVE,
@@ -5639,12 +5642,10 @@ export const SalesCardLine = styled('div')({ display: 'flex', alignItems: 'basel
 export const SalesCardSummary = styled('span')({ ...ellipsis, minWidth: 0, flex: 1 });
 export const SalesCardMember = styled(SalesCardControl)({ minWidth: 0, '& > span': { whiteSpace: 'nowrap', overflowWrap: 'normal' } });
 
-const AVATAR_HUES = ['#2563EB', '#16A34A', '#D97706', '#DB2777', '#7C3AED', '#0891B2'] as const;
-
 export const InitialsAvatar = styled('span', {
-  shouldForwardProp: (prop) => prop !== 'hue' && prop !== 'large',
-})<{ hue: number; large?: boolean }>(({ theme, hue, large }) => {
-  const base = AVATAR_HUES[Math.abs(hue) % AVATAR_HUES.length] ?? AVATAR_HUES[0];
+  shouldForwardProp: (prop) => prop !== 'seed' && prop !== 'large',
+})<{ seed: string; large?: boolean }>(({ seed, large }) => {
+  const gradient = accentGradient(deterministicAccent(seed));
   return {
     display: 'inline-grid',
     placeItems: 'center',
@@ -5652,8 +5653,9 @@ export const InitialsAvatar = styled('span', {
     width: large === true ? 48 : 32,
     height: large === true ? 48 : 32,
     borderRadius: '50%',
-    backgroundColor: alpha(base, theme.palette.mode === 'dark' ? 0.28 : 0.14),
-    color: theme.palette.mode === 'dark' ? lighten(base, 0.45) : darken(base, 0.2),
+    backgroundColor: gradient.from,
+    backgroundImage: `linear-gradient(135deg, ${gradient.from}, ${gradient.to})`,
+    color: gradient.ink,
     fontSize: large === true ? '1rem' : '0.75rem',
     fontWeight: 600,
     lineHeight: 1,

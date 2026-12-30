@@ -1,5 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { ThemeProvider } from '@mui/material/styles';
+
+import { createThemeForMode, InitialsAvatar } from '../../theme.js';
 
 import { contrastRatio } from '../../theme-branding.js';
 import { UserAvatar, userAvatarPalette, userInitials } from './UserAvatar.js';
@@ -45,6 +48,30 @@ describe('userAvatarPalette', () => {
 });
 
 describe('UserAvatar', () => {
+  it('shares the Studio gradient across the header and member list while preserving member styling', () => {
+    for (const scheme of ['light', 'dark'] as const) {
+      const { unmount } = render(
+        <ThemeProvider theme={createThemeForMode('shadcn', undefined, scheme, 'studio')}>
+          <UserAvatar name="Ada Lovelace" email="ADA@together.dev" />
+          <InitialsAvatar seed="ada@together.dev" data-testid="list-avatar">AL</InitialsAvatar>
+        </ThemeProvider>,
+      );
+      const header = getComputedStyle(screen.getByTestId('user-avatar'));
+      const list = getComputedStyle(screen.getByTestId('list-avatar'));
+      expect(header.backgroundImage).toContain('linear-gradient');
+      expect(header.backgroundImage).toBe(list.backgroundImage);
+      expect(header.color).toBe(list.color);
+      unmount();
+      const member = render(
+        <ThemeProvider theme={createThemeForMode('shadcn', undefined, scheme, 'member')}>
+          <UserAvatar name="Ada Lovelace" email="ada@together.dev" />
+        </ThemeProvider>,
+      );
+      expect(getComputedStyle(screen.getByTestId('user-avatar')).backgroundImage).not.toContain('gradient');
+      member.unmount();
+    }
+  });
+
   it('renders initials only when no image url is given', () => {
     render(<UserAvatar name="Ada Lovelace" email="ada@together.dev" />);
 

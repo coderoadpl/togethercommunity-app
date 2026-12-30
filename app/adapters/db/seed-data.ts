@@ -1619,17 +1619,20 @@ export const applySeed = async (db: Db): Promise<SeedSummary> => {
   await db
     .insert(productPrices)
     .values(
-      [...oneTimePriceDefs, ...subscriptionPriceDefs].map((price) => ({
-        id: price.id,
-        tenantId: price.tenantId,
-        productId: price.productId,
-        kind: price.kind,
-        interval: price.interval,
-        amountCents: price.amountCents,
-        currency: 'PLN',
-        active: true,
-        createdAt: relativeIso(0),
-      })),
+      [...oneTimePriceDefs, ...subscriptionPriceDefs].map((price) => {
+        nextIso();
+        return {
+          id: price.id,
+          tenantId: price.tenantId,
+          productId: price.productId,
+          kind: price.kind,
+          interval: price.interval,
+          amountCents: price.amountCents,
+          currency: 'PLN',
+          active: true,
+          createdAt: relativeIso(0),
+        };
+      }),
     )
     .onConflictDoNothing();
 

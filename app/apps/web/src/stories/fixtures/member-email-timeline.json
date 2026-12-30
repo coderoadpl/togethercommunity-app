@@ -871,7 +871,7 @@
               "completedLessonCount": 2,
               "courseId": "course-js",
               "courseName": "JavaScript from Scratch",
-              "lastActivityAt": "2026-07-01T12:00:56.000Z",
+              "lastActivityAt": "2026-07-01T12:01:06.000Z",
               "latestCompletedLesson": {
                 "lessonId": "lesson-js-variables-2",
                 "name": "Primitive and complex types"
@@ -886,7 +886,7 @@
               "latestCompletedLesson": null
             }
           ],
-          "lastActivityAt": "2026-07-01T12:00:56.000Z"
+          "lastActivityAt": "2026-07-01T12:01:06.000Z"
         }
       }
     },

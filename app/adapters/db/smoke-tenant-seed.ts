@@ -119,6 +119,7 @@ const seedPurchaseFixtures = async (
     })
     .onConflictDoNothing();
 
+  options.nextIso();
   await db
     .insert(productPrices)
     .values({
@@ -307,6 +308,7 @@ export const applySmokeTenantSeed = async (
       set: { published: sql`excluded.published`, accessItems: sql`excluded.access_items` },
     });
 
+  options.nextIso();
   await db
     .insert(productPrices)
     .values({

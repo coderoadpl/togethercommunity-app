@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { contrastRatio, deriveLightAccent, type TenantBranding } from '#core/domain/index.js';
-import { toHex, accentGradient, accentOnSurface, applyBranding, deriveBrandPalette, deterministicAccent } from './theme-branding.js';
+import { toHex, accentGradient, accentOnSurface, applyBranding, deriveBrandPalette, deterministicAccent, studioAvatarGradient, mix } from './theme-branding.js';
 import { createThemeForMode, MODES } from './theme.js';
 
 const ACCENT = '#0E7490';
@@ -216,5 +216,17 @@ describe('deriveBrandPalette', () => {
     const theme = createThemeForMode('shadcn', undefined, 'dark');
     const branded = applyBranding(theme, branding('#172554'));
     expect(branded.palette.primary).toMatchObject(deriveBrandPalette('#172554', 'dark'));
+  });
+});
+
+
+describe('Studio avatar gradients', () => {
+  it('keeps initials readable across every hue and interpolated stop', () => {
+    for (let hue = 0; hue < 360; hue += 1) {
+      const gradient = studioAvatarGradient(String.fromCodePoint(hue));
+      for (let step = 0; step <= 20; step += 1) {
+        expect(contrastRatio(gradient.ink, mix(gradient.from, gradient.to, step / 20))).toBeGreaterThanOrEqual(AA_MIN);
+      }
+    }
   });
 });

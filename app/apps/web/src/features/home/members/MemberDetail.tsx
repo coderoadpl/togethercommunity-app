@@ -8,7 +8,6 @@ import {
   FormControl,
   FormLabel,
   InputLabel,
-  LinearProgress,
   Link as MuiLink,
   IconButton,
   Menu,
@@ -47,7 +46,7 @@ import { PanelPage, SectionCard, StatusView } from '../../../components/layout/i
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { localizePanelError, useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
 import { formatDate, formatDateTime, formatPrice, formatRelativeTime } from '../../../lib/format.js';
-import { DetailMeta, DetailTitle, EntryDate, GrantsTableFrame, OutlineIcon, RailCard, RailFact, StatusPill } from '../../../theme.js';
+import { DetailMeta, DetailTitle, EntryDate, GrantsTableFrame, OutlineIcon, RailCard, RailFact, StatusPill, StudioProgress } from '../../../theme.js';
 import { MutationError } from '../courses/feedback.js';
 import { EmailSendSummary, sendKindLabel, sourceKindLabel } from '../marketing/EmailSendSummary.js';
 import { MessageMemberButton } from './MessageMemberButton.js';
@@ -125,7 +124,7 @@ const ProgressRailCard = ({ memberId, onDetails }: { memberId: string; onDetails
               <dt>{course.courseName}</dt>
               <dd>{percent}%</dd>
             </RailFact>
-            <LinearProgress variant="determinate" value={percent} aria-label={`${course.courseName} — ${percent}%`} />
+            <StudioProgress variant="determinate" value={percent} aria-label={`${course.courseName} — ${percent}%`} />
           </Stack>
         );
       })}
@@ -408,7 +407,7 @@ const LearningSummary = ({ memberId }: { memberId: string }) => {
                               })}{' '}
                               · {percent}%
                             </Typography>
-                            <LinearProgress
+                            <StudioProgress
                               variant="determinate"
                               value={percent}
                               aria-label={`${course.courseName} — ${percent}%`}

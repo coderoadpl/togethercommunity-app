@@ -2,7 +2,7 @@ import type { ElementType } from 'react';
 import { Accordion, Alert, Backdrop, Badge, Box, Breadcrumbs, Button, ButtonBase, Chip, Dialog, DialogActions, DialogTitle, Drawer, IconButton, LinearProgress, Link, List, ListItem, ListItemButton, ListItemText, MenuItem, OutlinedInput, Paper, Popover, Stack, SvgIcon, TableCell, TableContainer, Tabs, TextField, Typography } from '@mui/material';
 import { alpha, createTheme, darken, lighten, styled, type CSSObject, type Theme, type TypographyVariantsOptions } from '@mui/material/styles';
 
-import { accentGradient, accentOnSurface, deterministicAccent, mix, toHex, type AccentGradient } from './theme-branding.js';
+import { accentOnSurface, mix, toHex, studioAvatarGradient, type AccentGradient } from './theme-branding.js';
 
 import { progressTokens } from './theme-progress.js';
 
@@ -5678,18 +5678,18 @@ export const SalesCardMember = styled(SalesCardControl)({ minWidth: 0, '& > span
 export const InitialsAvatar = styled('span', {
   shouldForwardProp: (prop) => prop !== 'seed' && prop !== 'large',
 })<{ seed: string; large?: boolean }>(({ seed, large }) => {
-  const gradient = accentGradient(deterministicAccent(seed));
+  const gradient = studioAvatarGradient(seed);
   return {
     display: 'inline-grid',
     placeItems: 'center',
     flex: 'none',
-    width: large === true ? 48 : 32,
-    height: large === true ? 48 : 32,
+    width: large === true ? 48 : 24,
+    height: large === true ? 48 : 24,
     borderRadius: '50%',
     backgroundColor: gradient.from,
     backgroundImage: `linear-gradient(135deg, ${gradient.from}, ${gradient.to})`,
     color: gradient.ink,
-    fontSize: large === true ? '1rem' : '0.75rem',
+    fontSize: large === true ? '1rem' : '0.6875rem',
     fontWeight: 600,
     lineHeight: 1,
     letterSpacing: '0.02em',
@@ -6433,7 +6433,7 @@ export const SetupRing = styled('span')(({ theme }) => ({
   },
 }));
 
-export const GettingStartedProgress = styled(LinearProgress)(({ theme }) => ({
+export const StudioProgress = styled(LinearProgress)(({ theme }) => ({
   height: 6,
   borderRadius: 999,
   backgroundColor: theme.palette.action.selected,

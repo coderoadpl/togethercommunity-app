@@ -8,7 +8,7 @@ import type { OnboardingStepId } from '#core/domain/index.js';
 import { actions } from '../../api.js';
 import { StatusView } from '../../components/layout/index.js';
 import { localizeError, useTranslations, type Messages } from '../../i18n/index.js';
-import { ChecklistDoneLabel, DashboardCard, GettingStartedProgress, GettingStartedSteps, VisuallyHidden } from '../../theme.js';
+import { ChecklistDoneLabel, DashboardCard, StudioProgress, GettingStartedSteps, VisuallyHidden } from '../../theme.js';
 
 const CHECK_ICON_PATH = 'M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z';
 const CLOSE_ICON_PATH =
@@ -74,7 +74,7 @@ export const OnboardingChecklist = () => {
         </IconButton>
       </div>
       <div className="DashboardCard-body">
-        <GettingStartedProgress
+        <StudioProgress
           variant="determinate"
           value={steps.length === 0 ? 0 : (done / steps.length) * 100}
           aria-label={t.onboarding.progress({ done, total: steps.length })}

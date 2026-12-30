@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { styled } from '@mui/material/styles';
 
 import { deterministicHue } from '../../lib/hue.js';
-import { accentGradient, deterministicAccent, hslToHex } from '../../theme-branding.js';
+import { studioAvatarGradient, hslToHex } from '../../theme-branding.js';
 
 export type UserAvatarSize = 'sm' | 'md' | 'lg';
 
@@ -42,7 +42,7 @@ const AvatarCircle = styled('span', {
   shouldForwardProp: (prop) => prop !== 'avatarSize' && prop !== 'seed',
 })<{ avatarSize: UserAvatarSize; seed: string }>(({ theme, avatarSize, seed }) => {
   const palette = userAvatarPalette(seed, theme.palette.mode === 'dark' ? 'dark' : 'light');
-  const gradient = theme.surface === 'studio' ? accentGradient(deterministicAccent(seed)) : null;
+  const gradient = theme.surface === 'studio' ? studioAvatarGradient(seed) : null;
   return {
     position: 'relative',
     display: 'flex',

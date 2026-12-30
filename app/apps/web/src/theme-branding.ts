@@ -154,11 +154,13 @@ export const hslToHex = (hue: number, saturation: number, lightness: number): st
 };
 
 /** Same name, same colour, forever — a tenant without an accent still gets a stable cover. */
-export const deterministicAccent = (seed: string): string => {
+const accentHue = (seed: string): number => {
   let hash = 0;
   for (const character of seed) hash = (hash * 31 + (character.codePointAt(0) ?? 0)) % 360;
-  return hslToHex(hash, 0.55, 0.45);
+  return hash;
 };
+
+export const deterministicAccent = (seed: string): string => hslToHex(accentHue(seed), 0.55, 0.45);
 
 export interface AccentGradient {
   from: string;
@@ -184,6 +186,17 @@ export const accentGradient = (accent: string): AccentGradient => {
     to = mix(to, away, 0.08);
   }
   return { from, to, ink };
+};
+
+export const studioAvatarGradient = (seed: string): AccentGradient => {
+  const hue = accentHue(seed);
+  let from = hslToHex(hue, 0.6, 0.7);
+  let to = hslToHex((hue + 40) % 360, 0.55, 0.45);
+  for (let step = 0; step < 24 && Math.min(contrastRatio(DARK_TEXT, from), contrastRatio(DARK_TEXT, to)) < AA_MIN; step += 1) {
+    from = mix(from, '#ffffff', 0.08);
+    to = mix(to, '#ffffff', 0.08);
+  }
+  return { from, to, ink: DARK_TEXT };
 };
 
 /** Focus lands on the page and inside cards, so the ring has to clear both. */

@@ -663,7 +663,7 @@ describe('migration preflight', () => {
     });
   });
 
-  it('preserves the byte-identical default SQL sequence recorded from the previous runner', async () => {
+  it('uses the recorded default SQL sequence', async () => {
     await withDatabase(async (url) => {
       const statements: unknown[][] = [];
       const original: unknown = pg.Client.prototype.query;
@@ -676,5 +676,153 @@ describe('migration preflight', () => {
       const baseline: unknown = JSON.parse(readFileSync('adapters/db/migration-default-statements.json', 'utf8'));
       expect(statements).toEqual(baseline);
     });
+  });
+});
+
+describe('migration lock waits', () => {
+  const invoke = (url: string, sources: readonly Source[], additions: NodeJS.ProcessEnv = {}) => {
+    const root = mkdtempSync(join(tmpdir(), 'migration-lock-cli-'));
+    folders.push(root);
+    symlinkSync(folderOf(sources), join(root, 'drizzle'), 'dir');
+    return spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), join(process.cwd(), 'adapters/db/migrate.ts')], {
+      cwd: root, encoding: 'utf8', timeout: 30_000,
+      env: { PATH: process.env['PATH'], DATABASE_URL: url, APP_ENV: 'test', ...additions },
+    });
+  };
+
+  it.each([false, true])('prints only the fixed fields and keeps the transaction unchanged (earlier statement: %s)', async (earlierStatement) => {
+    await withDatabase(async (url) => {
+      await runMigrations({ connectionString: url, migrationsFolder: folderOf([first]) });
+      const before = await snapshot(url);
+      const alter = {
+        tag: '0001_alter',
+        sql: (earlierStatement ? 'INSERT INTO runner_probe VALUES (42);\n--> statement-breakpoint\n' : '')
+          + 'ALTER TABLE runner_probe ADD COLUMN marker_column integer;',
+      };
+      await withClient(url, async (holder) => {
+        await holder.query('BEGIN');
+        await holder.query('LOCK TABLE runner_probe IN ACCESS SHARE MODE');
+        try {
+          const result = invoke(url, [first, alter]);
+          expect(result.error).toBeUndefined();
+          expect(result.status).toBe(1);
+          expect(result.stderr).toBe('migration=0001_alter class=DatabaseError sqlstate=55P03\n');
+          expect(result.stdout + result.stderr).not.toContain('ALTER TABLE');
+          expect(result.stdout + result.stderr).not.toContain('marker_column');
+          expect(result.stdout).not.toContain('Migrations applied');
+          expect(await snapshot(url)).toEqual(before);
+        } finally { await holder.query('ROLLBACK'); }
+      });
+      const result = invoke(url, [first, alter]);
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(0);
+      expect(result.stderr).toBe('');
+      expect(result.stdout).toContain('Migrations applied (1 new)\n');
+      await withClient(url, async (client) => {
+        expect((await client.query('SELECT marker_column FROM runner_probe')).rows).toHaveLength(earlierStatement ? 1 : 0);
+        expect((await client.query('SELECT * FROM public.__drizzle_migrations')).rows).toHaveLength(2);
+      });
+    });
+  });
+
+  it('accepts a newer journal when no migration options are supplied', async () => {
+    await withDatabase(async (url) => {
+      await runMigrations({ connectionString: url, migrationsFolder: folderOf([first, second]) });
+      const before = await snapshot(url);
+      const result = invoke(url, [first]);
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(0);
+      expect(result.stderr).toBe('');
+      expect(result.stdout).toContain('Migrations applied (0 new)\n');
+      await expect(runMigrations({ connectionString: url, migrationsFolder: folderOf([first]), expectedPending: [] }))
+        .rejects.toThrow('journal row unknown to this release');
+      expect(await snapshot(url)).toEqual(before);
+    });
+  });
+
+  it.each([
+    { name: 'advisory', lock: "SELECT pg_advisory_xact_lock(hashtextextended('together:migrations', 0))" },
+    { name: 'journal', lock: 'LOCK TABLE public.__drizzle_migrations IN ACCESS EXCLUSIVE MODE' },
+    { name: 'schema', lock: 'LOCK TABLE runner_probe IN ACCESS SHARE MODE' },
+  ])('bounds the default $name wait', async ({ lock }) => {
+    await withDatabase(async (url) => {
+      await runMigrations({ connectionString: url, migrationsFolder: folderOf([first]) });
+      const before = await snapshot(url);
+      await withClient(url, async (holder) => {
+        await holder.query('BEGIN');
+        await holder.query(lock);
+        try {
+          const started = performance.now();
+          const failure: unknown = await runMigrations({ connectionString: url,
+            migrationsFolder: folderOf([first, { tag: '0001_alter', sql: 'ALTER TABLE runner_probe ADD COLUMN extra integer;' }]),
+          }).catch((error: unknown) => error);
+          expect(performance.now() - started).toBeGreaterThanOrEqual(4500);
+          expect(performance.now() - started).toBeLessThan(15_000);
+          expect(failure).toBeInstanceOf(pg.DatabaseError);
+          expect(failure).toMatchObject({ code: '55P03' });
+        } finally { await holder.query('ROLLBACK'); }
+      });
+      expect(await snapshot(url)).toEqual(before);
+    });
+  });
+
+  it.each([
+    { name: 'default', lockTimeoutMs: undefined, sessionTimeout: '0', expected: 5000 },
+    { name: 'explicit shorter', lockTimeoutMs: 200, sessionTimeout: '0', expected: 200 },
+    { name: 'explicit longer', lockTimeoutMs: 6000, sessionTimeout: '0', expected: 6000 },
+    { name: 'shorter session default', lockTimeoutMs: undefined, sessionTimeout: '100ms', expected: 100 },
+    { name: 'shorter session explicit', lockTimeoutMs: 6000, sessionTimeout: '100ms', expected: 100 },
+  ])('uses the $name limit without changing another session', async ({ lockTimeoutMs, sessionTimeout, expected }) => {
+    await withDatabase(async (url) => {
+      const target = new URL(url);
+      target.searchParams.set('options', `-c lock_timeout=${sessionTimeout}`);
+      const sources = [first, {
+        tag: '0001_setting',
+        sql: "INSERT INTO runner_probe VALUES ((extract(epoch from current_setting('lock_timeout')::interval) * 1000)::int);",
+      }];
+      const additions: NodeJS.ProcessEnv = lockTimeoutMs === undefined ? {} : { MIGRATION_LOCK_TIMEOUT_MS: String(lockTimeoutMs) };
+      const result = invoke(target.toString(), sources, additions);
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(0);
+      expect(result.stderr).toBe('');
+      await withClient(target.toString(), async (client) => {
+        expect((await client.query('SELECT id FROM runner_probe')).rows).toEqual([{ id: expected }]);
+        expect((await client.query('SHOW lock_timeout')).rows).toEqual([{ lock_timeout: sessionTimeout }]);
+      });
+    });
+  });
+
+  it('reapplies the default at statement and journal boundaries', async () => {
+    await withDatabase(async (url) => {
+      const source = {
+        tag: first.tag,
+        sql: [first.sql, "SET LOCAL lock_timeout = '0';",
+          "INSERT INTO runner_probe VALUES ((extract(epoch from current_setting('lock_timeout')::interval) * 1000)::int);",
+          "SET LOCAL lock_timeout = '0';"].join('\n--> statement-breakpoint\n'),
+      };
+      const original: unknown = pg.Client.prototype.query;
+      if (typeof original !== 'function') throw new Error('Missing pg query');
+      let journalChecked = false;
+      Reflect.set(pg.Client.prototype, 'query', async function checked(this: pg.Client, ...args: unknown[]): Promise<unknown> {
+        if (String(args[0]).startsWith('insert into public.__drizzle_migrations ("hash"')) {
+          await Reflect.apply(original, this, ["DO $$ BEGIN IF current_setting('lock_timeout') <> '5s' THEN RAISE EXCEPTION 'lock limit changed'; END IF; END $$;"]);
+          journalChecked = true;
+        }
+        return Reflect.apply(original, this, args);
+      });
+      try {
+        await runMigrations({ connectionString: url, migrationsFolder: folderOf([source]) });
+      } finally { Reflect.set(pg.Client.prototype, 'query', original); }
+      expect(journalChecked).toBe(true);
+      await withClient(url, async (client) => {
+        expect((await client.query('SELECT id FROM runner_probe')).rows).toEqual([{ id: 5000 }]);
+        expect((await client.query('SHOW lock_timeout')).rows).toEqual([{ lock_timeout: '0' }]);
+      });
+    });
+  });
+
+  it('refuses an explicit zero before opening a connection', () => {
+    expect(() => migrationPreflightFromEnv({ MIGRATION_LOCK_TIMEOUT_MS: '0' }))
+      .toThrow('The lock timeout must be a positive whole number of milliseconds, at most 2147483647');
   });
 });

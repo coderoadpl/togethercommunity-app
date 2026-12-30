@@ -3,12 +3,19 @@
     "BEGIN ISOLATION LEVEL READ COMMITTED"
   ],
   [
-    "select current_setting('lock_timeout') as lock_timeout, current_setting('statement_timeout') as statement_timeout"
+    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)",
+    [
+      5000
+    ]
   ],
   [
-    "select set_config('lock_timeout', $1, true), set_config('statement_timeout', '0', true)",
+    "select current_setting('lock_timeout') as lock_timeout, (extract(epoch from current_setting('lock_timeout')::interval) * 1000)::int as lock_timeout_ms, current_setting('statement_timeout') as statement_timeout"
+  ],
+  [
+    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true), set_config('statement_timeout', $2, true)",
     [
-      "300000ms"
+      5000,
+      "0"
     ]
   ],
   [
@@ -20,7 +27,7 @@
   [
     "select set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)",
     [
-      "0",
+      "5s",
       "0"
     ]
   ],
@@ -43,12 +50,19 @@
     "BEGIN ISOLATION LEVEL READ COMMITTED"
   ],
   [
-    "select current_setting('lock_timeout') as lock_timeout, current_setting('statement_timeout') as statement_timeout"
+    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)",
+    [
+      5000
+    ]
   ],
   [
-    "select set_config('lock_timeout', $1, true), set_config('statement_timeout', '0', true)",
+    "select current_setting('lock_timeout') as lock_timeout, (extract(epoch from current_setting('lock_timeout')::interval) * 1000)::int as lock_timeout_ms, current_setting('statement_timeout') as statement_timeout"
+  ],
+  [
+    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true), set_config('statement_timeout', $2, true)",
     [
-      "300000ms"
+      5000,
+      "0"
     ]
   ],
   [
@@ -60,7 +74,7 @@
   [
     "select set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)",
     [
-      "0",
+      "5s",
       "0"
     ]
   ],
@@ -77,7 +91,19 @@
     "select created_at from public.__drizzle_migrations order by created_at desc limit 1"
   ],
   [
+    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)",
+    [
+      5000
+    ]
+  ],
+  [
     "CREATE TABLE runner_probe (id integer);"
+  ],
+  [
+    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)",
+    [
+      5000
+    ]
   ],
   [
     "insert into public.__drizzle_migrations (\"hash\", \"created_at\") values ($1, $2)",
@@ -87,7 +113,19 @@
     ]
   ],
   [
+    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)",
+    [
+      5000
+    ]
+  ],
+  [
     "INSERT INTO runner_probe VALUES (1);"
+  ],
+  [
+    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)",
+    [
+      5000
+    ]
   ],
   [
     "insert into public.__drizzle_migrations (\"hash\", \"created_at\") values ($1, $2)",

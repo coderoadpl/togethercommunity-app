@@ -41,7 +41,7 @@ beforeAll(() => {
       async end() { if (scenario === 'cleanup' || scenario === 'cleanupDuringMigration') throw failures[scenario]; }
       async query(text) {
         if (text === 'SELECT 42;' && scenario !== 'success' && scenario !== 'cleanup') throw failures[scenario];
-        if (text.includes('current_setting')) return { rows: [{ lock_timeout: '0', statement_timeout: '0' }] };
+        if (text.includes('current_setting')) return { rows: [{ lock_timeout: '5s', lock_timeout_ms: 5000, statement_timeout: '0' }] };
         if (text.includes('as current')) return { rows: [{ current: true, legacy: false }] };
         if (text.includes('count(*)')) return { rows: [{ count: 1 }] };
         return { rows: [] };

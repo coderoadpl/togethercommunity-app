@@ -14,6 +14,7 @@ const LEGACY_JOURNAL = 'drizzle.__drizzle_migrations';
 const LEGACY_JOURNAL_WRITER_TAG = '0105_record_skipped_0080';
 const LOCK_NAME = 'together:migrations';
 const DEFAULT_LOCK_WAIT_MS = 300_000;
+const DEFAULT_SCHEMA_LOCK_WAIT_MS = 5_000;
 const DEFAULT_FENCE_LOCK_WAIT_MS = 3_000;
 const RECOVERY_DOC = 'docs/deployment-environments.md#migration-journal';
 const DIVERGED_JOURNALS_DOC = 'docs/deployment-environments.md#diverged-journals';
@@ -74,6 +75,7 @@ interface CreatedAtRow {
 
 interface TimeoutsRow {
   lock_timeout: string;
+  lock_timeout_ms: number;
   statement_timeout: string;
 }
 
@@ -136,21 +138,19 @@ const waitingAtMost = async (
 ): Promise<void> => {
   const previous = firstRow(
     await client.query<TimeoutsRow>(
-      "select current_setting('lock_timeout') as lock_timeout, current_setting('statement_timeout') as statement_timeout",
+      "select current_setting('lock_timeout') as lock_timeout, (extract(epoch from current_setting('lock_timeout')::interval) * 1000)::int as lock_timeout_ms, current_setting('statement_timeout') as statement_timeout",
     ),
     'timeouts',
   );
   await client.query(
-    budget === undefined
-      ? "select set_config('lock_timeout', $1, true), set_config('statement_timeout', '0', true)"
-      : "select set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)",
-    budget === undefined
-      ? [`${String(waitMs)}ms`]
-      : [`${String(Math.min(waitMs, budget.lockTimeoutMs ?? waitMs))}ms`, budget.statementTimeoutMs === undefined ? '0' : previous.statement_timeout],
+    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true), set_config('statement_timeout', $2, true)",
+    [Math.min(waitMs, budget?.lockTimeoutMs ?? DEFAULT_SCHEMA_LOCK_WAIT_MS), budget?.statementTimeoutMs === undefined ? '0' : previous.statement_timeout],
   );
   try {
     await client.query(query.text, query.values);
   } catch (error) {
+    if (lockNotAvailable(error) && budget?.lockTimeoutMs === undefined
+      && (waitMs >= DEFAULT_SCHEMA_LOCK_WAIT_MS || (previous.lock_timeout_ms > 0 && previous.lock_timeout_ms < waitMs))) throw error;
     if ((lockNotAvailable(error) && budget?.lockTimeoutMs !== undefined && budget.lockTimeoutMs < waitMs)
       || (queryCanceled(error) && budget?.statementTimeoutMs !== undefined)) {
       throw new MigrationRefusal(`${BUDGET_REFUSAL} (${safePgFailure(error)})`, { cause: error });
@@ -293,9 +293,7 @@ const statementsOf = (migration: Migration): readonly string[] =>
     : migration.sql;
 
 const applyBudget = async (client: pg.Client, options?: MigrationPreflightOptions): Promise<void> => {
-  if (options?.lockTimeoutMs !== undefined) {
-    await client.query("select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)", [options.lockTimeoutMs]);
-  }
+  await client.query("select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)", [options?.lockTimeoutMs ?? DEFAULT_SCHEMA_LOCK_WAIT_MS]);
   if (options?.statementTimeoutMs !== undefined) {
     await client.query("select set_config('statement_timeout', least(nullif(extract(epoch from current_setting('statement_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)", [options.statementTimeoutMs]);
   }
@@ -496,9 +494,9 @@ const serialized = async <T>(
   // session-level lock taken before BEGIN would not survive a transaction-mode pooler.
   await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
   try {
+    await applyBudget(client, preflight?.options);
     if (preflight !== undefined) {
       const { options, migrations } = preflight;
-      await applyBudget(client, options);
       await client.query('SAVEPOINT migration_preflight_reads');
       await checkPreflight(client, migrations, options);
       await client.query('ROLLBACK TO SAVEPOINT migration_preflight_reads');

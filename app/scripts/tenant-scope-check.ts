@@ -244,6 +244,7 @@ export const NON_DATA_PORTS: Readonly<Record<string, string>> = {
   MarketingSignupDeps: 'Use-case email dispatch callback with no direct persistence access.',
   MarketingTickFailures: 'In-memory failure collector for one scheduled marketing pass; each tenant entry carries its tenant id.',
   MemberEmailReassignmentDeps: 'Use-case email dispatch callback.',
+  MigrationRunOptions: 'Migration runner configuration and progress notification callback with no repository access.',
   NativeValidationLocalizer: 'Browser form validation message boundary with no persistence access.',
   NotificationChannelPort: 'Notification delivery boundary with no persistence access.',
   NotificationStreamSource: 'Browser event-stream boundary.',

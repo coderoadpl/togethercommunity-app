@@ -782,3 +782,61 @@ describe('K3s release artifacts', () => {
     }
   });
 });
+
+describe('release verification workflow', () => {
+  const sha = 'a'.repeat(40);
+  const otherSha = 'b'.repeat(40);
+
+  it('gates signing and approval on verification and pins both checkouts to the same SHA', () => {
+    const workflow = z.object({
+      jobs: z.record(z.object({
+        needs: z.array(z.string()).optional(),
+        environment: z.string().optional(),
+        permissions: z.record(z.string()),
+        outputs: z.record(z.string()).optional(),
+        steps: z.array(z.object({
+          uses: z.string().optional(),
+          with: z.record(z.unknown()).optional(),
+          run: z.string().optional(),
+        }).passthrough()),
+      }).passthrough()),
+    }).parse(parse(readFileSync(join(repo, '.github/workflows/release-production.yml'), 'utf8')));
+    const verify = workflow.jobs['verify'];
+    const publish = workflow.jobs['publish'];
+    expect(verify?.environment).toBeUndefined();
+    expect(verify?.permissions).toEqual({ contents: 'read', checks: 'read', actions: 'read' });
+    expect(publish?.permissions).toEqual({ contents: 'read', packages: 'write', 'id-token': 'write' });
+    expect(publish?.needs).toEqual(['verify']);
+    expect(publish?.environment).toBe('k3s-release-signing');
+    expect(verify?.outputs?.['verified_sha']).toBe('${{ steps.verify.outputs.verified_sha }}');
+    for (const target of [verify, publish]) {
+      const checkout = target?.steps.find(({ uses }) => uses?.startsWith('actions/checkout@'));
+      expect(checkout?.with?.['ref']).toBe('${{ github.sha }}');
+    }
+    const signing = publish?.steps.find(({ run: command }) => command?.includes('cosign sign'))?.run ?? '';
+    expect(signing).toContain('assert_verified_commit\n          cosign sign'.replace(/          /g, ''));
+    expect(signing.match(/^assert_verified_commit$/gm)).toHaveLength(2);
+  });
+
+  it.each([
+    { checkout: sha, verified: sha, workflow: sha, expected: 0 },
+    { checkout: otherSha, verified: sha, workflow: sha, expected: 1 },
+    { checkout: sha, verified: otherSha, workflow: sha, expected: 1 },
+    { checkout: sha, verified: sha, workflow: otherSha, expected: 1 },
+    { checkout: sha, verified: '', workflow: sha, expected: 1 },
+  ])('checks the actual signing guard against mismatched revisions: %o', ({ checkout, verified, workflow, expected }) => {
+    const parsed = z.object({ jobs: z.object({ publish: z.object({ steps: z.array(z.object({
+      run: z.string().optional(),
+    })) }) }) }).parse(parse(readFileSync(join(repo, '.github/workflows/release-production.yml'), 'utf8')));
+    const signing = parsed.jobs.publish.steps.find(({ run: command }) => command?.includes('cosign sign'))?.run ?? '';
+    const firstAssertion = signing.indexOf('assert_verified_commit\n');
+    expect(firstAssertion).toBeGreaterThan(0);
+    const guard = signing.slice(0, firstAssertion + 'assert_verified_commit\n'.length);
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-c', `git() { printf '%s\\n' "$CHECKOUT_SHA"; }\n${guard}`], {
+      encoding: 'utf8',
+      env: { ...process.env, CHECKOUT_SHA: checkout, VERIFIED_SHA: verified, GITHUB_SHA: workflow },
+    });
+    expect(result.status, result.stderr).toBe(expected);
+    if (expected !== 0) expect(result.stdout).toContain(`does not match verified commit ${verified}`);
+  });
+});

@@ -50,6 +50,7 @@ export const registerManifestRoute = (app: Hono<Vars>, deps: ManifestDeps): void
     return c.body(JSON.stringify(manifest), 200, {
       'Content-Type': 'application/manifest+json; charset=utf-8',
       'Cache-Control': 'public, max-age=300',
+      Vary: `Host, ${TENANT_HEADER}`,
     });
   });
 };

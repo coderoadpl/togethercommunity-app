@@ -130,7 +130,7 @@ const offer = {
   contentVersion: 1,
   products: [{
     id: 'accessory', type: 'physical', deliveryMethod: 'shipping', slug: 'accessory', title: 'Printed accessory', description: 'A small part.',
-    coverUrl: null, priceCents: 4900, currency: 'PLN', prices: [],
+    coverUrl: null, priceCents: 4900, currency: 'PLN', prices: [{ id: 'price-configured', kind: 'one_time', interval: null, amountCents: 4900, currency: 'PLN' }],
   }],
 };
 

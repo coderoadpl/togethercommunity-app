@@ -670,6 +670,9 @@ export interface Messages {
     messageImpersonationReadOnly: string;
     messageNotFound: string;
     messageValidation: string;
+    checkoutConsentNotFound: string;
+    apiKeyNameReserved: string;
+    apiKeyNameInUse: string;
     messageConflict: string;
     messageTenantNotFound: string;
     messageIntegrationNotConfigured: string;
@@ -4408,6 +4411,10 @@ export interface Messages {
     freeIdle: (params: { price: string }) => string;
     freeOrderIdle: string;
     freePending: string;
+    freeOrderSubmittedTitle: string;
+    freeOrderSubmittedBody: string;
+    viewOrderStatus: string;
+    continuePayment: string;
     payIdle: (params: { price: string }) => string;
     payPending: string;
     simulatedPaymentNote: string;

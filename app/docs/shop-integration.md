@@ -481,8 +481,9 @@ hour for 72 hours, so adding the permission lets the next attempt pay it; after
 
 ### Fixed prices by currency
 
-The product's legacy `priceCents` and `currency` remain the base-price fallback.
-For new fixed prices, Together accepts only `PLN`, `EUR` and `USD`. Add at most
+Checkout uses the configured price, not the product's legacy `priceCents`.
+The product's `currency` identifies the default among several fixed prices.
+For fixed prices, Together accepts only `PLN`, `EUR` and `USD`. Add at most
 one active, non-imported `one_time` price per currency; duplicate active prices
 make automatic selection ambiguous, so a checkout request that names that
 currency without a `priceId` is refused. Recurring prices keep their existing
@@ -507,11 +508,16 @@ deterministic: an explicit currency selects the single matching
 active one-time price; without one, a lone active one-time price is selected in
 any currency, while several prices use the product's base currency only when it
 has exactly one matching price. Otherwise the request is refused as ambiguous. A
-standalone product checkout request without a currency or `priceId` keeps the
-legacy base `priceCents` and `currency`. On the hosted product page the buyer's
-selection is sent as a `priceId`: without a named currency the page preselects
-the first listed price, and when a named currency matches several prices it
-waits for the buyer to choose one. A cart request resolves every line in its requested currency and reports the
+standalone product request follows this same rule. On the hosted product page
+the buyer's selection is sent as a `priceId`: one-time prices use the same
+default, and an ambiguous choice waits for the buyer to select a price.
+A recurring purchase still requires `priceId`. Products without any active,
+non-imported price are unavailable, including those with no price rows.
+An intentionally free purchase requires an active one-time price of zero;
+create it with the price API or Studio's price form. Products predating the
+price table already received price rows in migration 0019, including zero
+prices. A later imported or API-created product without a price row needs an
+explicit price before checkout. No data migration is part of this change. A cart request resolves every line in its requested currency and reports the
 product name when that currency is unavailable. Without a requested currency,
 the existing same-currency cart rule remains in force. A cart switch is shown
 only when every product has the same intersection of at least two unambiguous

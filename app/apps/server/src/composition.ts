@@ -551,6 +551,7 @@ import { communityEventPath, communityPostPath, communitySpacePath, conversation
 
 import { createCoalescedRunner, createDeferredCoalescedRunner } from './coalesced-runner.js';
 import { schedulerContext, snsWebhookContext } from './marketing-worker-context.js';
+import { refreshMarketingQuota } from './marketing-quota.js';
 import { recordAppError } from './telemetry.js';
 import { type Env, isLocalDevelopmentEnvironment } from './env.js';
 import { selectPublicRateLimitPolicies, wiresRealPickupPointDirectory, type PublicRateLimitPolicies } from './public-rate-limit.js';
@@ -1632,28 +1633,11 @@ export const createDeps = (
     });
     options.keepAlive?.(task);
   };
-  const refreshMarketingQuota = async (tenantId: string) => {
-    const settings = await sesSettings.findByTenant(tenantId);
-    if (production && settings !== null && (settings.quotaRefreshedAt === null
-      || Date.parse(clock.nowIso()) - Date.parse(settings.quotaRefreshedAt) >= 15 * 60 * 1000)) {
-      const credentials = await marketingCredentials.resolve(tenantId);
-      if (credentials.ok) {
-        const quota = await readSesQuota(credentials.value);
-        if (quota.ok) {
-          await sesSettings.upsert(tenantId, {
-            ...settings,
-            quotaRatePerSec: quota.value.ratePerSecond,
-            quotaDaily: quota.value.daily,
-            quotaSentLast24Hours: quota.value.sentLast24Hours,
-            quotaRefreshedAt: clock.nowIso(),
-            inSandbox: quota.value.inSandbox,
-          });
-        }
-      }
-    }
-  };
+  const refreshQuota = (tenantId: string) => refreshMarketingQuota(tenantId, {
+    sesSettings, emailTransport, credentials: marketingCredentials, quotaReader, clock,
+  });
   const dispatchCampaign = async (tenantId: string, campaignId: string, trigger: 'cron' | 'dev' | 'manual', deadlineAt = new Date(Date.parse(clock.nowIso()) + env.MARKETING_SEND_SECONDS * 1000).toISOString()) => {
-    await refreshMarketingQuota(tenantId);
+    await refreshQuota(tenantId);
     return campaignTick(schedulerContext(tenantId), { campaignId, workerId: randomUUID(), tickSeconds: Math.max(0, Math.min(env.MARKETING_SEND_SECONDS, (Date.parse(deadlineAt) - Date.parse(clock.nowIso())) / 1000)), trigger }, {
       contactAudience: contactAudienceDeps.contactAudience, contacts: marketingContacts.contacts,
       definitions, consents: marketingConsents, campaigns, layouts, sends: campaignSends, events: emailEvents, audience,
@@ -1739,7 +1723,7 @@ export const createDeps = (
     if (!marketing.ok) failures.platform(marketing.error);
     for (const tenantId of await deliveryRepos.marketingOutbox.listTenantIds({ uncertainBefore: uncertainCutoff(clock.nowIso(), marketingDispatchPolicy) })) {
       if (Date.parse(clock.nowIso()) + 1000 >= Date.parse(deadlineAt)) break;
-      await refreshMarketingQuota(tenantId);
+      await refreshQuota(tenantId);
       const dispatched = await dispatchMarketingOutbox(schedulerContext(tenantId),
         { workerId: randomUUID(), deadlineAt, maxSends: env.MARKETING_BATCH_CAP, policy: marketingDispatchPolicy }, {
           ...deliveryRepos, contacts: marketingContacts.contacts, delivery, clock, ids, waiter, definitions, consents: marketingConsents, hmac: emailHmac, credentials: marketingCredentials, throttle: marketingThrottle, ses: marketingSes,

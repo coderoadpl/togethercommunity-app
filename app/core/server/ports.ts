@@ -1,3 +1,4 @@
+import type { OrderVatDecisionRepository } from './cross-border-ports.js';
 import type { CancellationProviderOutcome, CancellationTiming } from '../domain/subscription-cancellation.js';
 import type { SubscriptionCancellationProvider } from './subscription-cancellation-ports.js';
 import type { EmailSendError, EmailSendFailure } from '../domain/email-send-failure.js';
@@ -287,7 +288,7 @@ export interface AvatarSourceReader {
 }
 
 export interface AccountAvatarRepository {
-  findState(tenantId: string, userId: string): Promise<{ image: string | null; canImport: boolean } | null>;
+  findState(tenantId: string, userId: string): Promise<{ image: string | null; canImport: boolean; bannedAt: string | null } | null>;
   setAvatar(tenantId: string, userId: string, image: string): Promise<void>;
   setAvatarIfMissing(tenantId: string, userId: string, image: string): Promise<boolean>;
   removeAvatar(tenantId: string, userId: string): Promise<void>;
@@ -1177,7 +1178,7 @@ export interface ProductGrantRepository {
 
 export interface TenantApiKeyRepository {
   listByTenant(tenantId: string): Promise<TenantApiKey[]>;
-  create(tenantId: string, apiKey: TenantApiKey): Promise<void>;
+  create(tenantId: string, apiKey: TenantApiKey): Promise<boolean>;
   findActiveByHash(tenantId: string, keyHash: string): Promise<TenantApiKey | null>;
   revoke(tenantId: string, id: string, revokedAt: string): Promise<TenantApiKey | null>;
 }
@@ -1302,7 +1303,7 @@ export interface ShopManagementKeyEventRepository {
   record(tenantId: string, event: ShopManagementKeyEvent): Promise<void>;
   list(
     tenantId: string,
-    query: { apiKeyId?: string; cursor?: string; limit: number },
+    query: { apiKeyId?: string; cursor?: string; limit: number; shopKeysOnly?: boolean },
   ): Promise<ShopManagementKeyEventPage>;
 }
 
@@ -1863,6 +1864,7 @@ export interface LockedInvoiceOrder {
   order: Pick<OrderListItem, 'status' | 'billing' | 'billingCorrection'> | null;
   invoices: InvoiceRepository;
   numbers: KsefNumberRepository;
+  crossBorder?: { decisions: OrderVatDecisionRepository; settings: Pick<TenantRepository, 'findSettings'> };
   listInvoiceRecords(tenantId: string): Promise<Invoice[]>;
   writeBillingCorrection(tenantId: string, billing: BillingData): Promise<void>;
   lockInvoicingSource?(tenantId: string, expectedSource: InvoicingSource): Promise<'ok' | 'configuration_changed' | 'organization_suspended'>;

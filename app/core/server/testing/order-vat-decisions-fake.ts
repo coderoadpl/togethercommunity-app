@@ -2,21 +2,11 @@ import type { OrderListItem } from '#core/domain/index.js';
 import { registrationImpliesDestinationChoice } from '#core/domain/cross-border-settings.js';
 import { countriesRuleOutThresholdSale, OSS_THRESHOLD_PLN_CENTS, type OrderVatDecision } from '#core/domain/cross-border-vat.js';
 
-import type { DecisionLockedOrder, LedgerPosition, OrderVatDecisionRepository, OssThresholdTotals } from '../cross-border-ports.js';
+import { emptyOssThresholdTotals, type DecisionLockedOrder, type LedgerPosition, type OrderVatDecisionRepository, type OssThresholdTotals } from '../cross-border-ports.js';
 
 type LockableOrder = Pick<OrderListItem, 'status' | 'mode' | 'paidAt' | 'billing' | 'billingCorrection' | 'shipping'>;
 
-export const EMPTY_THRESHOLD_TOTALS: OssThresholdTotals = {
-  currentYearNetPlnCents: 0,
-  previousYearNetPlnCents: 0,
-  currentYearExceeded: false,
-  previousYearExceeded: false,
-  pendingOrders: 0,
-  manualOrders: 0,
-  laterFinalSalesReachPlnCents: null,
-  soldUnderOssRegistration: false,
-  laterPolishVatOrderIds: [],
-};
+export const EMPTY_THRESHOLD_TOTALS = emptyOssThresholdTotals();
 
 const lockedOrderOf = (order: LockableOrder | null): DecisionLockedOrder | null => order === null ? null : {
   status: order.status,
@@ -60,7 +50,9 @@ const laterFinalSalesReach = (ledger: readonly OrderVatDecision[], position: Led
   return reaches.length === 0 ? null : Math.max(...reaches);
 };
 
-const countsTowardThreshold = (row: OrderVatDecision): boolean => pendingTowardThreshold(row) || (row.thresholdNetPlnCents ?? 0) > 0;
+const countsTowardThreshold = (row: OrderVatDecision): boolean => pendingTowardThreshold(row)
+  || (row.thresholdNetPlnCents ?? 0) > 0
+  || (row.status === 'manual' && row.thresholdNetPlnCents === null && !countriesRuleOutThresholdSale(row));
 
 const firstDestinationChoiceSale = (rows: readonly OrderVatDecision[]): string | null => rows
   .filter((row) => row.mode === 'live' && row.settings.destinationTaxationChosen && countsTowardThreshold(row))
@@ -86,6 +78,10 @@ const laterPolishVatOrderIds = (ledger: readonly OrderVatDecision[], position: L
 
 const isElectionReservation = (row: OrderVatDecision): boolean => row.status === 'pending' && row.pendingReason === null;
 
+const reservedUnderOssRegistration = (row: OrderVatDecision): boolean =>
+  isElectionReservation(row) && row.thresholdNetPlnCents === 0
+  && registrationImpliesDestinationChoice(row.settings, row.taxPointDate) && !countriesRuleOutThresholdSale(row);
+
 export const createOrderVatDecisionsFake = (options: {
   totals?: Partial<OssThresholdTotals>;
   findOrder: (orderId: string) => Promise<LockableOrder | null>;
@@ -93,18 +89,21 @@ export const createOrderVatDecisionsFake = (options: {
 }) => {
   const stored = new Map<string, OrderVatDecision>();
   const writes: OrderVatDecision[] = [];
-  const base = { ...EMPTY_THRESHOLD_TOTALS, ...options.totals };
+  const base = { ...emptyOssThresholdTotals(), ...options.totals };
   const totalsFor = (mode: 'live' | 'test', taxYear: number, position: LedgerPosition | null): OssThresholdTotals => {
     const ledger = [...stored.values()].filter((row) => row.mode === mode);
     const year = ledger.filter((row) => row.taxYear === taxYear);
     const current = ledgerTotals(precedingRows(year, position));
     const previous = ledgerTotals(ledger.filter((row) => row.taxYear === taxYear - 1));
+    const pendingRegistrationOrders = (base.pendingRegistrationOrders ?? 0)
+      + ledger.filter((row) => row.orderId !== position?.orderId && reservedUnderOssRegistration(row)).length;
     return {
       currentYearNetPlnCents: base.currentYearNetPlnCents + current.net,
       previousYearNetPlnCents: base.previousYearNetPlnCents + previous.net,
       currentYearExceeded: base.currentYearExceeded || current.exceeded,
       previousYearExceeded: base.previousYearExceeded || previous.exceeded,
       pendingOrders: base.pendingOrders + current.pending + previous.pending,
+      ...(pendingRegistrationOrders === 0 ? {} : { pendingRegistrationOrders }),
       manualOrders: base.manualOrders + current.manual + previous.manual,
       laterFinalSalesReachPlnCents: position === null ? null : laterFinalSalesReach(year, position),
       soldUnderOssRegistration: base.soldUnderOssRegistration || ledger.some(coveredByOssRegistration),
@@ -114,12 +113,15 @@ export const createOrderVatDecisionsFake = (options: {
   const repository: OrderVatDecisionRepository = {
     findByOrder: async (_tenantId, orderId) => stored.get(orderId) ?? null,
     thresholdTotals: async (_tenantId, mode, taxYear, position) => totalsFor(mode, taxYear, position),
+    hasOssRegistrationExposure: async (_tenantId, mode) => base.soldUnderOssRegistration
+      || [...stored.values()].some((row) => row.mode === mode && (coveredByOssRegistration(row) || reservedUnderOssRegistration(row))),
+    withOssThresholdLock: async (_tenantId, _mode, work) => work(),
     firstDestinationChoiceSaleDate: async () => options.firstDestinationChoiceSaleDate === undefined
       ? firstDestinationChoiceSale([...stored.values()])
       : options.firstDestinationChoiceSaleDate,
     decide: async (_tenantId, input, compute) => {
       const previous = stored.get(input.orderId) ?? null;
-      const result = compute({ order: lockedOrderOf(await options.findOrder(input.orderId)), stored: previous, totals: totalsFor(input.mode, input.taxYear, input) });
+      const result = compute({ order: lockedOrderOf(await options.findOrder(input.orderId)), stored: previous, totals: input.readThresholdTotals === false ? emptyOssThresholdTotals() : totalsFor(input.mode, input.taxYear, input) });
       if (result.ok && result.value !== previous) {
         stored.set(input.orderId, result.value);
         writes.push(result.value);

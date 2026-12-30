@@ -18,6 +18,12 @@ import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { CheckoutReturnSettingsCard } from './CheckoutReturnSettingsCard.js';
 import { InvoiceSettingsPanel } from './InvoiceSettingsPanel.js';
+import { useInvoiceSettingsSave } from './use-invoice-settings-save.js';
+
+const SaveBillingPortal = () => {
+  const { save } = useInvoiceSettingsSave();
+  return <button disabled={save.isPending} onClick={() => save.mutate({ billingPortalUrl: 'https://billing.example.test/portal' })}>Save billing portal</button>;
+};
 
 const REOPEN = 'Reopen the panel';
 const CLOSE = 'Close the panel';
@@ -609,6 +615,60 @@ describe('invoice settings after a save', () => {
     expect(ossRegistered()).toBe(true);
   });
 
+  it('keeps the destination choice locked after reconnect until the slow counter finishes', async () => {
+    const { backend } = installBackend();
+    const answer = gate();
+    const counter = gate();
+    await renderPanel();
+    backend.beforeAnswer = answer.opened;
+    backend.beforeCounter = counter.opened;
+    backend.destinationChoiceBindingEnds = '2999-01-01';
+    await userEvent.click(screen.getByLabelText(copy.destinationTaxationChosen));
+    await waitFor(() => expect(backend.commits).toBe(1));
+    act(() => onlineManager.setOnline(false));
+    answer.open();
+    expect(await screen.findByText(en.billing.settingsReadWaitsForConnection)).toBeVisible();
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(backend.reads).toBe(2));
+    await waitFor(() => expect(screen.getByLabelText(copy.destinationTaxationChosen)).toBeChecked());
+    await act(queuedRenders);
+    expect(screen.getByLabelText(copy.destinationTaxationChosen)).toBeDisabled();
+    counter.open();
+    expect(await screen.findByText(copy.destinationChoiceBinding('2999-01-01'))).toBeVisible();
+  });
+
+  it('keeps the last counter visible during a routine background refetch', async () => {
+    const { backend } = installBackend();
+    const read = gate();
+    const { queryClient } = await renderPanel();
+    backend.beforeCounter = read.opened;
+    act(() => { void queryClient.refetchQueries(actions.ossThresholdCounter); });
+    await waitFor(() => expect(queryClient.isFetching(actions.ossThresholdCounter)).toBe(1));
+    await act(queuedRenders);
+    expect(screen.getByTestId('oss-threshold-counter')).toBeVisible();
+    read.open();
+  });
+
+  it('does not lock invoice editing during a billing-portal save or its refresh through the shared hook', async () => {
+    const { backend } = installBackend();
+    const answer = gate();
+    const read = gate();
+    await renderPanel(<SaveBillingPortal />);
+    backend.beforeAnswer = answer.opened;
+    backend.beforeRead = read.opened;
+    await userEvent.click(screen.getByRole('button', { name: 'Save billing portal' }));
+    await waitFor(() => expect(backend.commits).toBe(1));
+    await act(queuedRenders);
+    expect(screen.getByLabelText(copy.vatUeRegistered)).toBeEnabled();
+    answer.open();
+    await waitFor(() => expect(backend.reads).toBe(2));
+    await act(queuedRenders);
+    expect(screen.getByLabelText(copy.vatUeRegistered)).toBeEnabled();
+    expect(screen.getByTestId('oss-threshold-counter')).toBeVisible();
+    read.open();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save billing portal' })).toBeEnabled());
+  });
+
   it('leaves editing open when only a routine refresh waits for the connection', async () => {
     installBackend();
     const { queryClient } = await renderPanel();
@@ -786,7 +846,7 @@ describe('invoice settings after a save', () => {
 
     const lockChanges: MutationRecord[] = [];
     const lockObserver = new MutationObserver((records) => { lockChanges.push(...records); });
-    lockObserver.observe(document.body, { subtree: true, attributeFilter: ['disabled', 'aria-disabled'] });
+    lockObserver.observe(document.body, { subtree: true, childList: true, attributes: true, attributeOldValue: true, attributeFilter: ['disabled', 'aria-disabled'] });
     backend.beforeRead = readAfterSave.opened;
     commit.open();
     await waitFor(() => expect(backend.reads).toBe(3));

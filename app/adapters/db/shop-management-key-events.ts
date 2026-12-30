@@ -1,11 +1,11 @@
-import { and, desc, eq, lt, or } from 'drizzle-orm';
+import { and, desc, eq, exists, lt, or } from 'drizzle-orm';
 
 import { shopManagementKeyEventSchema, type ShopManagementKeyEvent } from '#core/domain/index.js';
 import type { ShopManagementKeyEventRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { withSmokeFixtureLock } from './smoke-fixture-lock.js';
-import { shopManagementKeyEvents } from './schema.js';
+import { shopManagementKeyEvents, shopManagementKeys } from './schema.js';
 
 const parseEvent = (event: ShopManagementKeyEvent): ShopManagementKeyEvent => shopManagementKeyEventSchema.parse(event);
 
@@ -24,6 +24,10 @@ export const createShopManagementKeyEventRepository = (db: Db): ShopManagementKe
   list: async (tenantId, query) => {
     const scope = and(
       eq(shopManagementKeyEvents.tenantId, tenantId),
+      ...(query.shopKeysOnly === true ? [exists(db.select({ id: shopManagementKeys.id }).from(shopManagementKeys).where(and(
+        eq(shopManagementKeys.tenantId, tenantId),
+        eq(shopManagementKeys.id, shopManagementKeyEvents.apiKeyId),
+      )))] : []),
       ...(query.apiKeyId === undefined ? [] : [eq(shopManagementKeyEvents.apiKeyId, query.apiKeyId)]),
     );
     const boundary = query.cursor === undefined

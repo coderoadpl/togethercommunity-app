@@ -497,8 +497,11 @@ const deps = (input: {
     },
     prices: {
       listByProduct: async () => [],
-      listActiveByProducts: async () => [],
-      findById: async () => null,
+      listActiveByProducts: async (tenantId, ids) => products.filter((item) => item.tenantId === tenantId && ids.includes(item.id)).map((item) => ({
+        id: `price-${item.id}`, tenantId, productId: item.id, kind: 'one_time', interval: null,
+        amountCents: item.priceCents, currency: item.currency, active: true, createdAt: item.createdAt,
+      })),
+      findById: async (tenantId, id) => (await appDeps.prices.listActiveByProducts(tenantId, products.map((item) => item.id))).find((price) => price.id === id) ?? null,
       create: async () => undefined,
       setActive: async () => null,
     },
@@ -534,7 +537,7 @@ const deps = (input: {
     },
     tenantApiKeys: {
       listByTenant: async () => [],
-      create: async () => undefined,
+      create: async () => true,
       findActiveByHash: async () => null,
       revoke: async () => null,
     },
@@ -1054,7 +1057,7 @@ const deps = (input: {
     },
     accountAvatarTenants: { listTenantIdsForUser: async () => [] },
     accountAvatars: {
-      findState: async () => ({ image: null, canImport: true }),
+      findState: async () => ({ image: null, canImport: true, bannedAt: null }),
       setAvatar: async () => undefined,
       setAvatarIfMissing: async () => true,
       removeAvatar: async () => undefined,
@@ -1516,6 +1519,70 @@ const scopedApp = (
   });
 };
 
+describe('restricted coupon creation through HTTP', () => {
+  it.each(['local', 'foreign', 'missing'])('uses the workspace product reader for a %s id', async (selection) => {
+    const base = deps({ products: [
+      product({ id: 'local', tenantId: acme.id, title: 'Example product', published: false }),
+      product({ id: 'foreign', tenantId: globex.id, title: 'Other product', published: false }),
+    ] });
+    const create = vi.fn<NonNullable<AppDeps['coupons']>['create']>(async (_tenantId, coupon) => coupon);
+    const app = scopedApp('owner', { overrides: { products: base.products, coupons: {
+      create, findByCode: async () => null, findById: async () => null,
+      archive: async () => null, cacheStripeIds: async () => null,
+    } } });
+    const result = await app.request(API_PATHS.couponsCreate, {
+      method: 'POST', headers: { [TENANT_HEADER]: 'acme', 'content-type': 'application/json' },
+      body: JSON.stringify({ code: 'EXAMPLE', kind: 'percent', value: 10, scope: { kind: 'products', productIds: [selection] }, appliesTo: 'both' }),
+    });
+    expect(result.status).toBe(selection === 'local' ? 200 : 404);
+    if (selection === 'local') {
+      expect(await result.json()).toMatchObject({ ok: true, data: { coupon: { scope: { kind: 'products', productIds: ['local'] } } } });
+      expect(create).toHaveBeenCalledWith(acme.id, expect.objectContaining({ tenantId: acme.id }), expect.objectContaining({ type: 'created' }));
+    } else {
+      expect(await result.json()).toMatchObject({ ok: false, error: { code: 'not_found', message: 'Product not found' } });
+      expect(create).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe('checkout consent attachment through HTTP', () => {
+  it.each(['local', 'foreign', 'missing'])('uses the workspace definition reader for a %s id', async (selection) => {
+    const marketing = marketingDeps();
+    for (const [tenantId, id] of [[acme.id, 'local'], [globex.id, 'foreign']] as const) {
+      await marketing.definitions.create(tenantId, {
+        id, tenantId, key: id, kind: 'optional_marketing', channel: 'email', doubleOptIn: true,
+        documentRef: { mode: 'url', url: 'https://example.test/privacy' }, status: 'active',
+        createdAt: '2026-06-01T00:00:00.000Z', updatedAt: '2026-06-01T00:00:00.000Z',
+      }, {
+        id: `${id}-v1`, tenantId, definitionId: id, version: 1, label: 'News',
+        documentVersionRef: { mode: 'url', url: 'https://example.test/privacy' },
+        createdAt: '2026-06-01T00:00:00.000Z', createdBy: null,
+      });
+    }
+    const item = product({ id: 'example-product', tenantId: acme.id, title: 'Example product', published: false });
+    const updateAccessItems = vi.fn<AppDeps['products']['updateAccessItems']>(async (_tenantId, _id, _items, _snapshot, definitionIds) => ok({
+      ...item, checkoutConsentDefinitionIds: definitionIds ?? [],
+    }));
+    const app = scopedApp('owner', { marketing, overrides: { products: {
+      ...deps().products,
+      findById: async (tenantId, id) => tenantId === acme.id && id === item.id ? item : null,
+      updateAccessItems,
+    } } });
+    const result = await app.request(API_PATHS.productsAccessItems, {
+      method: 'POST', headers: { [TENANT_HEADER]: 'acme', 'content-type': 'application/json' },
+      body: JSON.stringify({ id: item.id, accessItems: [], checkoutConsentDefinitionIds: [selection] }),
+    });
+    expect(result.status).toBe(selection === 'local' ? 200 : 400);
+    if (selection === 'local') {
+      expect(await result.json()).toMatchObject({ ok: true, data: { product: { checkoutConsentDefinitionIds: ['local'] } } });
+      expect(updateAccessItems).toHaveBeenCalledOnce();
+    } else {
+      expect(await result.json()).toMatchObject({ ok: false, error: { code: 'validation', details: { reason: 'checkout_consent_not_found' } } });
+      expect(updateAccessItems).not.toHaveBeenCalled();
+    }
+  });
+});
+
 describe('order list payment mode', () => {
   const harness = () => {
     const stored = [
@@ -1728,7 +1795,7 @@ const marketingApp = (
   configured.marketing = marketing;
   configured.tenantApiKeys = {
     listByTenant: async () => [],
-    create: async () => undefined,
+    create: async () => true,
     findActiveByHash: async (tenantId, hash) => tenantId === 't-acme' && hash === 'hash:marketing-key' ? {
       id: 'api-key-1', tenantId, name: 'Marketing', keyHash: hash,
       scopes,
@@ -1754,7 +1821,7 @@ const transactionalM2mApp = (options: {
   configured.emailOutbox = outbox;
   configured.tenantApiKeys = {
     listByTenant: async () => [],
-    create: async () => undefined,
+    create: async () => true,
     findActiveByHash: async (tenantId, hash) => {
       if (tenantId !== 't-acme' || !['hash:transactional-key', 'hash:other-transactional-key'].includes(hash)) return null;
       return {
@@ -1799,7 +1866,7 @@ const importM2mApp = (options: {
   const redirectMutations: Parameters<AppDeps['redirects']['commit']>[1][] = [];
   configured.tenantApiKeys = {
     listByTenant: async () => [],
-    create: async () => undefined,
+    create: async () => true,
     findActiveByHash: async (tenantId, hash) => tenantId === 't-acme' && hash === 'hash:import-key' ? {
       id: 'import-key-id',
       tenantId,
@@ -2440,7 +2507,7 @@ describe('marketing HTTP surfaces', () => {
     const configured = deps();
     configured.tenantApiKeys = {
       listByTenant: async () => [],
-      create: async () => undefined,
+      create: async () => true,
       findActiveByHash: async (tenantId, hash) => tenantId === acme.id && hash === 'hash:marketing-key' ? {
         id: 'api-key-1', tenantId, name: 'Marketing', keyHash: hash,
         scopes: null,
@@ -2773,6 +2840,35 @@ describe('marketing HTTP surfaces', () => {
     expect(sender.sent).toHaveLength(0);
     expect(JSON.stringify(claimedPayload?.payload)).toContain('http://acme.localhost:48730/u/');
     expect(JSON.stringify(claimedPayload?.payload)).not.toContain('acme.localhost:9999');
+  });
+
+  it.each(['definition-foreign', 'definition-missing'])('requires workspace consent definitions before starting an API campaign (%s)', async (definitionId) => {
+    const marketing = await memberSurfaceMarketing();
+    const now = '1998-07-01T00:00:00.000Z';
+    await marketing.definitions.create('t-globex', {
+      id: 'definition-foreign', tenantId: 't-globex', key: 'product-news', kind: 'optional_marketing',
+      channel: 'email', doubleOptIn: false, documentRef: { mode: 'url', url: 'https://example.test/privacy' },
+      status: 'active', createdAt: now, updatedAt: now,
+    }, {
+      id: 'definition-foreign-v1', tenantId: 't-globex', definitionId: 'definition-foreign', version: 1,
+      label: 'Product news', documentVersionRef: { mode: 'url', url: 'https://example.test/privacy' },
+      createdAt: now, createdBy: 'staff',
+    });
+    const app = marketingApp(marketing);
+    const request = {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', 'x-api-key': 'marketing-key', 'content-type': 'application/json', 'Idempotency-Key': 'campaign-request' },
+      body: JSON.stringify({ messages: [
+        { to: 'member@example.test', consentDefinitionId: 'definition-news', campaignKey: 'news', subject: 'News', bodyHtml: '<p>News</p>' },
+        { to: 'member@example.test', consentDefinitionId: definitionId, campaignKey: 'updates', subject: 'Updates', bodyHtml: '<p>Updates</p>' },
+      ] }),
+    };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const response = await app.request('/api/m2m/marketing/messages', request);
+      expect.soft(await marketing.campaigns.list('t-acme')).toEqual([]);
+      expect(response.status).toBe(404);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'not_found', message: 'Consent definition was not found' } });
+    }
   });
 
   it('queues eligible marketing messages while SES capacity is unavailable', async () => {
@@ -11192,6 +11288,7 @@ describe('checkout consent ordering', () => {
       objectId: 'cs_webhook',
       checkoutSession: {
         email: 'webhook-buyer@together.dev',
+        amountTotalCents: order.amountCents,
         subscriptionId: null,
         paymentIntentId: 'pi_webhook',
         metadata: {

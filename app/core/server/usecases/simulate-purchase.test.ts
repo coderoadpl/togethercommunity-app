@@ -138,7 +138,9 @@ const harness = (input: { products: Product[]; prices?: ProductPrice[] }) => {
   const grants = new Map<string, ProductGrant>();
   const orders: Order[] = [];
   const subscriptions = new Map<string, MemberSubscription>();
-  const prices = input.prices ?? [];
+  const prices = input.prices ?? input.products.map((item) => ({
+    ...monthlyPrice(`price-${item.id}`, item.tenantId, item.id), kind: 'one_time' as const, interval: null, amountCents: item.priceCents,
+  }));
   let sequence = 0;
 
   const deps: SimulatePurchaseDeps = {

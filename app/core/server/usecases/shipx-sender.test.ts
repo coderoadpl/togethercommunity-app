@@ -226,7 +226,7 @@ describe('the narrow sender read of a propose-mode key', () => {
       keyCtx(),
       readDeps(current, ['shipx.sandbox.organizationId', 'shipx.sandbox.token'], { organizationStatus: 'suspended', sender: orgSender }),
     ));
-    expect(suspended).toEqual({ sender: orgSender, connections: { sandbox: { configured: false }, production: { configured: false } } });
+    expect(suspended).toEqual({ sender: null, connections: { sandbox: { configured: false }, production: { configured: false } } });
   });
 
   it.each([

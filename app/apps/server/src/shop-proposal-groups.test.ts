@@ -825,8 +825,8 @@ describe('a group approval overlapping other writers of its products', () => {
     const signingSecret = 'whsec_overlap_private_value';
     const PAUSE_APPROVAL_AT_ITS_LINK = 'lock table sales_links in share mode';
     const PAUSE_APPROVAL_AT_ITS_PRICE = 'lock table product_prices in share mode';
-    let digital: { product: string; asset: string };
-    let companion: { product: string; asset: string };
+    let digital: { product: string; price: string; asset: string };
+    let companion: { product: string; price: string; asset: string };
 
     beforeAll(async () => {
       await database.db.insert(organizations).values({ id: 'org-overlap', slug: 'holding', name: 'Holding', createdAt: now, updatedAt: now });
@@ -843,12 +843,14 @@ describe('a group approval overlapping other writers of its products', () => {
     const fileProduct = async (name: string) => {
       const created = await keyed(direct.secret, 'POST', SHOP_CATALOG_ROUTES.createProduct.path, { title: `Overlap ${String(overlap)} ${name}`, type: 'digital_download', priceCents: 1000 });
       const product = envelope(shopCatalogContracts.createProduct.output).parse(await created.json()).data.product.id;
+      const priced = await keyed(direct.secret, 'POST', SHOP_CATALOG_ROUTES.createProductPrice.path, { productId: product, kind: 'one_time', amountCents: 1000 });
+      const price = envelope(shopCatalogContracts.createProductPrice.output).parse(await priced.json()).data.price.id;
       const [asset, latest] = ['first', 'second'].map((file) => `overlap-${String(overlap)}-${name}-${file}`);
       if (asset === undefined || latest === undefined) throw new Error('A file product needs two files');
       await database.db.insert(productDownloadAssets).values([asset, latest].map((id) => ({
         id, tenantId: 'acme', productId: product, lineageId: id, fileName: `${id}.pdf`, contentType: 'application/pdf', sizeBytes: 8, storageKey: `acme/${id}`, status: 'ready' as const, createdAt: now,
       })));
-      return { product, asset };
+      return { product, price, asset };
     };
 
     beforeEach(async () => {
@@ -862,18 +864,18 @@ describe('a group approval overlapping other writers of its products', () => {
     const draftDeletion = () => [SHOP_CATALOG_ROUTES.deleteProductDraft.path, { productId: digital.product }] as const;
     const newPrice = () => [SHOP_CATALOG_ROUTES.createProductPrice.path, { productId: lower.product, kind: 'one_time', amountCents: 2000 }] as const;
 
-    const deliverPayment = async (productType: 'physical' | 'digital_download', ...productIds: [string, ...string[]]) => {
+    const deliverPayment = async (productType: 'physical' | 'digital_download', ...items: [{ product: string; price: string }, ...{ product: string; price: string }[]]) => {
       const checkout = `overlap-${String(overlap)}`;
-      const metadata = { tenantId: 'acme', productId: productIds[0], salesLinkId: `link-${checkout}`, checkoutSnapshotId: `snapshot-${checkout}` };
+      const metadata = { tenantId: 'acme', productId: items[0].product, salesLinkId: `link-${checkout}`, checkoutSnapshotId: `snapshot-${checkout}` };
       await database.db.insert(checkoutSnapshots).values({
         id: metadata.checkoutSnapshotId, tenantId: 'acme', salesLinkId: metadata.salesLinkId, currency: 'PLN', createdAt: now, mode: 'live',
-        lines: productIds.map((productId) => ({ productId, name: 'Overlap', productType, grossCents: 1000, netCents: 1000, vatRate: null, vatCents: 0, vatExemptionBasis: null, issuedCount: null })),
+        lines: items.map(({ product: productId, price: priceId }) => ({ productId, priceId, name: 'Overlap', productType, grossCents: 1000, netCents: 1000, vatRate: null, vatCents: 0, vatExemptionBasis: null, issuedCount: null })),
       });
       const payload = JSON.stringify({
         id: `evt_${checkout}`, type: 'checkout.session.completed', livemode: true,
         data: { object: {
           id: `cs_${checkout}`, object: 'checkout.session', metadata, customer: `cus_${checkout}`, customer_email: `buyer-${checkout}@example.test`,
-          payment_status: 'paid', payment_intent: `pi_${checkout}`, amount_total: 1000 * productIds.length, currency: 'pln',
+          payment_status: 'paid', payment_intent: `pi_${checkout}`, amount_total: 1000 * items.length, currency: 'pln',
         } },
       });
       return app.request(`${baseUrl}/api/webhooks/stripe-organization/org-overlap`, {
@@ -886,10 +888,10 @@ describe('a group approval overlapping other writers of its products', () => {
 
     const groupStatusOf = async (response: Response) => envelope(changeProposalGroupOutputSchema).parse(await response.json()).data.group.status;
 
-    const paymentPausedBetweenItsGrants = async (granted = digital, ...afterwards: { product: string }[]) => {
+    const paymentPausedBetweenItsGrants = async (granted = digital, ...afterwards: { product: string; price: string }[]) => {
       await holder.query('begin');
       await holder.query("select id from products where tenant_id = 'acme' and id = $1 for update", [companion.product]);
-      const payment = statusOf(deliverPayment('digital_download', granted.product, companion.product, ...afterwards.map(({ product }) => product)));
+      const payment = statusOf(deliverPayment('digital_download', granted, companion, ...afterwards));
       await untilLockWaiters(observer, 1);
       return { payment };
     };
@@ -920,7 +922,7 @@ describe('a group approval overlapping other writers of its products', () => {
     it.each(publishedProductChanges)('lets a payment wait for a new sales link and $change of a published product', async ({ item }) => {
       const { approve } = await proposeGroup([linkOf('grouped', [lower.product]), item()]);
       const { approval } = await pausedApproval(approve, PAUSE_APPROVAL_AT_ITS_LINK);
-      const payment = statusOf(deliverPayment('digital_download', digital.product));
+      const payment = statusOf(deliverPayment('digital_download', digital));
       await untilWaitersPassedTheirDeadlockCheck(2);
       await holder.query('commit');
       expect({ payment: await payment, approval: await approval }).toEqual({ payment: 200, approval: 200 });
@@ -963,7 +965,7 @@ describe('a group approval overlapping other writers of its products', () => {
       await publish(digital.product);
       const { approve } = await proposeGroup([linkOf('grouped', [lower.product]), fileRemoval()]);
       const { approval } = await pausedApproval(approve, PAUSE_APPROVAL_AT_ITS_LINK);
-      const payment = statusOf(deliverPayment('digital_download', digital.product));
+      const payment = statusOf(deliverPayment('digital_download', digital));
       await untilWaitersPassedTheirDeadlockCheck(2);
       await holder.query('commit');
       expect({ payment: await payment, approval: await approval }).toEqual({ payment: 200, approval: 200 });
@@ -977,7 +979,7 @@ describe('a group approval overlapping other writers of its products', () => {
       expect((await keyed(direct.secret, 'POST', SHOP_CATALOG_ROUTES.enableProductStock.path, { productId: lower.product, onHand: 5, lowStockThreshold: null })).status).toBe(200);
       const { approve } = await propose();
       const { approval } = await pausedApproval(approve, PAUSE_APPROVAL_AT_ITS_PRICE);
-      const payment = statusOf(deliverPayment('physical', lower.product));
+      const payment = statusOf(deliverPayment('physical', lower));
       await untilWaitersPassedTheirDeadlockCheck(2);
       await holder.query('commit');
       expect({ payment: await payment, approval: await approval }).toEqual({ payment: 200, approval: 200 });

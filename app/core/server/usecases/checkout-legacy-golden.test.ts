@@ -77,7 +77,7 @@ const stockLevel = (productId: string, onHand: number, reserved: number, updated
 });
 
 describe('legacy checkout session start', () => {
-  it('pins a single product without a price: payment input and snapshot, no stock hold', async () => {
+  it('pins a single product with an automatically selected price: payment input and snapshot, no stock hold', async () => {
     const h = createLegacyCheckoutHarness();
     expect(await publicCheckout(h, { productId: 'course-1', email: 'buyer@example.com', language: 'pl', termsAccepted: true }))
       .toStrictEqual(ok({ url: 'https://checkout.stripe.test/cs_live_golden1', free: false }));
@@ -90,6 +90,7 @@ describe('legacy checkout session start', () => {
         productName: 'Course One',
         checkoutSnapshotId: 'checkout-id-1',
         priceCents: 4900,
+        priceId: 'price-course-1',
         currency: 'PLN',
         successUrl: 'https://acme.example.com/checkout/course-1?status=success&purchase_kind=one_time&session_id={CHECKOUT_SESSION_ID}',
         cancelUrl: 'https://acme.example.com/checkout/course-1?status=cancelled',
@@ -108,6 +109,7 @@ describe('legacy checkout session start', () => {
         lines: [
           {
             productId: 'course-1',
+            priceId: 'price-course-1',
             name: 'Course One',
             productType: 'course',
             grossCents: 4900,
@@ -168,6 +170,7 @@ describe('legacy checkout session start', () => {
         lines: [
           {
             productId: 'printed-1',
+            priceId: 'price-printed-1',
             name: 'Printed book',
             productType: 'physical',
             grossCents: 2100,

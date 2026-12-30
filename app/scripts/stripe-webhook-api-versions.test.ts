@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { checkoutSnapshots, products, tenants } from '#adapters/db/schema.js';
+import { checkoutSnapshots, productPrices, products, tenants } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import legacyAddress from '#adapters/payment/fixtures/checkout-completed-2020-03-02-address-paid.json' with { type: 'json' };
 import legacyLocker from '#adapters/payment/fixtures/checkout-completed-2020-03-02-locker-free.json' with { type: 'json' };
@@ -52,8 +52,10 @@ const line = (productId: string, name: string, productType: OrderLine['productTy
   const netCents = Math.round(grossCents * 100 / (100 + vatRate));
   return { productId, name, productType, grossCents, netCents, vatRate, vatCents: grossCents - netCents, vatExemptionBasis: null, issuedCount: null };
 };
-const productLine = (product: (typeof catalog)[keyof typeof catalog]): OrderLine =>
-  line(product.id, product.title, product.type, product.priceCents, product.vatRate);
+const productLine = (product: (typeof catalog)[keyof typeof catalog]): OrderLine => ({
+  ...line(product.id, product.title, product.type, product.priceCents, product.vatRate),
+  priceId: `price-${product.id}`,
+});
 
 const digitalCheckout = (apiVersion: string, suffix: string) => ({
   id: `evt_digital_${suffix}`,
@@ -102,6 +104,10 @@ beforeAll(async () => {
   await database.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Replay workspace', createdAt: now });
   await database.db.insert(products).values(Object.values(catalog).map((product) => ({
     ...product, tenantId, slug: product.id, description: product.title, currency: 'PLN', published: true, createdAt: now,
+  })));
+  await database.db.insert(productPrices).values(Object.values(catalog).map((product) => ({
+    id: `price-${product.id}`, tenantId, productId: product.id, kind: 'one_time' as const, interval: null,
+    amountCents: product.priceCents, currency: 'PLN', active: true, createdAt: now,
   })));
   await deps.tenantSecrets.upsert(tenantId, buildTenantSecret(tenantId, 'stripe.webhookSecret', secret, deps));
 }, 120_000);

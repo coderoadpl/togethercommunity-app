@@ -38,10 +38,17 @@ export const prepareWelcomePurchases = async (databaseUrl: string): Promise<void
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
   try {
+    const productIds = purchases.map((purchase) => purchase.productId);
     await client.query(
       'UPDATE products SET price_cents = 0 WHERE tenant_id = $1 AND id = ANY($2::text[])',
-      ['tenant-studio', purchases.map((purchase) => purchase.productId)],
+      ['tenant-studio', productIds],
     );
+    const updatedPrices = await client.query(
+      `UPDATE product_prices SET amount_cents = 0
+       WHERE tenant_id = $1 AND product_id = ANY($2::text[]) AND kind = 'one_time' AND active = true`,
+      ['tenant-studio', productIds],
+    );
+    assert(updatedPrices.rowCount === purchases.length, `expected ${purchases.length} active welcome prices, updated ${updatedPrices.rowCount ?? 0}`);
   } finally {
     await client.end();
   }

@@ -4,6 +4,23 @@ The import API moves an existing catalog and audience from another platform into
 
 Use it when you are switching platforms or restoring a bulk export. Do not use it for day-to-day writes — it creates and updates only records it created, never publishes, and never deletes.
 
+## Local bundle importer
+
+The operator-only local bundle command (`scripts/import.ts`) requires the target
+deployment's `SECRETS_MASTER_KEY` in the environment, in dry-run and apply mode.
+It validates that the variable is present before constructing the database client.
+The key must match the one used for erasure address digests; a different key cannot
+recognize those addresses. Load it securely before running from `app/`:
+
+```bash
+SECRETS_MASTER_KEY="${SECRETS_MASTER_KEY:?Load the deployment master key first}" \
+  pnpm run import --bundle ./example-bundle --tenant example=example --dry-run
+```
+
+Use the same environment and replace `--dry-run` with `--apply` to apply the bundle.
+This local database command is separate from the API-key-authenticated HTTP import
+API below.
+
 ## Import keys
 
 An owner creates import keys (API keys with the import scopes) in the panel at `/panel/integrations`, under **Integrations → API keys**. The secret is shown once at creation.

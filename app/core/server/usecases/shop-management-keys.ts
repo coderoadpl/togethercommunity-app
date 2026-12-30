@@ -184,6 +184,7 @@ export const listShopManagementKeyEvents = async (
   if (!tenant.ok) return tenant;
   return ok(await deps.shopManagementKeyEvents.list(tenant.value, {
     limit: input.limit,
+    ...(ctx.identity.staffGrantSource === 'direct' ? {} : { shopKeysOnly: true }),
     ...(input.apiKeyId === undefined ? {} : { apiKeyId: input.apiKeyId }),
     ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
   }));

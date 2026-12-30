@@ -222,7 +222,7 @@ export const testCheckoutRejection = (
   selection: CheckoutSelection,
 ): AppError | null =>
   input.couponCode !== undefined ||
-  (selection.productPrices?.reduce((total, price) => total + price.amountCents, 0) ?? selection.price?.amountCents ?? selection.product.priceCents) === 0
+  (selection.productPrices?.reduce((total, price) => total + price.amountCents, 0) ?? selection.price?.amountCents ?? 0) === 0
     ? validation('Test checkout requires a paid price without a coupon')
     : null;
 
@@ -281,20 +281,20 @@ const selectCheckoutProducts = async (
   let price: ProductPrice | null = null;
   if (input.priceId !== undefined) {
     price = await deps.prices.findById(tenantId, input.priceId);
-    if (!price || price.productId !== product.id || !price.active || price.imported === true || (price.interval !== null && price.interval !== 'month' && price.interval !== 'year')) {
+    if (!price || price.tenantId !== tenantId || price.productId !== product.id || !price.active || price.imported === true || (price.interval !== null && price.interval !== 'month' && price.interval !== 'year')) {
       return err(notFound(`No active price "${input.priceId}" for this product`));
     }
     if (input.currency !== undefined && price.currency !== input.currency) {
       return err(validation(`Price "${input.priceId}" uses ${price.currency}, but ${input.currency} was requested`));
     }
-  } else if (input.currency !== undefined) {
-    const activePrices = (await deps.prices.listActiveByProducts(tenantId, [product.id])).filter((price) => price.productId === product.id);
+  } else {
+    const activePrices = (await deps.prices.listActiveByProducts(tenantId, [product.id])).filter((price) => price.tenantId === tenantId && price.productId === product.id);
     const resolution = resolveSellableOneTimePrice(activePrices, input.currency, product.currency);
     if (resolution.kind === 'selected') price = resolution.price;
-    else if (resolution.kind === 'currency_unavailable' || (resolution.kind === 'missing' && input.currency !== product.currency)) {
+    else if (resolution.kind === 'currency_unavailable') {
       return err(validation(`No active one-time price for "${product.title}" in ${input.currency}`));
-    } else if (resolution.kind === 'ambiguous') {
-      return err(validation('Product requires an explicit active one-time price'));
+    } else {
+      return err(validation('Product requires an active price; send priceId, or currency for an unambiguous one-time price'));
     }
   }
 

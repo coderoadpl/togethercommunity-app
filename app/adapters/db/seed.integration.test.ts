@@ -3,11 +3,16 @@ import { hashPassword, verifyPassword } from 'better-auth/crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  ok,
+  SMOKE_TENANT_COURSE_PRODUCT_ID,
   SMOKE_TENANT_CREATOR_EMAIL,
   SMOKE_TENANT_ID,
   SMOKE_TENANT_MEMBER_EMAIL,
 } from '#core/domain/index.js';
+import { verifyCheckoutPriceEvidence } from '#core/server/usecases/checkout-price-evidence.js';
 
+import type { Db } from './client.js';
+import { createProductPriceRepository } from './repositories.js';
 import { seedMarkersPresent } from './seed-markers.js';
 import { createTestDatabase } from './test-database-name.js';
 
@@ -21,18 +26,24 @@ const PREVIOUS_DEMO_PASSWORD = 'demo1234';
 const passwordedCreators = (column: string): string =>
   `(${column} LIKE 'creator%@together.dev' OR ${column} = '${SMOKE_TENANT_CREATOR_EMAIL}')`;
 let testDatabaseUrl: string;
+let testDb: Db;
 let closeTestDatabase: () => Promise<void>;
 
-const runDatabaseScript = (script: 'seed.ts' | 'reseed.ts'): void => {
+const runDatabaseScript = (script: 'seed.ts' | 'reseed.ts', useFixedBaseTime = true): void => {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    DATABASE_URL: testDatabaseUrl,
+    BETTER_AUTH_SECRET: 'seed-integration-secret-at-least-32-characters',
+  };
+  if (useFixedBaseTime) {
+    env['SEED_BASE_TIME'] = '2026-07-15T08:00:00.000Z';
+  } else {
+    delete env['SEED_BASE_TIME'];
+  }
   const result = spawnSync(tsxBin, [`adapters/db/${script}`], {
     cwd: process.cwd(),
     encoding: 'utf8',
-    env: {
-      ...process.env,
-      DATABASE_URL: testDatabaseUrl,
-      BETTER_AUTH_SECRET: 'seed-integration-secret-at-least-32-characters',
-      SEED_BASE_TIME: '2026-07-15T08:00:00.000Z',
-    },
+    env,
   });
   expect(result.status, result.stderr || result.stdout).toBe(0);
 };
@@ -59,6 +70,7 @@ let client: pg.Client;
 const connectTestDatabase = async (templateName?: string): Promise<void> => {
   const testDatabase = await createTestDatabase('together_seed_integration_test', baseDatabaseUrl, templateName);
   testDatabaseUrl = testDatabase.url;
+  testDb = testDatabase.db;
   closeTestDatabase = testDatabase.close;
   client = new pg.Client({ connectionString: testDatabaseUrl });
   await client.connect();
@@ -157,6 +169,30 @@ describe('demo seed lifecycle', () => {
     expect(publicCourses.rows.map(({ id }) => id)).toEqual(['course-js']);
     expect(publicSpaces.rows.map(({ id }) => id)).toEqual(['space-studio-community']);
     expect(homeSpace.rows).toEqual([{ default_home_space_id: 'space-studio-community' }]);
+  }, 180_000);
+
+  it('dates seeded product prices no later than seed time so immediate checkouts pass price evidence', async () => {
+    runDatabaseScript('seed.ts', false);
+    const capturedAt = new Date().toISOString();
+
+    const seededPrices = await client.query<{ id: string; created_at: string }>(
+      'SELECT id, created_at FROM product_prices',
+    );
+    expect(seededPrices.rows.length).toBeGreaterThan(0);
+    for (const row of seededPrices.rows) {
+      expect(Date.parse(row.created_at), `${row.id} created_at=${row.created_at} > capturedAt=${capturedAt}`)
+        .toBeLessThanOrEqual(Date.parse(capturedAt));
+    }
+
+    const prices = createProductPriceRepository(testDb);
+    const evidence = await verifyCheckoutPriceEvidence(
+      SMOKE_TENANT_ID,
+      [{ productId: SMOKE_TENANT_COURSE_PRODUCT_ID, priceId: `price-${SMOKE_TENANT_COURSE_PRODUCT_ID}`, grossCents: 9900, quantity: 1 }],
+      'PLN',
+      prices,
+      { acceptReplacedPrice: false, capturedAt },
+    );
+    expect(evidence).toEqual(ok(null));
   }, 180_000);
 });
 

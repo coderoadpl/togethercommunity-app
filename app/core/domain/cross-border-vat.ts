@@ -255,6 +255,9 @@ const viesOutcome = (vies: ViesConsultation, buyerName: string | null): ViesOutc
   }
 };
 
+export const viesConfirmsBusinessBuyer = (vies: ViesConsultation, buyerName: string | null): boolean =>
+  viesOutcome(vies, buyerName).business;
+
 const orderVatDecisionLineSchema = z.object({
   index: z.number().int().min(0),
   row: z.enum(DECISION_ROWS),
@@ -339,6 +342,7 @@ export interface OssThresholdState {
   currentYearExceeded: boolean;
   previousYearExceeded: boolean;
   pendingOrders: number;
+  pendingRegistrationOrders?: number;
   laterFinalSalesReachPlnCents: number | null;
   soldUnderOssRegistration: boolean;
   laterPolishVatOrderIds: string[];
@@ -388,7 +392,7 @@ const likelyPlaceOfSupply = (line: OrderDecisionLineInput, facts: ThresholdFacts
 
 const countsTowardThreshold = (line: OrderDecisionLineInput, facts: ThresholdFacts): boolean => {
   const place = likelyPlaceOfSupply(line, facts);
-  return !facts.business && line.supplyKind !== 'virtual_education' && place !== null && buyerRegion(place) === 'EU';
+  return !facts.business && line.grossCents > 0 && line.supplyKind !== 'virtual_education' && place !== null && buyerRegion(place) === 'EU';
 };
 
 const thresholdNetCents = (line: OrderDecisionLineInput): number =>
@@ -413,6 +417,10 @@ const unknownBuyerEvidence = (input: Pick<OrderDecisionInput, 'cardCountry' | 'd
 const domesticByEvidence = (evidence: readonly LocationEvidence[]): boolean =>
   evidence.length > 0 && evidence.every((item) => item.country === 'PL');
 
+export const orderMayCountAtUnknownPlace = (facts: Pick<ThresholdFacts, 'buyerCountry' | 'deliveryCountry' | 'cardCountry' | 'lines'>): boolean =>
+  facts.buyerCountry === null && facts.deliveryCountry === null && facts.cardCountry === null
+  && facts.lines.some((line) => line.supplyKind !== 'virtual_education' && line.grossCents > 0);
+
 export const orderCountsTowardThreshold = (facts: ThresholdFacts): boolean =>
   facts.lines.some((line) => countsTowardThreshold(line, facts));
 
@@ -432,6 +440,8 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
   const vies = viesOutcome(input.vies, input.buyerName);
   const facts: ThresholdFacts = { ...input, business: vies.business };
   if (orderCountsTowardThreshold(facts) && input.threshold.pendingOrders > 0) return { status: 'blocked' };
+  if (!input.settings.enabled && (input.threshold.pendingRegistrationOrders ?? 0) > 0
+    && (orderCountsTowardThreshold(facts) || orderMayCountAtUnknownPlace(facts))) return { status: 'blocked' };
   const settled = thresholdSettled(input.settings, input.threshold);
   const impliedByRegistration = registrationImpliesDestinationChoice(input.settings, input.taxPointDate);
   const baseCents = orderThresholdBaseCents(facts, impliedByRegistration && !settled);
@@ -447,7 +457,8 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
   const manual = (reason: ManualHandlingReasonCode, lineIndex: number | null = null, country: string | null = null) => {
     manualReasons.push({ reason, lineIndex, country });
   };
-  const coveredLaterOrderIds = impliedByRegistration && thresholdNetPlnCents > 0 ? input.threshold.laterPolishVatOrderIds : [];
+  const covered = impliedByRegistration && !vies.business && (thresholdNetPlnCents > 0 || orderMayCountAtUnknownPlace(facts));
+  const coveredLaterOrderIds = covered ? input.threshold.laterPolishVatOrderIds : [];
   if (coveredLaterOrderIds.length > 0 || changesLaterFinalSale(input.threshold, thresholdNetPlnCents, thresholdExceeded)) {
     manualReasons.push(laterSaleDecidedFirst(coveredLaterOrderIds));
   }
@@ -514,6 +525,12 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
     legalBasis: status === 'decided' ? unique(lines.map((line) => lineLegalBasis(line, !chosenOrExceeded && impliedByRegistration))) : [],
   };
 };
+
+export const ossRegistrationHistorySchema = z.object({
+  soldUnderOssRegistration: z.boolean(),
+  pendingRegistrationOrders: z.number().int().nonnegative(),
+  laterPolishVatOrderIds: z.array(z.string()),
+});
 
 export const ossThresholdCounterSchema = z.object({
   enabled: z.boolean(),

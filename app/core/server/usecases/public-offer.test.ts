@@ -119,6 +119,18 @@ const fakeProducts = (initial: Product[]): ProductRepository => ({
 });
 
 describe('getPublicOffer', () => {
+  it.each([0, 1100, 9900])('shows the configured default instead of base amount %s', async (priceCents) => {
+    const item = { ...product('published', 't-acme', true), priceCents };
+    const prices: ProductPrice[] = [
+      { id: 'eur', tenantId: item.tenantId, productId: item.id, kind: 'one_time', interval: null, active: true, amountCents: 1500, currency: 'EUR', createdAt: item.createdAt },
+      { id: 'pln', tenantId: item.tenantId, productId: item.id, kind: 'one_time', interval: null, active: true, amountCents: 4900, currency: 'PLN', createdAt: item.createdAt },
+    ];
+    expect(await getPublicOffer(tenant, {
+      products: fakeProducts([item]), prices: { ...noPrices, listActiveByProducts: async () => prices },
+      lessons: noLessons, courses: noCourses, tenants: fakeTenants(),
+    })).toMatchObject({ ok: true, value: { products: [{ priceCents: 4900, currency: 'PLN' }] } });
+  });
+
   it('advertises only unambiguous active one-time currencies while preserving all price rows', async () => {
     const item = product('published', 't-acme', true);
     const prices: ProductPrice[] = ['PLN', 'PLN', 'EUR'].map((currency, index) => ({

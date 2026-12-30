@@ -18,11 +18,24 @@ export interface OssThresholdTotals {
   currentYearExceeded: boolean;
   previousYearExceeded: boolean;
   pendingOrders: number;
+  pendingRegistrationOrders?: number;
   manualOrders: number;
   laterFinalSalesReachPlnCents: number | null;
   soldUnderOssRegistration: boolean;
   laterPolishVatOrderIds: string[];
 }
+
+export const emptyOssThresholdTotals = (): OssThresholdTotals => ({
+  currentYearNetPlnCents: 0,
+  previousYearNetPlnCents: 0,
+  currentYearExceeded: false,
+  previousYearExceeded: false,
+  pendingOrders: 0,
+  manualOrders: 0,
+  laterFinalSalesReachPlnCents: null,
+  soldUnderOssRegistration: false,
+  laterPolishVatOrderIds: [],
+});
 
 export interface LedgerPosition {
   orderId: string;
@@ -48,9 +61,11 @@ export interface OrderVatDecisionRepository {
   findByOrder(tenantId: string, orderId: string): Promise<OrderVatDecision | null>;
   thresholdTotals(tenantId: string, mode: 'live' | 'test', taxYear: number, position: LedgerPosition | null): Promise<OssThresholdTotals>;
   firstDestinationChoiceSaleDate(tenantId: string): Promise<string | null>;
+  hasOssRegistrationExposure(tenantId: string, mode: 'live' | 'test'): Promise<boolean>;
+  withOssThresholdLock<T>(tenantId: string, mode: 'live' | 'test', work: () => Promise<T>): Promise<T>;
   decide(
     tenantId: string,
-    input: LedgerPosition & { mode: 'live' | 'test'; taxYear: number },
+    input: LedgerPosition & { mode: 'live' | 'test'; taxYear: number; readThresholdTotals?: boolean },
     compute: (locked: OrderVatDecisionLock) => Result<OrderVatDecision, AppError>,
   ): Promise<Result<OrderVatDecision, AppError>>;
 }

@@ -731,7 +731,7 @@
           {
             "active": true,
             "amountCents": 7900,
-            "createdAt": "2026-07-01T12:01:03.000Z",
+            "createdAt": "2026-07-01T12:00:00.000Z",
             "currency": "PLN",
             "id": "price-product-download-workbook",
             "imported": false,

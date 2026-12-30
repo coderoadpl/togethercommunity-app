@@ -531,6 +531,27 @@ describe.each(['single', 'cart'] as const)('%s checkout page shown again by the 
     await sessions.succeed(1);
   });
 
+  it('abandons a held submission when a price refresh changes the payable order', async () => {
+    const { pay, sessions, releaseLookup, view } = await openLockerCheckout(kind);
+    fireEvent.click(pay);
+    await waitFor(() => expect(pay).toBeDisabled());
+    server.use(http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: {
+      tenant: { slug: 'acme', name: 'Acme School' }, contentVersion: 2,
+      products: [{ id: ebook, type: 'physical', deliveryMethod: 'shipping', slug: 'poster', title: 'Poster', description: '',
+        coverUrl: null, priceCents: 3000, currency: 'PLN',
+        prices: [{ id: 'price-poster', kind: 'one_time', interval: null, amountCents: 3000, currency: 'PLN' }] }],
+    } })));
+    await act(async () => { await view.queryClient.refetchQueries({ queryKey: actions.checkoutOffer(ebook).queryKey }); });
+    await waitFor(() => expect(pay).toHaveTextContent('35.00'));
+    await releaseLookup();
+
+    expect(sessions.requests).toHaveLength(0);
+    await waitFor(() => expect(pay).toBeEnabled());
+    fireEvent.click(pay);
+    await waitFor(() => expect(sessions.requests).toHaveLength(1));
+    await sessions.succeed(0);
+  });
+
   it.each(['after the lookup', 'before the lookup'] as const)('ends a locker hold on pagehide and accepts a new press %s after restore', async (press) => {
     const { pay, sessions, releaseLookup } = await openLockerCheckout(kind);
     fireEvent.click(pay);
@@ -645,7 +666,7 @@ describe.each(['single', 'cart'] as const)('%s checkout page shown again by the 
     expect(assign.mock.calls).toEqual([[`${hostedUrl}/2`], [`${hostedUrl}/3`]]);
   });
 
-  it('starts a new session when the buyer returns from the payment page and pays again', async () => {
+  it('known defect: starts a new session when the buyer returns from the payment page and pays again', async () => {
     const { assign, pay, requests } = await openCheckout(kind, { url: hostedUrl });
     fireEvent.click(pay);
     await waitFor(() => expect(assign.mock.calls).toEqual([[hostedUrl]]));
@@ -658,17 +679,19 @@ describe.each(['single', 'cart'] as const)('%s checkout page shown again by the 
     expect(requests).toHaveLength(2);
   });
 
-  it('creates one session for fast presses, before and after the redirect answer, until the page is left', async () => {
-    const { assign, pay, requests } = await openCheckout(kind, { url: hostedUrl });
-    fireEvent.click(pay);
-    fireEvent.click(pay);
-    await waitFor(() => expect(assign).toHaveBeenCalledOnce());
-    await waitFor(() => expect(pay).toBeEnabled());
-    fireEvent.click(pay);
-    await waitForLateRequests();
+  it('creates one session for fast presses and resumes only that session after its answer', async () => {
+    const sessions = captureSessions();
+    const { assign, pay } = await openCheckout(kind, { url: hostedUrl });
+    await act(async () => { submitTwice(pay); });
+    expect(sessions.requests).toHaveLength(1);
+    expect(assign).not.toHaveBeenCalled();
+    await sessions.succeed(0);
+    expect(assign.mock.calls).toEqual([[`${hostedUrl}/1`]]);
 
-    expect(requests).toHaveLength(1);
-    expect(assign).toHaveBeenCalledOnce();
+    await act(async () => { submitTwice(pay); });
+
+    expect(sessions.requests).toHaveLength(1);
+    expect(assign.mock.calls).toEqual([[`${hostedUrl}/1`], [`${hostedUrl}/1`], [`${hostedUrl}/1`]]);
   });
 
   it('starts one retry for two same-tick submissions after an error without changing the form', async () => {
@@ -804,12 +827,12 @@ describe.each(['single', 'cart'] as const)('%s checkout page shown again by the 
     await waitFor(() => expect(pay).toBeEnabled());
     act(() => { showPage(false); });
     fireEvent.click(pay);
-    await waitForLateRequests();
+    await waitFor(() => expect(assign.mock.calls).toEqual([[hostedUrl], [hostedUrl]]));
     expect(requests).toHaveLength(1);
 
     restoreFromBackForwardCache();
     fireEvent.click(pay);
-    await waitFor(() => expect(assign).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(assign.mock.calls).toEqual([[hostedUrl], [hostedUrl], [hostedUrl]]));
     expect(requests).toHaveLength(2);
   });
 
@@ -836,17 +859,44 @@ describe.each(['single', 'cart'] as const)('%s checkout page shown again by the 
     await waitFor(() => expect(assign).toHaveBeenCalledTimes(2));
   });
 
-  it('keeps the existing free-order redirect behavior after a restore', async () => {
-    const completionUrl = `https://checkout.example.test/checkout/${ebook}?status=success`;
+  it('keeps a submitted free order instead of a payable form after a restore', async () => {
+    const completionUrl = `https://checkout.example.test/checkout/${ebook}?status=success&session_id=free_example`;
     const { assign, pay, requests } = await openCheckout(kind, { url: completionUrl, free: true });
     fireEvent.click(pay);
     await waitFor(() => expect(assign.mock.calls).toEqual([[completionUrl]]));
     restoreFromBackForwardCache();
-    await waitFor(() => expect(pay).toBeEnabled());
-    fireEvent.click(pay);
-    await waitFor(() => expect(assign.mock.calls).toEqual([[completionUrl], [completionUrl]]));
 
-    expect(requests).toHaveLength(2);
+    expect(screen.queryByTestId('checkout-pay-cta')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Order submitted' })).toBeVisible();
+    expect(screen.getByRole('link', { name: 'View order status' })).toHaveAttribute('href', completionUrl);
+    expect(requests).toHaveLength(1);
+  });
+
+  it('resumes the returned hosted session when navigation was stopped without creating another', async () => {
+    const sessions = captureSessions();
+    const { assign, pay } = await openCheckout(kind, { url: hostedUrl });
+    fireEvent.click(pay);
+    await waitFor(() => expect(sessions.requests).toHaveLength(1));
+    await sessions.succeed(0);
+    expect(assign.mock.calls).toEqual([[`${hostedUrl}/1`]]);
+
+    await act(async () => { fireEvent.click(pay); });
+
+    expect(assign.mock.calls).toEqual([[`${hostedUrl}/1`], [`${hostedUrl}/1`]]);
+    expect(pay).toHaveTextContent('Continue to payment');
+    expect(sessions.requests).toHaveLength(1);
+  });
+
+  it('ignores a successful payment-session answer after the page unmounts', async () => {
+    const sessions = captureSessions();
+    const { assign, pay, view } = await openCheckout(kind, { url: hostedUrl });
+    fireEvent.click(pay);
+    await waitFor(() => expect(sessions.requests).toHaveLength(1));
+    view.unmount();
+    await sessions.succeed(0);
+
+    expect(assign).not.toHaveBeenCalled();
+    expect(sessions.requests).toHaveLength(1);
   });
 
   it('refuses a live session after the return from a test payment page and then shows the live mode', async () => {

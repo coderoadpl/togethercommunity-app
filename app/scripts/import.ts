@@ -30,6 +30,7 @@ const USAGE = `Usage: pnpm run import --bundle <dir> --tenant <bundleSlug>=<targ
   [--dry-run | --apply] [--create-tenants --owner-email <email>] [--database-url <url>]
 
 The bundle directory is an import bundle (contains tenants/<slug>/*.json).
+Required environment: SECRETS_MASTER_KEY must match the target deployment.
 Default mode is --dry-run: nothing is written, a diff report is produced.`;
 
 interface CliArgs {
@@ -319,6 +320,7 @@ const renderReport = (
 
 const main = async (): Promise<number> => {
   const args = parseArgs(process.argv.slice(2));
+  const environment = z.object({ SECRETS_MASTER_KEY: z.string().min(1) }).parse(process.env);
 
   const db = createDb('node-postgres', args.databaseUrl);
   const auth = createAuth(db, {
@@ -339,10 +341,7 @@ const main = async (): Promise<number> => {
     google: null,
   });
   const gateway = createImportAuthGateway(auth);
-  const emailHmac = createEmailHmac(
-    process.env['SECRETS_MASTER_KEY'] ??
-      'dG9nZXRoZXItZGV2LXNlY3JldHMtbWFzdGVyLWtleSE=',
-  );
+  const emailHmac = createEmailHmac(environment.SECRETS_MASTER_KEY);
   const nowIso = (): string => new Date().toISOString();
 
   const resolved = await resolveImportTenants(db, gateway, args.mappings, {

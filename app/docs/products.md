@@ -22,6 +22,18 @@ and the shop manifest. See
 for what is refused and what stays allowed. Restoring a product version never
 changes its sales channel.
 
+## Checkout consents
+
+When staff attach checkout marketing consent definitions through the product
+access editor, every newly added id must exist in the product's workspace.
+An unknown id refuses the whole update with a validation message. An id already
+stored on the product can be kept while editing or removed, even if its
+definition is no longer available. When recording the selected checkout consents,
+checkout skips missing, archived and non-optional-marketing definitions; only
+active optional marketing definitions are recorded. Skipping one does not prevent
+recording later valid selections. Product-access proposals still cannot set
+checkout consent definitions.
+
 ## Gallery
 
 Besides its cover (`coverUrl`), every product has an ordered gallery, `images`:

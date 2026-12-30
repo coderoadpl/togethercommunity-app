@@ -3,6 +3,12 @@
 Create a tenant API key with the `transactional` scope. Existing unscoped keys keep their legacy enrollment and marketing access and cannot use this API.
 
 An owner can create the limited key through `POST /api/api-keys` with `{"name":"orders-app","scopes":["transactional"]}`. The secret is returned once.
+New tenant API keys need a name not used by an active, unexpired key in the
+workspace. The name check and insertion share one transaction under the existing
+workspace row lock, so simultaneous creations cannot both claim an active name.
+A revoked or expired key frees its name. The names `staff-refunds`
+and `payment-event-rejections` are reserved for platform messages and cannot be
+issued; existing keys with either name receive `404` on message-status reads.
 
 Send the key in `x-api-key`. Resolve the tenant through its normal tenant hostname or send the tenant slug in `x-tenant` when using a shared host.
 
@@ -65,6 +71,11 @@ erasure requires a live member with that address and a live paid order or a
 sign-in after the latest erasure. An erased-member record or an erasure
 suppression for the address counts, whether or not the suppression has been
 lifted.
+
+Status ownership is still the source application name, not a stored key id.
+Existing duplicate names keep their current status access. Revoking a key and
+reusing its name also reuses that source's status access. A stored key id would be
+needed for per-key ownership; serializing creation does not provide that guarantee.
 
 ## Message language
 

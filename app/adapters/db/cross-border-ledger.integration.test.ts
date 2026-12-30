@@ -52,8 +52,9 @@ const reverseOverlapTenant = 'overlap-reverse';
 const simultaneousOverlapTenants = Array.from({ length: 8 }, (_, index) => `overlap-simultaneous-${String(index)}`);
 const overlapTenants = [...overlapCases.map(([, id]) => id), ...unaffectedOverlapCases.map(([, id]) => id), reverseOverlapTenant, ...simultaneousOverlapTenants];
 const attemptWorkspaces = ['attempts-second-first', 'attempts-first-first', 'attempts-simultaneous', 'attempt-crashed'] as const;
+const followUpTenants = ['explicit-unsupported', 'supported-unknown', 'supported-unknown-overlap', 'free-download'] as const;
 const noticeTenant = 'notices';
-const allWorkspaces = [...attemptWorkspaces, noticeTenant, ...workspaces, ...orderedWorkspaces, ...notCountingWorkspaces.map(([id]) => id), ...registrationTenants, ...overlapTenants];
+const allWorkspaces = [...followUpTenants, ...attemptWorkspaces, noticeTenant, ...workspaces, ...orderedWorkspaces, ...notCountingWorkspaces.map(([id]) => id), ...registrationTenants, ...overlapTenants];
 const settings = { ...CROSS_BORDER_VAT_DISABLED, enabled: true, ossRegistered: true, vatUeRegistered: true };
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 
@@ -196,6 +197,39 @@ beforeAll(async () => {
 afterAll(async () => { await database?.close(); });
 
 describe('OSS threshold ledger through the decision code and the local database', () => {
+  it('starts the explicit binding with a qualifying unsupported-currency sale without inventing a PLN amount', async () => {
+    const tenantId = 'explicit-unsupported';
+    const sold = koruna(tenantId, 'sale', '2026-12-31T23:00:00.000Z');
+    await database.db.insert(orders).values(sold);
+    const h = ledger();
+    expect(await h.run(tenantId, sold, { ...settings, destinationTaxationChosen: true })).toMatchObject({ ok: true, value: { status: 'manual', thresholdNetPlnCents: null } });
+    expect(await h.deps.decisions.firstDestinationChoiceSaleDate(tenantId)).toBe('2027-01-01');
+    expect(await h.deps.decisions.thresholdTotals(tenantId, 'live', 2027, null)).toMatchObject({ currentYearNetPlnCents: 0 });
+  });
+
+  it('keeps a supported-currency sale at an unknown place covered rather than recording a known zero', async () => {
+    const tenantId = 'supported-unknown';
+    const sold = atUnknownPlace(small(tenantId, 'unknown', '2026-12-31T23:00:00.000Z'));
+    await database.db.insert(orders).values(sold);
+    const h = ledger();
+    expect(await h.run(tenantId, sold)).toMatchObject({ ok: true, value: { status: 'manual', thresholdNetPlnCents: null, manualReasons: [{ reason: 'billing_country_missing' }] } });
+    expect(await h.deps.decisions.thresholdTotals(tenantId, 'live', 2027, null)).toMatchObject({ soldUnderOssRegistration: true });
+    const later = small(tenantId, 'later', '2027-01-02T10:00:00Z');
+    await database.db.insert(orders).values(later);
+    expect(await h.run(tenantId, later, { ...settings, ossRegistered: false })).toMatchObject({ ok: true, value: { status: 'manual', manualReasons: [{ reason: 'oss_registration_ended' }] } });
+  });
+
+  it.each([false, true])('does not let a free download beside paid virtual education start a binding at unknown place=%s', async (unknownPlace) => {
+    const tenantId = 'free-download';
+    const original = koruna(tenantId, String(unknownPlace), '2026-12-31T23:00:00.000Z');
+    const mixed = { ...original, lines: original.lines?.flatMap((line) => [line, { ...line, productType: 'digital_download' as const, grossCents: 0 }]) };
+    const sold = unknownPlace ? atUnknownPlace(mixed) : mixed;
+    await database.db.insert(orders).values(sold);
+    const h = ledger();
+    expect(await h.run(tenantId, sold, { ...settings, destinationTaxationChosen: true, courseSupplyClassification: 'virtual_education' })).toMatchObject({ ok: true, value: { status: 'manual', thresholdNetPlnCents: 0, manualReasons: [{ reason: 'currency_unsupported' }] } });
+    expect(await h.deps.decisions.firstDestinationChoiceSaleDate(tenantId)).toBeNull();
+    expect(await h.deps.decisions.thresholdTotals(tenantId, 'live', 2027, null)).toMatchObject({ soldUnderOssRegistration: false });
+  });
   it.each(workspaces)('resolves two pending sales and the sale they hold when retried %s, matching a sequential computation', async (tenantId) => {
     const { a, b, c } = salesOf(tenantId);
     const h = ledger();
@@ -321,12 +355,12 @@ describe('OSS threshold ledger through the decision code and the local database'
     expect(results).toEqual(expected);
   });
 
-  const pausedInCardLookup = () => {
+  const pausedInCardLookup = (country: string | null = 'DE') => {
     let reached = () => {};
     let resume = () => {};
     const paused = new Promise<void>((resolve) => { reached = resolve; });
     const resumed = new Promise<void>((resolve) => { resume = resolve; });
-    const h = ledger({ paymentCountry: { cardCountry: async () => { reached(); await resumed; return 'DE'; } } });
+    const h = ledger({ paymentCountry: { cardCountry: async () => { reached(); await resumed; return country; } } });
     h.restoreRate();
     return { run: h.run, paused, resume: () => { resume(); } };
   };
@@ -347,6 +381,27 @@ describe('OSS threshold ledger through the decision code and the local database'
     expect(await quick.run(tenantId, unregistered.order, unregistered.election)).toEqual(overtaking);
     return { overtaking: rowsOrReasons(overtaking), resumed: rowsOrReasons(resumed), quick };
   };
+
+  it('names the later Polish-VAT sale overtaking a registered PLN sale at an unknown place', async () => {
+    const tenantId = 'supported-unknown-overlap';
+    const registered = { ...small(tenantId, 'registered', '2027-01-01T10:00:00.000Z'), billing: null };
+    const later = small(tenantId, 'later', '2027-01-02T10:00:00.000Z');
+    await database.db.insert(orders).values([registered, later]);
+    const slow = pausedInCardLookup(null);
+    const quick = ledger();
+    quick.restoreRate();
+    const started = slow.run(tenantId, registered, settings);
+    await slow.paused;
+    try {
+      expect(rowsOrReasons(await quick.run(tenantId, later, { ...settings, ossRegistered: false }))).toEqual(['E1']);
+    } finally { slow.resume(); }
+    const result = await started;
+    expect(result).toMatchObject({ ok: true, value: { status: 'manual', thresholdNetPlnCents: null, manualReasons: expect.arrayContaining([
+      { reason: 'billing_country_missing', lineIndex: null, country: null },
+      { reason: 'later_sale_decided_first', lineIndex: null, country: null, laterOrderIds: [later.id] },
+    ]) } });
+    expect(await quick.deps.decisions.findByOrder(tenantId, later.id)).toMatchObject({ status: 'decided', lines: [{ row: 'E1' }] });
+  });
 
   it.each(overlapCases)('asks staff to reconcile the first registered sale with %s that got Polish VAT while it was being decided', async (_, tenantId, _registered, _unregistered, overtaking, resumed) => {
     const result = await decideUnregisteredDuringRegistered(tenantId);
@@ -428,7 +483,7 @@ describe('OSS threshold ledger through the decision code and the local database'
     expect(results).toEqual(results.map(() => ok(stored)));
   });
 
-  it('keeps an attempt that broke off after recording its election retryable, out of every total and in nobody\'s way', async () => {
+  it('keeps an interrupted election retryable and outside monetary totals while exposing its potential binding', async () => {
     const tenantId = 'attempt-crashed';
     const { attempted, later } = attemptedSales(tenantId);
     const broken = ledger({ paymentCountry: { cardCountry: async () => { throw new Error('Card lookup broke off'); } } });
@@ -443,7 +498,7 @@ describe('OSS threshold ledger through the decision code and the local database'
     for (const taxYear of [2027, 2028]) {
       expect(await h.deps.decisions.thresholdTotals(tenantId, 'live', taxYear, null)).toEqual({
         currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0, manualOrders: 0,
-        laterFinalSalesReachPlnCents: null, soldUnderOssRegistration: false, laterPolishVatOrderIds: [],
+        laterFinalSalesReachPlnCents: null, soldUnderOssRegistration: false, laterPolishVatOrderIds: [], pendingRegistrationOrders: 1,
       });
     }
     expect(rowsOrReasons(await h.run(tenantId, later.order, later.election))).toEqual(['E1']);

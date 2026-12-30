@@ -43,6 +43,16 @@ describe('cross-border VAT settings', () => {
     await waitFor(() => expect(updates).toHaveBeenCalledWith({ crossBorderVat: { enabled: true } }));
   });
 
+  it('can enable handling again when the explicit choice is stored while handling is off', async () => {
+    const updates = recordUpdates();
+    renderWithProviders(<CrossBorderVatSettingsSection canEdit stored={{ ...CROSS_BORDER_VAT_DISABLED, destinationTaxationChosen: true }} />);
+    expect(screen.queryByLabelText(copy.destinationTaxationChosen)).not.toBeInTheDocument();
+    const enabled = screen.getByLabelText(copy.enabled);
+    expect(enabled).toBeEnabled();
+    await userEvent.click(enabled);
+    await waitFor(() => expect(updates).toHaveBeenCalledWith({ crossBorderVat: { enabled: true } }));
+  });
+
   it('saves the destination choice and OSS registration separately and shows pending and manual orders', async () => {
     const updates = recordUpdates();
     const stored = { ...CROSS_BORDER_VAT_DISABLED, enabled: true };
@@ -66,6 +76,22 @@ describe('cross-border VAT settings', () => {
     expect(screen.getByLabelText(copy.destinationTaxationChosen)).toBeDisabled();
     expect(screen.getByLabelText(copy.enabled)).toBeDisabled();
     expect(screen.getByLabelText(copy.ossRegistered)).toBeEnabled();
+  });
+
+  it.each([
+    ['2026-12-31T22:59:59.000Z', true],
+    ['2026-12-31T23:00:00.000Z', false],
+  ] as const)('uses the Warsaw date for the binding end at %s', async (instant, locked) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(instant));
+    try {
+      recordUpdates({ destinationChoiceBindingEnds: '2027-01-01' });
+      renderWithProviders(<CrossBorderVatSettingsSection canEdit stored={{ ...CROSS_BORDER_VAT_DISABLED, enabled: true, destinationTaxationChosen: true }} />);
+      await screen.findByTestId('oss-threshold-counter');
+      await waitFor(() => expect(screen.getByLabelText(copy.ossRegistered)).toBeEnabled());
+      if (locked) expect(screen.getByLabelText(copy.destinationTaxationChosen)).toBeDisabled();
+      else expect(screen.getByLabelText(copy.destinationTaxationChosen)).toBeEnabled();
+    } finally { vi.useRealTimers(); }
   });
 
   const below = { exceeded: false, currentYearNetPlnCents: 10_000 };

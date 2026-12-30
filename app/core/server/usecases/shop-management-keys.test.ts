@@ -39,6 +39,7 @@ const ctx = (staffRole: StaffRole | null, tenantId: string | null = 't1'): Ctx =
     tenantSlug: tenantId ? 'acme' : null,
     tenantName: tenantId ? 'Acme' : null,
     staffRole,
+    staffGrantSource: 'direct',
     memberId: null,
     image: null,
     memberDisplayName: null,

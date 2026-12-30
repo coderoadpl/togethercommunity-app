@@ -155,7 +155,9 @@ beforeAll(async () => {
     vatRate: typeof product.vatRate === 'number' ? product.vatRate : null, createdAt: product.createdAt,
   })));
   await database.db.insert(productPrices).values([
+    { id: 'price-course-1', tenantId: legacyTenant.id, productId: 'course-1', kind: 'one_time', interval: null, amountCents: 4900, currency: 'PLN', active: true, createdAt: '2026-11-01T09:00:00.000Z' },
     { id: 'price-printed-1', tenantId: legacyTenant.id, productId: 'printed-1', kind: 'one_time', interval: null, amountCents: 2100, currency: 'PLN', active: true, createdAt: '2026-11-01T09:00:00.000Z' },
+    { id: 'price-poster-1', tenantId: legacyTenant.id, productId: 'poster-1', kind: 'one_time', interval: null, amountCents: 3500, currency: 'PLN', active: true, createdAt: '2026-11-01T09:00:00.000Z' },
   ]);
 }, 60_000);
 afterAll(async () => { await database?.close(); });

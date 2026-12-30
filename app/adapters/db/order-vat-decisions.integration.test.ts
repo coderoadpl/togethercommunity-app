@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CROSS_BORDER_VAT_DISABLED, ok, orderSchema } from '#core/domain/index.js';
 import { OSS_THRESHOLD_PLN_CENTS, type OrderVatDecision } from '#core/domain/cross-border-vat.js';
 import type { OssThresholdTotals } from '#core/server/index.js';
+import { createOrderVatDecisionsFake } from '#core/server/testing/order-vat-decisions-fake.js';
 
 import { createOrderVatDecisionRepository } from './order-vat-decisions.js';
 import { members, orders, orderVatDecisions, products, tenants, user } from './schema.js';
@@ -36,8 +37,14 @@ const coveredSales: [string, Partial<OrderVatDecision>][] = [
 ];
 const polishVatTenant = 'polish-vat';
 const polishVatOrderIds = ['kept', 'kept-later', 'kept-last', 'kept-test', 'other-treatment', 'resolving', 'outside', 'unnamed', 'reporting', 'reporting-test'];
-const tenantIds = ['workspace', 'other', polishVatTenant, ...coveredSales.map(([tenantId]) => tenantId)];
-const workspaceOrderIds = ['first', 'pending', 'previous', 'test-mode', 'excluded', 'manual', 'chosen-manual', 'chosen-pending', ...registeredOrderIds, ...raceOrderIds];
+const parityCountries = [null, 'PL', 'DE', 'GR', 'US', 'GB', 'ZZ'];
+const parityCases = parityCountries.flatMap((buyerCountry) => parityCountries.flatMap((deliveryCountry) => ['2026-12-31', '2027-01-01'].flatMap((taxPointDate) => [false, true].map((reservation) => ({ buyerCountry, deliveryCountry, taxPointDate, reservation })))));
+const parityTenantIds = parityCases.map((_item, index) => `parity-${String(index)}`);
+const positionTenant = 'position-parity';
+const positionIds = ['position-A', 'position-Z', 'position-a', 'position-z'];
+const tenantIds = [positionTenant, ...parityTenantIds, 'workspace', 'other', polishVatTenant, ...coveredSales.map(([tenantId]) => tenantId)];
+const recordedQueries: string[] = [];
+const workspaceOrderIds = ['no-totals', 'first', 'pending', 'previous', 'test-mode', 'excluded', 'manual', 'chosen-manual', 'chosen-pending', ...registeredOrderIds, ...raceOrderIds];
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 
 const decision = (orderId: string, overrides: Partial<OrderVatDecision> = {}): OrderVatDecision => ({
@@ -70,12 +77,12 @@ const input = (orderId: string, overrides: { mode?: 'live' | 'test'; taxYear?: n
   ({ orderId, mode: overrides.mode ?? 'live', taxYear: overrides.taxYear ?? 2027, taxPointDate: `${String(overrides.taxYear ?? 2027)}-01-02` });
 
 beforeAll(async () => {
-  database = await createTestDatabase('together_order_vat_decisions', baseDatabaseUrl);
+  database = await createTestDatabase('together_order_vat_decisions', baseDatabaseUrl, undefined, { logQuery: (query) => { recordedQueries.push(query); } });
   await database.db.insert(tenants).values(tenantIds.map((id) => ({ id, slug: id, name: id, createdAt: now })));
   await database.db.insert(user).values({ id: 'buyer', email: 'buyer@example.org', name: 'Buyer' });
   await database.db.insert(members).values(tenantIds.map((tenantId) => ({ id: `${tenantId}-member`, tenantId, userId: 'buyer', email: 'buyer@example.org', displayName: 'Buyer', createdAt: now })));
   await database.db.insert(products).values(tenantIds.map((tenantId) => ({ id: `${tenantId}-product`, tenantId, type: 'course' as const, description: '', slug: 'course', title: 'Course', priceCents: 10_000, currency: 'EUR', createdAt: now })));
-  const rows = [...workspaceOrderIds.map((id) => ({ id, tenantId: 'workspace' })), { id: 'other-order', tenantId: 'other' }, ...polishVatOrderIds.map((id) => ({ id, tenantId: polishVatTenant })), ...coveredSales.map(([tenantId]) => ({ id: tenantId, tenantId }))];
+  const rows = [...positionIds.map((id) => ({ id, tenantId: positionTenant })), ...parityTenantIds.map((id) => ({ id, tenantId: id })), ...workspaceOrderIds.map((id) => ({ id, tenantId: 'workspace' })), { id: 'other-order', tenantId: 'other' }, ...polishVatOrderIds.map((id) => ({ id, tenantId: polishVatTenant })), ...coveredSales.map(([tenantId]) => ({ id: tenantId, tenantId }))];
   await database.db.insert(orders).values(rows.map(({ id, tenantId }) => orderSchema.parse({
     id, tenantId, memberId: `${tenantId}-member`, productId: `${tenantId}-product`, priceId: null, kind: 'one_time', status: 'paid', amountCents: 10_000, currency: 'EUR',
     provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0, createdAt: now, paidAt: now, mode: ['test-mode', 'kept-test', 'reporting-test'].includes(id) ? 'test' : 'live',
@@ -85,6 +92,50 @@ beforeAll(async () => {
 afterAll(async () => { await database?.close(); });
 
 describe('order VAT decision repository', () => {
+  it('reserves an election without aggregate or JSON history scans under the ledger lock', async () => {
+    const repository = createOrderVatDecisionRepository(database.db);
+    const start = recordedQueries.length;
+    await repository.decide('workspace', { ...input('no-totals'), readThresholdTotals: false }, () => ok(decision('no-totals', { status: 'pending', thresholdNetPlnCents: 0 })));
+    const statements = recordedQueries.slice(start);
+    expect(statements.some((query) => query.includes('pg_advisory_xact_lock'))).toBe(true);
+    expect(statements.filter((query) => /sum\(|bool_or\(|jsonb_path_query/u.test(query))).toEqual([]);
+    expect(await repository.findByOrder('workspace', 'no-totals')).toMatchObject({ status: 'pending', pendingReason: null, thresholdNetPlnCents: 0 });
+  });
+  it('keeps SQL country exclusions and the registration date cutoff equal to the TypeScript rule', async () => {
+    const repository = createOrderVatDecisionRepository(database.db);
+    for (const [index, facts] of parityCases.entries()) {
+      const tenantId = `parity-${String(index)}`;
+      const { reservation, ...countries } = facts;
+      const stored = decision(tenantId, { ...amountUnknown, ...countries, status: reservation ? 'pending' : 'manual', thresholdNetPlnCents: reservation ? 0 : null, taxYear: Number(facts.taxPointDate.slice(0, 4)), settings: { ...registered, destinationTaxationChosen: true } });
+      const fake = createOrderVatDecisionsFake({ findOrder: async () => null });
+      fake.stored.set(tenantId, stored);
+      await repository.decide(tenantId, { orderId: tenantId, mode: 'live', taxYear: stored.taxYear, taxPointDate: stored.taxPointDate }, () => ok(stored));
+      expect(await repository.thresholdTotals(tenantId, 'live', 2027, null), JSON.stringify(facts)).toEqual(await fake.repository.thresholdTotals(tenantId, 'live', 2027, null));
+      expect(await repository.firstDestinationChoiceSaleDate(tenantId), JSON.stringify(facts)).toEqual(await fake.repository.firstDestinationChoiceSaleDate(tenantId));
+      expect(await repository.thresholdTotals(tenantId, 'live', 2040, null), JSON.stringify(facts)).toEqual(await fake.repository.thresholdTotals(tenantId, 'live', 2040, null));
+      const start = recordedQueries.length;
+      expect(await repository.hasOssRegistrationExposure(tenantId, 'live'), JSON.stringify(facts)).toEqual(await fake.repository.hasOssRegistrationExposure(tenantId, 'live'));
+      expect(recordedQueries.slice(start).filter((query) => /sum\(|bool_or\(|jsonb_path_query/u.test(query))).toEqual([]);
+      expect(await repository.hasOssRegistrationExposure(tenantId, 'test')).toBe(false);
+    }
+  });
+  it('keeps SQL date and C-collation position comparisons equal to the fake across a year boundary', async () => {
+    const repository = createOrderVatDecisionRepository(database.db);
+    const fake = createOrderVatDecisionsFake({ findOrder: async () => null });
+    const dates = ['2026-12-31', '2027-01-01', '2027-01-01', '2027-01-02'];
+    for (const [index, orderId] of positionIds.entries()) {
+      const taxPointDate = dates[index] ?? '2027-01-02';
+      const stored = decision(orderId, { taxPointDate, taxYear: Number(taxPointDate.slice(0, 4)), thresholdNetPlnCents: 100 });
+      fake.stored.set(orderId, stored);
+      await repository.decide(positionTenant, { orderId, mode: 'live', taxYear: stored.taxYear, taxPointDate }, () => ok(stored));
+    }
+    for (const taxPointDate of dates) for (const orderId of ['position-', ...positionIds, 'position-zz']) {
+      const position = { orderId, taxPointDate };
+      expect(await repository.thresholdTotals(positionTenant, 'live', Number(taxPointDate.slice(0, 4)), position), JSON.stringify(position))
+        .toEqual(await fake.repository.thresholdTotals(positionTenant, 'live', Number(taxPointDate.slice(0, 4)), position));
+    }
+  });
+
   it('stores the first final decision for an order and never replaces it', async () => {
     const repository = createOrderVatDecisionRepository(database.db);
     const first = decision('first', { thresholdNetPlnCents: 40_000 });

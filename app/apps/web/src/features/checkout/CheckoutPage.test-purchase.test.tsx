@@ -19,7 +19,7 @@ const offer = {
   contentVersion: 1,
   products: [{
     id: 'course-1', type: 'course', slug: 'course-1', title: 'Course', description: 'A course.',
-    coverUrl: null, priceCents: 4900, currency: 'PLN', prices: [],
+    coverUrl: null, priceCents: 4900, currency: 'PLN', prices: [{ id: 'price-course-1', kind: 'one_time', interval: null, amountCents: 4900, currency: 'PLN' }],
   }],
 };
 

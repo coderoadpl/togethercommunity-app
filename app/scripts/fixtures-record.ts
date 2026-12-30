@@ -265,7 +265,7 @@ try {
     const [version] = await db.select().from(tenantDocumentVersions).where(eq(tenantDocumentVersions.id, 'document-akademia-privacy-v1'));
     const [latest] = await db.select().from(tenantDocumentVersions).where(and(eq(tenantDocumentVersions.tenantId, 'tenant-akademia'), eq(tenantDocumentVersions.documentId, 'document-akademia-privacy'), isNotNull(tenantDocumentVersions.publishedAt))).orderBy(desc(tenantDocumentVersions.version)).limit(1);
     if (!tenant || !document || !version || !version.publishedAt || !latest) throw new Error('Missing legal seed');
-    save('hosted-legal-document', { nonce: 'storybook', brand: { tenant: tenantSchema.parse(tenant), settings: tenantSettingsSchema.parse(tenant) }, language: 'en', slug: document.slug, title: document.title, content: version.content, version: { version: version.version, publishedAt: version.publishedAt }, address: 'permanent', latestVersion: latest.version });
+    save('hosted-legal-document', { nonce: 'storybook', brand: { tenant: tenantSchema.parse(tenant), settings: tenantSettingsSchema.parse(tenant) }, language: 'en', slug: document.slug, title: document.title, content: version.content, version: { version: version.version, publishedAt: new Date(version.publishedAt).toISOString() }, address: 'permanent', latestVersion: latest.version });
     const common = { nonce: 'storybook', brand: { tenant: tenantSchema.parse(tenant), settings: tenantSettingsSchema.parse(tenant) }, language: 'en' as const };
     const [token] = await db.select().from(unsubscribeTokens).where(and(eq(unsubscribeTokens.tenantId, tenant.id), eq(unsubscribeTokens.id, 'unsubscribe-akademia-visual')));
     if (!token) throw new Error('Missing unsubscribe seed');

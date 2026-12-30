@@ -19,7 +19,41 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    if: github.repository == 'coderoadpl/togethercommunity-app' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      verified_sha: ${{ steps.verify.outputs.verified_sha }}
+    permissions:
+      contents: read
+      checks: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.2'
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
+        timeout-minutes: 10
+        with:
+          package_json_file: app/package.json
+      - run: pnpm install --frozen-lockfile
+        working-directory: app
+        timeout-minutes: 10
+      - name: Verify required checks for the exact release commit
+        id: verify
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: pnpm exec tsx scripts/verify-release-checks.ts
+        working-directory: app
+
   publish:
+    needs: [verify]
     if: github.repository == 'coderoadpl/togethercommunity-app' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: k3s-release-signing
@@ -38,6 +72,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -74,8 +109,17 @@ jobs:
           APP_VERSION: ${{ steps.version.outputs.version }}
           GHCR_TOKEN: ${{ github.token }}
           EDGE_MODE: ${{ inputs.edge_mode }}
+          VERIFIED_SHA: ${{ needs.verify.outputs.verified_sha }}
         run: |
           set -euo pipefail
+          assert_verified_commit() {
+            checked_out_sha="$(git rev-parse HEAD)"
+            if [ "$checked_out_sha" != "$GITHUB_SHA" ] || [ "$checked_out_sha" != "$VERIFIED_SHA" ]; then
+              echo "::error::Checkout $checked_out_sha does not match verified commit $VERIFIED_SHA (workflow SHA $GITHUB_SHA)."
+              exit 1
+            fi
+          }
+          assert_verified_commit
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           unset GHCR_TOKEN
           tag="release-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-${GITHUB_SHA}"
@@ -96,6 +140,7 @@ jobs:
           node deploy/build-release.mjs "$release" "$app" "$edge" "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" "$EDGE_MODE"
           kubectl kustomize "$release/flux" >/dev/null
           kubectl kustomize "$release/k8s/overlays/prod" >/dev/null
+          assert_verified_commit
           cosign sign --yes "$APP_IMAGE@$app"
           cosign sign --yes "$EDGE_IMAGE@$edge"
           cosign sign --yes "$BACKUP_IMAGE@$backup"

@@ -3,7 +3,6 @@ import {
   Alert,
   Box,
   Button,
-  Chip,
   FormControl,
   FormHelperText,
   FormLabel,
@@ -27,8 +26,8 @@ import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/
 import { errorCodeOf, localizeDomainError, localizeDomainReason } from '../../../i18n/errors.js';
 import { formatDateTime } from '../../../lib/format.js';
 import { navigateFresh } from '../../../lib/navigation.js';
-import { Eyebrow, QuietActionLink } from '../../../theme.js';
-import { DOMAIN_STATUS_COLOR, domainStatusLabel } from './domain-status.js';
+import { DomainHost, Eyebrow, QuietActionLink, StatusPill } from '../../../theme.js';
+import { DOMAIN_STATUS_TONE, domainStatusLabel } from './domain-status.js';
 import { isOnDomain, resolveRemovedDomainRedirect } from './removed-domain-redirect.js';
 
 const CUSTOM_DOMAIN_DOCS_URL =
@@ -47,11 +46,9 @@ const DnsRecordRow = ({ record }: { record: TenantRouting['customDomains'][numbe
         <Typography variant="caption">
           {t.tenantDomains.recordType}: {record.type}
         </Typography>
-        <Chip
-          size="small"
-          color={record.status === 'verified' ? 'success' : 'default'}
-          label={record.status === 'verified' ? t.tenantDomains.recordVerified : t.tenantDomains.recordPending}
-        />
+        <StatusPill tone={record.status === 'verified' ? 'positive' : 'neutral'}>
+          {record.status === 'verified' ? t.tenantDomains.recordVerified : t.tenantDomains.recordPending}
+        </StatusPill>
       </Stack>
       <CopyField
         size="small"
@@ -236,13 +233,10 @@ export const TenantDomainsPanel = ({ canEdit }: { canEdit: boolean }) => {
           ) : customDomains.map((entry) => (
             <Stack key={entry.domain} useFlexGap spacing="0.4rem" data-testid={`tenant-domain-${entry.domain}`}>
               <Stack direction="row" useFlexGap sx={{ gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-                <Typography variant="body2">{entry.domain}</Typography>
-                <Chip
-                  size="small"
-                  color={DOMAIN_STATUS_COLOR[entry.status]}
-                  label={domainStatusLabel(t, entry.status)}
-                  data-testid={`tenant-domain-status-${entry.domain}`}
-                />
+                <DomainHost variant="body2">{entry.domain}</DomainHost>
+                <StatusPill tone={DOMAIN_STATUS_TONE[entry.status]} data-testid={`tenant-domain-status-${entry.domain}`}>
+                  {domainStatusLabel(t, entry.status)}
+                </StatusPill>
                 {entry.status === 'active' ? (
                   <QuietActionLink
                     component="button"

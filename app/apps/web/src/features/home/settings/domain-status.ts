@@ -1,5 +1,7 @@
 import type { TenantDomainStatus } from '#core/domain/index.js';
 
+import type { StatusTone } from '../../../theme.js';
+
 import type { Messages } from '../../../i18n/index.js';
 
 export const domainStatusLabel = (t: Messages, status: TenantDomainStatus): string => {
@@ -15,9 +17,9 @@ export const domainStatusLabel = (t: Messages, status: TenantDomainStatus): stri
   }
 };
 
-export const DOMAIN_STATUS_COLOR: Record<TenantDomainStatus, 'success' | 'warning' | 'info' | 'error'> = {
-  active: 'success',
+export const DOMAIN_STATUS_TONE: Record<TenantDomainStatus, StatusTone> = {
+  active: 'positive',
   'pending-dns': 'warning',
   'provider-verification': 'info',
-  error: 'error',
+  error: 'negative',
 };

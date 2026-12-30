@@ -5909,11 +5909,11 @@ export const IntegrationColumns = styled(Box)(({ theme }) => ({
 export const TransportList = styled(Box)(({ theme }) => ({
   backgroundColor: theme.palette.background.paper,
   border: `1px solid ${theme.palette.divider}`,
-  borderRadius: 12,
+  borderRadius: 14,
   overflow: 'hidden',
-  '& > .TransportList-header': { padding: '16px 18px' },
-  '& > .TransportList-header > h2': { margin: 0, fontSize: '0.9375rem', fontWeight: 600 },
-  '& > .TransportList-header > p': { margin: '2px 0 0', fontSize: '0.8125rem', color: theme.palette.text.secondary },
+  '& > .TransportList-header': { padding: '14px 18px' },
+  '& > .TransportList-header > h2': { margin: 0, fontSize: '0.9375rem', fontWeight: 600, lineHeight: '1.375rem' },
+  '& > .TransportList-header > p': { margin: '2px 0 0', fontSize: '0.8125rem', lineHeight: '1.125rem', color: theme.palette.text.secondary },
 }));
 
 export const TransportRow = styled(Accordion)(({ theme }) => ({
@@ -5941,9 +5941,11 @@ export const TransportRow = styled(Accordion)(({ theme }) => ({
     width: 24,
     height: 24,
     borderRadius: '50%',
-    border: `1px solid ${theme.palette.divider}`,
-    backgroundColor: theme.palette.background.paper,
+    border: `1px solid ${theme.borderStrong ?? theme.palette.divider}`,
+    backgroundColor: 'transparent',
     fontSize: '0.75rem',
+    fontWeight: 600,
+    lineHeight: 1,
     color: theme.palette.text.secondary,
   },
   '& .TransportRow-text': { minWidth: 0 },
@@ -5953,10 +5955,10 @@ export const TransportRow = styled(Accordion)(({ theme }) => ({
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
-  '& .TransportRow-text > strong': { fontSize: '0.875rem', fontWeight: 600 },
-  '& .TransportRow-text > span': { fontSize: '0.8125rem', color: theme.palette.text.secondary },
+  '& .TransportRow-text > strong': { fontSize: '0.875rem', fontWeight: 600, lineHeight: '1.25rem' },
+  '& .TransportRow-text > span': { fontSize: '0.8125rem', lineHeight: '1.125rem', color: theme.palette.text.secondary },
   '& .TransportRow-pills': { display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' },
-  '& > .MuiCollapse-root .MuiAccordionDetails-root': { padding: '0 18px 18px 54px' },
+  '& > .MuiCollapse-root .MuiAccordionDetails-root': { padding: '4px 18px 18px 54px' },
   [theme.breakpoints.down('sm')]: {
     '& .MuiAccordionSummary-content': { gridTemplateColumns: '24px minmax(0, 1fr)', rowGap: 6 },
     '& .TransportRow-pills': { gridColumn: 2, justifyContent: 'flex-start' },
@@ -6507,4 +6509,8 @@ export const ProgrammeModuleCard = styled(ReorderCard)(({ theme }) => ({
 
 export const ProgrammeChapterTitle = styled(Typography)({
   fontSize: '0.875rem', lineHeight: '1.25rem', fontWeight: 500,
+});
+
+export const DomainHost = styled(Typography)({
+  fontFamily: SIGNAL_FONT_MONO, fontSize: '0.8125rem', fontWeight: 600, lineHeight: '1.25rem',
 });

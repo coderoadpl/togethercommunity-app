@@ -71,8 +71,8 @@ const NavCountBadge = styled('span')(({ theme }) => ({
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'center',
-  backgroundColor: theme.palette.text.primary,
-  color: theme.palette.background.default,
+  backgroundColor: theme.emberCta?.main ?? theme.palette.primary.main,
+  color: theme.emberCta?.contrastText ?? theme.palette.primary.contrastText,
   borderRadius: '999px',
   minWidth: '18px',
   height: '18px',
@@ -284,6 +284,7 @@ const PanelShell = ({ tenant, name, email, avatarUrl }: {
   const isDesktop = useMediaQuery(theme.breakpoints.up('md'), { noSsr: true });
   const [mobileOpen, setMobileOpen] = useState(false);
   const memberView = useSurfaceLink()('/start');
+  const showOverviewGlow = useLocation({ select: ({ pathname }) => pathname === '/panel' || pathname === '/panel/' });
 
   const signOut = useMutation({
     ...actions.signOut,
@@ -306,6 +307,7 @@ const PanelShell = ({ tenant, name, email, avatarUrl }: {
   return (
     <>
     <AppShell
+      accentGlow={showOverviewGlow}
       isDesktop={isDesktop}
       mobileNavigationOpen={mobileOpen}
       onMobileNavigationClose={() => setMobileOpen(false)}

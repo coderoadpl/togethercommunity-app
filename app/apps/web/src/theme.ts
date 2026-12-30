@@ -2,7 +2,7 @@ import type { ElementType } from 'react';
 import { Accordion, Alert, Backdrop, Badge, Box, Breadcrumbs, Button, ButtonBase, Chip, Dialog, DialogActions, DialogTitle, Drawer, IconButton, LinearProgress, Link, List, ListItem, ListItemButton, ListItemText, MenuItem, OutlinedInput, Paper, Popover, Stack, SvgIcon, TableCell, TableContainer, Tabs, TextField, Typography } from '@mui/material';
 import { alpha, createTheme, darken, lighten, styled, type CSSObject, type Theme, type TypographyVariantsOptions } from '@mui/material/styles';
 
-import { accentGradient, accentOnSurface, deterministicAccent, type AccentGradient } from './theme-branding.js';
+import { accentGradient, accentOnSurface, deterministicAccent, mix, toHex, type AccentGradient } from './theme-branding.js';
 
 import { progressTokens } from './theme-progress.js';
 
@@ -80,7 +80,9 @@ declare module '@mui/material/styles' {
   }
 }
 
-const linkInk = (theme: Theme): string => theme.accentText ?? theme.linkColor ?? theme.palette.primary.dark;
+const linkInk = (theme: Theme): string => theme.surface === 'studio'
+  ? accentOnSurface(theme.brandAccent ?? theme.emberCta?.main ?? theme.palette.primary.main, theme.palette.background.paper, 4.5)
+  : theme.accentText ?? theme.linkColor ?? theme.palette.primary.dark;
 
 const PAPER = '#f6f2ea';
 const PAPER_RAISED = '#fdfbf6';
@@ -4226,7 +4228,7 @@ export const PanelTabsBar = styled(Box)(({ theme }) => ({
     '& .MuiTab-root': { minHeight: 30, padding: '0 12px', borderRadius: 7, fontSize: '0.8125rem' },
     '& .MuiTab-root.Mui-selected': { backgroundColor: theme.palette.background.paper, boxShadow: `0 1px 2px ${alpha(theme.palette.common.black, 0.08)}` },
   },
-  '& > .PanelTabs-aside': { marginLeft: 'auto' },
+  '& > .PanelTabs-aside': { marginLeft: 'auto', gap: 6 },
 }));
 
 export const PanelTabCount = styled('span')(({ theme }) => ({
@@ -5563,36 +5565,40 @@ export type StatusTone = 'positive' | 'neutral' | 'warning' | 'negative' | 'info
 
 export const StatusPill = styled('span', {
   shouldForwardProp: (prop) => prop !== 'tone',
-})<{ tone: StatusTone }>(({ theme, tone }) => ({
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 6,
-  height: 22,
-  padding: '0 8px',
-  borderRadius: 11,
-  border: `1px solid ${theme.palette.divider}`,
-  backgroundColor: theme.palette.background.paper,
-  color: theme.palette.text.primary,
-  fontSize: '0.75rem',
-  fontWeight: 500,
-  lineHeight: 1,
-  whiteSpace: 'nowrap',
-  verticalAlign: 'middle',
-  '&::before': {
-    content: '""',
-    width: 6,
-    height: 6,
-    flex: 'none',
-    borderRadius: '50%',
-    backgroundColor: {
-      positive: theme.palette.success.main,
-      neutral: theme.palette.text.disabled,
-      warning: theme.palette.warning.main,
-      negative: theme.palette.error.main,
-      info: theme.palette.info.main,
-    }[tone],
-  },
-}));
+})<{ tone: StatusTone }>(({ theme, tone }) => {
+  const base = {
+    positive: theme.palette.success.main,
+    neutral: theme.palette.text.disabled,
+    warning: theme.palette.warning.main,
+    negative: theme.palette.error.main,
+    info: theme.palette.info.main,
+  }[tone];
+  const background = tone === 'neutral' ? theme.palette.background.paper : mix(toHex(theme.palette.background.paper), toHex(base), 0.12);
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+    height: 22,
+    padding: '0 8px',
+    borderRadius: 11,
+    border: `1px solid ${tone === 'neutral' ? theme.palette.divider : 'transparent'}`,
+    backgroundColor: background,
+    color: tone === 'neutral' ? theme.palette.text.primary : accentOnSurface(base, background, 4.5),
+    fontSize: '0.75rem',
+    fontWeight: 500,
+    lineHeight: '1rem',
+    whiteSpace: 'nowrap',
+    verticalAlign: 'middle',
+    '&::before': {
+      content: '""',
+      width: 6,
+      height: 6,
+      flex: 'none',
+      borderRadius: '50%',
+      backgroundColor: base,
+    },
+  };
+});
 export const ProductsTableFrame = styled(Box)(({ theme }) => ({
   '& table': { tableLayout: 'fixed', width: '100%' },
   '& .MuiTableCell-head': { color: theme.palette.text.secondary, fontSize: '0.75rem', fontWeight: 500, whiteSpace: 'nowrap' },
@@ -6124,7 +6130,7 @@ export const DashboardCard = styled(Box)<AsElement>(({ theme }) => ({
 }));
 
 export const DashboardCardLink = styled(Box)<AsElement & { to?: string }>(({ theme }) => ({
-  color: theme.palette.text.primary,
+  color: linkInk(theme),
   fontSize: '0.8125rem',
   fontWeight: 500,
   textDecoration: 'underline',

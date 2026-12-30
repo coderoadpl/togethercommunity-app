@@ -44,7 +44,7 @@ const buttonVariantStyleOf = (theme: Theme, variant: 'contained' | 'outlined' | 
 };
 
 describe('Together theme contrast', () => {
-  it('uses neutral primary actions and reserves ember for the checkout CTA and focus ring', () => {
+  it('keeps primary actions neutral while exposing the ember accent', () => {
     const light = themeFor('light');
     const dark = themeFor('dark');
 

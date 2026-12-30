@@ -74,6 +74,7 @@ interface AppShellProps {
   brand?: ReactNode;
   footer?: ReactNode;
   state?: PageState;
+  accentGlow?: boolean;
   children?: ReactNode;
 }
 
@@ -87,6 +88,7 @@ export const AppShell = ({
   brand,
   footer,
   state,
+  accentGlow = false,
   children,
 }: AppShellProps) => (
   <BottomInsetProvider>
@@ -137,7 +139,7 @@ export const AppShell = ({
           tabIndex={-1}
           sx={{ position: 'relative', isolation: 'isolate', flexGrow: 1, minWidth: 0, px: '1.5rem', py: '2rem', '@media (min-width: 1440px)': { px: '2rem' } }}
         >
-          <StudioGlow className="StudioGlow" aria-hidden="true" />
+          {accentGlow ? <StudioGlow className="StudioGlow" aria-hidden="true" /> : null}
           {state === undefined ? (
             children
           ) : (

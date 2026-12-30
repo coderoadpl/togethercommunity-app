@@ -29,7 +29,7 @@ import {
   createProductGrantRepository,
 } from './repositories.js';
 import {
-  autoInvoiceJobs, checkoutConsentCaptures, consents, emailEvents, emailOutbox, freeCheckoutFulfilments, marketingContacts, metaCapiOutbox, memberEvents, members, orders, processedPaymentEvents, productGrants, products, tenants, user,
+  autoInvoiceJobs, checkoutConsentCaptures, consents, emailEvents, emailOutbox, freeCheckoutFulfilments, marketingContacts, metaCapiOutbox, memberEvents, members, orders, processedPaymentEvents, productGrants, productPrices, products, tenants, user,
 } from './schema.js';
 import { createStockRepository } from './stock.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -158,6 +158,10 @@ beforeAll(async () => {
   await database.db.insert(products).values({
     id: 'free-course', tenantId, type: 'course', slug: 'free-course', title: 'Free Course', description: course.description,
     priceCents: 0, currency: course.currency, published: true, deliveryMethod: 'pickup', vatRate: 23, createdAt: course.createdAt,
+  });
+  await database.db.insert(productPrices).values({
+    id: 'price-free-course', tenantId, productId: 'free-course', kind: 'one_time', interval: null,
+    amountCents: 0, currency: course.currency, active: true, createdAt: course.createdAt,
   });
 }, 60_000);
 afterAll(async () => {

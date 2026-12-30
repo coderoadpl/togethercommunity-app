@@ -34,7 +34,13 @@ const createCartHarness = (respond: (path: string) => Response | undefined = () 
   const findById = async (tenantId: string, id: string) => cartProducts.find((item) => item.tenantId === tenantId && item.id === id) ?? null;
   h.checkoutDeps.products = { ...h.checkoutDeps.products, findById };
   h.webhookDeps.products = { ...h.webhookDeps.products, findById };
-  h.checkoutDeps.prices = { ...h.checkoutDeps.prices, listActiveByProducts: async (tenantId, productIds) => cartPrices.filter((item) => item.tenantId === tenantId && productIds.includes(item.productId)) };
+  const cartPriceRepo = {
+    ...h.checkoutDeps.prices,
+    findById: async (tenantId: string, id: string) => cartPrices.find((item) => item.tenantId === tenantId && item.id === id) ?? null,
+    listActiveByProducts: async (tenantId: string, productIds: string[]) => cartPrices.filter((item) => item.tenantId === tenantId && productIds.includes(item.productId)),
+  };
+  h.checkoutDeps.prices = cartPriceRepo;
+  h.webhookDeps.prices = cartPriceRepo;
   h.captures.set('capture-1', {
     termsAccepted: true, termsUrl: 'https://acme.example.com/terms', privacyUrl: 'https://acme.example.com/privacy',
     selectedDefinitionIds: [], attachedDefinitionIds: [], collectedAt: legacyNow, confirmationBaseUrl: `${legacyBaseUrl}/marketing/confirm`,

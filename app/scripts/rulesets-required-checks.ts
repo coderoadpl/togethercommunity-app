@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { z } from 'zod';
 
-import { planDispatch, planOutputs, type DispatchEvent, type DispatchManifest } from './dispatch-ci.js';
+import { planDispatch, planOutputs, type DispatchManifest } from './dispatch-ci.js';
 
 export const RULESET_BRANCHES = ['staging', 'main'] as const;
 export type RulesetBranch = typeof RULESET_BRANCHES[number];
@@ -351,10 +351,9 @@ const planContext = (
   manifest: DispatchManifest | undefined,
   file: string,
   branch: RulesetBranch,
-  event: DispatchEvent = 'pull_request',
 ): ReadonlyMap<string, Scalar> => {
   if (manifest === undefined || manifest.workflow !== file) return new Map();
-  const outputs = planOutputs(planDispatch(manifest, { event, branch }));
+  const outputs = planOutputs(planDispatch(manifest, { event: 'pull_request', branch }));
   return new Map(Object.entries(outputs).map(([key, value]): [string, Scalar] =>
     [`needs.${manifest.planJob}.outputs.${key}`, value]));
 };
@@ -392,9 +391,8 @@ const jobCheckNames = (
   job: WorkflowJob,
   describe: string,
   baseContext: ReadonlyMap<string, Scalar>,
-  includeAdvisory = false,
 ): string[] => {
-  if (job['continue-on-error'] === true && !includeAdvisory) return [];
+  if (job['continue-on-error'] === true) return [];
   if (job.if !== undefined && evaluateCondition(job.if, baseContext) === false) return [];
   const names: string[] = [];
   for (const combination of matrixCombinations(job.strategy?.matrix, describe, baseContext)) {
@@ -426,25 +424,6 @@ export const deriveCheckProducersFromWorkflowSources = (
     }
   }
   return producers;
-};
-
-export const deriveMainPushChecks = (source: WorkflowSource, manifest: DispatchManifest): string[] => {
-  const workflow = workflowSchema.parse(parse(source.text));
-  if (!isRecord(workflow.on) || !isRecord(workflow.on['push'])
-    || !strings(workflow.on['push']['branches']).includes('main')
-    || Object.hasOwn(workflow.on['push'], 'paths') || Object.hasOwn(workflow.on['push'], 'paths-ignore')) {
-    throw new Error(`${source.file} must run on every main push`);
-  }
-  const context = new Map<string, Scalar>([
-    ['github.event_name', 'push'],
-    ['github.ref', 'refs/heads/main'],
-    ['github.ref_name', 'main'],
-    ['github.ref_type', 'branch'],
-    ['github.base_ref', ''],
-    ...planContext(manifest, source.file, 'main', 'push'),
-  ]);
-  return Object.entries(workflow.jobs).flatMap(([jobId, job]) =>
-    jobCheckNames(jobId, job, `${source.file} job "${jobId}"`, context, true));
 };
 
 const uniqueNames = (producers: readonly ProducedCheck[]): string[] =>

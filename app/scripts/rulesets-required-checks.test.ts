@@ -8,7 +8,6 @@ import { expectedRequiredChecks, loadManifest, parseManifest } from './dispatch-
 import {
   compareRulesetBranches,
   deriveCheckProducersFromWorkflowSources,
-  deriveMainPushChecks,
   deriveProducedChecksFromWorkflows,
   deriveProducedChecksFromWorkflowSources,
   IGNORED_WORKFLOW_FILES,
@@ -106,29 +105,6 @@ const planDrivenWorkflow = `${pullRequestHeader}
 `;
 
 describe('ruleset required checks', () => {
-  it('derives push-only checks and includes advisory jobs in the full main push suite', () => {
-    const text = `${planDrivenWorkflow.replace('  pull_request:', '  push:')}
-  push-only:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    steps: []
-  advisory:
-    continue-on-error: true
-    runs-on: ubuntu-24.04
-    steps: []
-`;
-    expect(deriveMainPushChecks({ file: 'ci.yml', text }, planDrivenManifest)).toEqual([
-      'plan', 'check', 'e2e (auth)', 'e2e (poc)', 'dispatch-ci', 'release-tag', 'push-only', 'advisory',
-    ]);
-  });
-
-  it('refuses to derive a full main push suite from a workflow with a paths filter', () => {
-    const text = planDrivenWorkflow.replace('  pull_request:', '  push:')
-      .replace('branches: [main, staging]', "branches: [main, staging]\n    paths: ['app/**']");
-    expect(() => deriveMainPushChecks({ file: 'ci.yml', text }, planDrivenManifest))
-      .toThrow('ci.yml must run on every main push');
-  });
-
   it('derives matrix contexts from the suite axis', () => {
     expect(workflow(`${pullRequestHeader}
   e2e:

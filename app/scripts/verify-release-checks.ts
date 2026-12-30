@@ -1,11 +1,10 @@
-import { appendFileSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { z } from 'zod';
 
 import { expectedRequiredChecks, loadManifest } from './dispatch-ci.js';
-import { deriveMainPushChecks } from './rulesets-required-checks.js';
 
 const shaSchema = z.string().regex(/^[0-9a-f]{40}$/);
 const requiredCheckSchema = z.object({
@@ -34,33 +33,21 @@ const workflowRunSchema = z.object({
   status: z.string(),
   conclusion: z.string().nullable(),
 });
-const jobSchema = z.object({
-  id: z.number().int().positive(),
-  name: z.string(),
-  head_sha: shaSchema,
-  run_id: z.number().int().positive(),
-  run_attempt: z.number().int().positive(),
-  status: z.string(),
-  conclusion: z.string().nullable(),
-});
 
 type RequiredCheck = z.output<typeof requiredCheckSchema>;
 type CheckRun = z.output<typeof checkSchema>;
 type WorkflowRun = z.output<typeof workflowRunSchema>;
-type WorkflowJob = z.output<typeof jobSchema>;
 type Env = Readonly<Record<string, string | undefined>>;
 type Fetch = typeof fetch;
 
 interface ReleaseRequirements {
   workflow: string;
-  ciChecks: string[];
   branchChecks: RequiredCheck[];
 }
 
 interface ReleaseEvidence {
   checks: CheckRun[];
   runs: WorkflowRun[];
-  jobs: WorkflowJob[];
 }
 
 export const deriveReleaseRequirements = (repoRoot: string, rulesPayload: unknown): ReleaseRequirements => {
@@ -75,21 +62,16 @@ export const deriveReleaseRequirements = (repoRoot: string, rulesPayload: unknow
       throw new Error(`main rules are missing expected required check ${context}`);
     }
   }
-  const workflow = `.github/workflows/${manifest.workflow}`;
-  const ciChecks = deriveMainPushChecks({
-    file: manifest.workflow,
-    text: readFileSync(join(repoRoot, workflow), 'utf8'),
-  }, manifest);
-  if (ciChecks.length === 0) throw new Error(`${workflow} has no required main push checks`);
-  return { workflow, ciChecks, branchChecks };
+  return { workflow: '.github/workflows/ci.yml', branchChecks };
 };
 
 const latestById = <T extends { id: number }>(runs: readonly T[]): T | undefined =>
   runs.reduce<T | undefined>((latest, run) => latest === undefined || run.id > latest.id ? run : latest, undefined);
 
 const latestCiRun = (sha: string, workflow: string, runs: readonly WorkflowRun[]): WorkflowRun | undefined =>
-  latestById(runs.filter((run) => run.head_sha === sha && run.path === workflow
-    && run.event === 'push' && run.head_branch === 'main'));
+  runs.filter((run) => run.head_sha === sha && run.path === workflow
+    && run.event === 'push' && run.head_branch === 'main')
+    .sort((left, right) => right.id - left.id || right.run_attempt - left.run_attempt)[0];
 
 const failure = (
   sha: string,
@@ -97,6 +79,9 @@ const failure = (
   result: { status: string; conclusion: string | null } | undefined,
 ): string[] => {
   if (result === undefined) return [`${name} is missing for commit ${sha}`];
+  if (result.conclusion === 'cancelled') {
+    return [`${name} was cancelled for commit ${sha}; it must complete successfully before this commit can be released.`];
+  }
   if (result.status !== 'completed' || result.conclusion !== 'success') {
     return [`${name} is ${result.status}/${result.conclusion ?? 'no conclusion'} for commit ${sha}`];
   }
@@ -113,13 +98,9 @@ export const verifyReleaseChecks = (
     latestById(evidence.checks.filter((check) => check.head_sha === sha && check.name === required.context
       && (required.integration_id === null || check.app.id === required.integration_id)))));
   const ciRun = latestCiRun(sha, requirements.workflow, evidence.runs);
-  failures.push(...failure(sha, `${requirements.workflow} (main push)`, ciRun));
-  for (const name of requirements.ciChecks) {
-    const jobs = evidence.jobs.filter((job) => ciRun !== undefined && job.name === name && job.head_sha === sha
-      && job.run_id === ciRun.id && job.run_attempt <= ciRun.run_attempt);
-    const latestJob = jobs.sort((left, right) => right.run_attempt - left.run_attempt || right.id - left.id)[0];
-    failures.push(...failure(sha, `${requirements.workflow}: ${name}`, latestJob));
-  }
+  if (ciRun?.conclusion === 'cancelled') {
+    failures.push(`CI (${requirements.workflow}) for commit ${sha} was cancelled. Newer pushes to main cancel CI for earlier commits through the ci-refs/heads/main concurrency group. This commit cannot be released until CI has run successfully for it.`);
+  } else failures.push(...failure(sha, `${requirements.workflow} (main push)`, ciRun));
   return failures;
 };
 
@@ -156,10 +137,19 @@ export const verifyRelease = async (env: Env, request: Fetch = fetch): Promise<s
       z.object({ workflow_runs: z.array(workflowRunSchema) }).parse(payload).workflow_runs),
   ]);
   const ciRun = latestCiRun(sha, requirements.workflow, runs);
-  const jobs = ciRun === undefined ? [] : await pages(`actions/runs/${String(ciRun.id)}/jobs?filter=latest`,
-    (payload) => z.object({ jobs: z.array(jobSchema) }).parse(payload).jobs);
-  const failures = verifyReleaseChecks(sha, requirements, { checks, runs, jobs });
-  if (failures.length > 0) throw new Error(failures.join('\n'));
+  const failures = verifyReleaseChecks(sha, requirements, { checks, runs });
+  if (ciRun === undefined || failures.length > 0) throw new Error(failures.join('\n'));
+  const runUrl = `https://github.com/${repository}/actions/runs/${String(ciRun.id)}`;
+  const summary = env['GITHUB_STEP_SUMMARY'];
+  if (summary !== undefined && summary !== '') {
+    appendFileSync(summary, [
+      '### Verified release CI', '',
+      `- Commit: \`${sha}\``,
+      `- Workflow: \`${requirements.workflow}\` (push to main)`,
+      `- Accepted CI run: [${String(ciRun.id)}](${runUrl})`,
+      `- Attempt: ${String(ciRun.run_attempt)}`, '',
+    ].join('\n'));
+  }
   process.stdout.write(`Release checks are green for commit ${sha}\n`);
   return sha;
 };

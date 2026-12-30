@@ -195,7 +195,7 @@ describe('studio surface foundation', () => {
   it.each(SCHEMES)('keeps the %s creator page off the member palette', (scheme) => {
     const theme = themeFor(scheme);
     expect(theme.palette.background.default).not.toBe(MEMBER_BACKGROUND[scheme]);
-    expect(rootStyleOf(theme, 'MuiButton')).toMatchObject({ padding: '0.5rem 1rem' });
+    expect(rootStyleOf(theme, 'MuiButton')).toMatchObject({ padding: '0.375rem 0.75rem' });
   });
 
   it.each(SCHEMES)('perceives the %s studio input outline against surface and page', (scheme) => {
@@ -206,9 +206,12 @@ describe('studio surface foundation', () => {
     expect(contrastRatio(border, theme.palette.background.default)).toBeGreaterThanOrEqual(3);
   });
 
-  it.each(SCHEMES)('sizes every %s studio button, input and icon target for touch', (scheme) => {
+  it.each(SCHEMES)('keeps %s Studio buttons compact on desktop and touch-sized on mobile', (scheme) => {
     const theme = themeFor(scheme);
-    expect(rootStyleOf(theme, 'MuiButton')).toMatchObject({ minHeight: STUDIO_CONTROL_MIN_HEIGHT });
+    expect(rootStyleOf(theme, 'MuiButton')).toMatchObject({
+      minHeight: 36,
+      [theme.breakpoints.down('md')]: { minHeight: TOUCH_TARGET_MIN },
+    });
     expect(rootStyleOf(theme, 'MuiOutlinedInput')).toMatchObject({ minHeight: STUDIO_CONTROL_MIN_HEIGHT });
     expect(rootStyleOf(theme, 'MuiIconButton')).toMatchObject({
       minWidth: TOUCH_TARGET_MIN,

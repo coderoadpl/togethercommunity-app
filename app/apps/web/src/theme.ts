@@ -555,8 +555,13 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
         styleOverrides: {
           root: ({ theme }) => ({
             borderRadius: 8,
-            minHeight: controlMinHeight,
-            padding: member ? '0.7rem 1rem' : '0.5rem 1rem',
+            minHeight: member ? MEMBER_CONTROL_MIN_HEIGHT : 36,
+            padding: member ? '0.7rem 1rem' : '0.375rem 0.75rem',
+            ...(!member ? {
+              fontSize: '0.8125rem',
+              lineHeight: '1.25rem',
+              [theme.breakpoints.down('md')]: { minHeight: TOUCH_TARGET_MIN },
+            } : {}),
             boxShadow: 'none',
             '&:focus-visible': {
               outline: `2px solid ${theme.focusRing ?? SHADCN_RING}`,
@@ -566,8 +571,8 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
           contained: ({ theme }) => ({
             backgroundColor: theme.palette.primary.main,
             color: theme.palette.primary.contrastText,
-            boxShadow: SHADCN_SHADOW_XS,
-            '&:hover': { backgroundColor: theme.palette.primary.light, boxShadow: SHADCN_SHADOW_XS },
+            boxShadow: member ? SHADCN_SHADOW_XS : 'none',
+            '&:hover': { backgroundColor: theme.palette.primary.light, boxShadow: member ? SHADCN_SHADOW_XS : 'none' },
             '&:active': {
               backgroundColor: theme.primaryActive ?? theme.palette.primary.light,
               boxShadow: 'inset 0 1px 2px rgba(0, 0, 0, 0.18)',
@@ -594,7 +599,7 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
             border: `1px solid ${SHADCN_BORDER}`,
             color: SHADCN_INK,
             backgroundColor: SHADCN_SURFACE,
-            boxShadow: SHADCN_SHADOW_XS,
+            boxShadow: member ? SHADCN_SHADOW_XS : 'none',
             '&:hover': {
               border: `1px solid ${SHADCN_BORDER_STRONG}`,
               backgroundColor: SHADCN_MUTED,

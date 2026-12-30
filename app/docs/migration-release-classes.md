@@ -8,8 +8,39 @@ text detector. It also runs through `pnpm run migration-lint`, inside the existi
 **A declared class is NOT a proof and NOT an authorisation.** This is validation
 and documentation only: the declaration does not approve execution, prove
 old-application compatibility, or measure locks, duration, or production data.
-The migration runner, transaction handling, release process, and deployment
-configuration do not consume these declarations and remain unchanged.
+The migration runner and transaction handling do not consume these declarations.
+The signed production release manifest records them for downstream deployment
+planning; the application repository does not calculate an overall release class.
+
+## Signed release manifest
+
+`deploy/build-release.mjs` preserves the `commit`, `sequence`, `appDigest`,
+`edgeDigest`, and `edgeMode` fields in `release.json`. It adds the required
+`backupDigest` (`sha256:` followed by 64 lowercase hexadecimal digits, excluding
+the zero placeholder) and `migrations`. Future format changes must be additive.
+Each migration contains only its journal `tag` (without `.sql`) and `class`.
+The manifest includes the entire journal, sorted by `idx`, rather than the
+set difference from another release. Extra declarations without journal entries
+are omitted. Missing declarations and invalid class values both become
+`unknown-needs-review`: a package for a planned maintenance window can still
+be signed without passing through an unrecognized classification string.
+The separate migration release lint continues to reject missing or invalid
+class declarations in pull requests.
+
+The production workflow builds the app and manifest from the same checkout.
+Before signing, it runs Node without network access in the app image addressed
+by its published digest, checks that the baked `APP_COMMIT_SHA` equals
+`GITHUB_SHA`, and reads `/app/drizzle/meta/_journal.json`. It compares both the
+migration count and the ordered tags against the manifest. This proves that
+the package covers the same journal as that exact image; its count also equals
+that image's `/api/health` `expectedMigrations`, which uses the journal length.
+It does not prove that a database has applied those migrations or that the old
+application is compatible with the new schema.
+
+CI migration jobs (`check`, `smoke`, and every `e2e` matrix entry) use a pinned
+PostgreSQL 17 image. After the service container becomes healthy and before
+migrations, each job queries `SHOW server_version_num` using `psql` inside that
+container and fails unless the value is within 170000–179999.
 
 ## Classes
 

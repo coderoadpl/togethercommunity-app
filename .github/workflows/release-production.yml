@@ -93,7 +93,16 @@ jobs:
           edge=$(jq -er "$digest_filter" "$RUNNER_TEMP/edge.json")
           backup=$(jq -er "$digest_filter" "$RUNNER_TEMP/backup.json")
           release="$RUNNER_TEMP/together-release"
-          node deploy/build-release.mjs "$release" "$app" "$edge" "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" "$EDGE_MODE"
+          node deploy/build-release.mjs "$release" "$app" "$edge" "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" "$EDGE_MODE" "$backup"
+          docker run --rm --network none --entrypoint node "$APP_IMAGE@$app" --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            if (process.env.APP_COMMIT_SHA !== process.argv[1]) throw new Error("Image commit differs from release commit");
+            process.stdout.write(readFileSync("/app/drizzle/meta/_journal.json", "utf8"));
+          ' "$GITHUB_SHA" > "$RUNNER_TEMP/release-image-journal.json"
+          jq -e --slurpfile journal "$RUNNER_TEMP/release-image-journal.json" '
+            (.migrations | length) == ($journal[0].entries | length) and
+            (.migrations | map(.tag)) == ($journal[0].entries | sort_by(.idx) | map(.tag))
+          ' "$release/release.json" >/dev/null
           kubectl kustomize "$release/flux" >/dev/null
           kubectl kustomize "$release/k8s/overlays/prod" >/dev/null
           cosign sign --yes "$APP_IMAGE@$app"

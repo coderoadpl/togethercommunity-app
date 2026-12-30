@@ -9,6 +9,7 @@ import { z } from 'zod';
 
 import { DOMAIN_ROUTING_CHECK_PATH } from '../core/domain/domain-routing-challenge.js';
 import { generateCaddyRoutes } from '../scripts/generate-caddy-routes.js';
+import { migrationManifest } from '../../deploy/build-release.mjs';
 
 const app = join(import.meta.dirname, '..');
 
@@ -66,6 +67,7 @@ const repo = join(app, '..');
 const deploy = join(repo, 'deploy');
 const appDigest = `sha256:${'a'.repeat(64)}`;
 const edgeDigest = `sha256:${'b'.repeat(64)}`;
+const backupDigest = `sha256:${'d'.repeat(64)}`;
 const commit = 'c'.repeat(40);
 const sequence = '42';
 const releaseConfig = [{ kind: 'ConfigMap', name: 'together-release' }];
@@ -145,7 +147,7 @@ const rollbackWorkflowSchema = z.object({
 });
 
 const buildRelease = (output: string, mode: string) => execFileSync(process.execPath, [
-  join(deploy, 'build-release.mjs'), output, appDigest, edgeDigest, commit, sequence, mode,
+  join(deploy, 'build-release.mjs'), output, appDigest, edgeDigest, commit, sequence, mode, backupDigest,
 ]);
 
 const caddyAdaptRun = () => {
@@ -205,6 +207,19 @@ describe('K3s release workflows', () => {
     expect(workflowTriggersSchema.parse(parse(smoke)).on).not.toContain('workflow_run');
     expect(smoke).not.toContain('release-production');
     expect(smoke).not.toContain('rollback-production');
+  });
+
+  it('runs every PostgreSQL migration job on and verifies PostgreSQL 17', () => {
+    const ci = z.object({ jobs: z.record(workflowJobSchema) }).parse(parse(read(repo, '.github/workflows/ci.yml')));
+    const postgresJobs = Object.entries(ci.jobs).filter(([, job]) => job.steps.some((step) => step.name === 'Start service container: postgres'));
+    expect(postgresJobs.map(([name]) => name).sort()).toEqual(['check', 'e2e', 'smoke']);
+    for (const [, job] of postgresJobs) {
+      const service = job.steps.find((step) => step.name === 'Start service container: postgres');
+      expect(service?.with?.image).toMatch(/^public\.ecr\.aws\/docker\/library\/postgres:17@sha256:[a-f0-9]{64}$/u);
+      const versionCheck = job.steps.find((step) => step.name === 'Verify PostgreSQL 17')?.run ?? '';
+      expect(versionCheck).toContain("SHOW server_version_num");
+      expect(versionCheck).toContain('server_version_num < 170000 || server_version_num > 179999');
+    }
   });
 
   it('passes a version derived from full Git history to the production app build', () => {
@@ -355,6 +370,22 @@ describe('K3s release workflows', () => {
 });
 
 describe('K3s release artifacts', () => {
+  it('orders journal migrations, defaults missing classes, skips extra declarations, and normalizes invalid classes', () => {
+    expect(migrationManifest({ entries: [
+      { idx: 2, tag: '0002_later' },
+      { idx: 0, tag: '0000_first' },
+      { idx: 1, tag: '0001_invalid' },
+    ] }, {
+      '0000_first.sql': { class: 'alone' },
+      '0001_invalid.sql': { class: 'unsafe' },
+      '9999_unused.sql': { class: 'window' },
+    })).toEqual([
+      { tag: '0000_first', class: 'alone' },
+      { tag: '0001_invalid', class: 'unknown-needs-review' },
+      { tag: '0002_later', class: 'unknown-needs-review' },
+    ]);
+  });
+
   it('strips file capabilities from the edge Caddy binary for drop-ALL containers', () => {
     const lines = read(deploy, 'edge.Dockerfile').trim().split('\n');
     expect(lines.at(-1)).toBe('RUN setcap -r /usr/bin/caddy');
@@ -712,7 +743,12 @@ describe('K3s release artifacts', () => {
     try {
       const output = join(temp, 'release');
       buildRelease(output, mode);
-      expect(JSON.parse(read(output, 'release.json'))).toEqual({ commit, sequence, appDigest, edgeDigest, edgeMode: mode });
+      const release = z.object({ migrations: z.array(z.object({ tag: z.string(), class: z.enum(['additive-safe', 'alone', 'window', 'unknown-needs-review']) })) }).passthrough().parse(JSON.parse(read(output, 'release.json')));
+      expect(release).toMatchObject({ commit, sequence, appDigest, edgeDigest, edgeMode: mode, backupDigest });
+      expect(release).not.toHaveProperty('releaseClass');
+      const journal = z.object({ entries: z.array(z.object({ tag: z.string() })) }).parse(JSON.parse(read(app, 'drizzle/meta/_journal.json')));
+      expect(release.migrations).toHaveLength(journal.entries.length);
+      expect(release.migrations.map(({ tag }) => tag)).toEqual(journal.entries.map(({ tag }) => tag));
       expect(existsSync(join(deploy, 'k8s/overlays/staging'))).toBe(true);
       expect(existsSync(join(output, 'k8s/overlays/staging'))).toBe(false);
 

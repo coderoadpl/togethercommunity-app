@@ -392,8 +392,9 @@ const jobCheckNames = (
   job: WorkflowJob,
   describe: string,
   baseContext: ReadonlyMap<string, Scalar>,
+  includeAdvisory = false,
 ): string[] => {
-  if (job['continue-on-error'] === true) return [];
+  if (job['continue-on-error'] === true && !includeAdvisory) return [];
   if (job.if !== undefined && evaluateCondition(job.if, baseContext) === false) return [];
   const names: string[] = [];
   for (const combination of matrixCombinations(job.strategy?.matrix, describe, baseContext)) {
@@ -443,7 +444,7 @@ export const deriveMainPushChecks = (source: WorkflowSource, manifest: DispatchM
     ...planContext(manifest, source.file, 'main', 'push'),
   ]);
   return Object.entries(workflow.jobs).flatMap(([jobId, job]) =>
-    jobCheckNames(jobId, job, `${source.file} job "${jobId}"`, context));
+    jobCheckNames(jobId, job, `${source.file} job "${jobId}"`, context, true));
 };
 
 const uniqueNames = (producers: readonly ProducedCheck[]): string[] =>

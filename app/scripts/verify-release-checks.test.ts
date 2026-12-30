@@ -147,10 +147,10 @@ describe('release check verification', () => {
 });
 
 describe('release requirements', () => {
-  it('includes live main requirements and the full required CI push suite', () => {
+  it('includes live main requirements and the full CI push suite, including advisory jobs', () => {
     expect(actualRequirements.branchChecks.map(({ context }) => context)).toEqual(['dispatch-ci', 'ai-review', 'promotion-guard']);
     expect(actualRequirements.ciChecks).toEqual([
-      'plan', 'check', 'visual', 'smoke',
+      'plan', 'check', 'dependency-audit', 'telemetry-mongodb', 'visual', 'smoke',
       'e2e (auth)', 'e2e (team-admins)', 'e2e (poc)', 'e2e (subs)', 'e2e (marketing)', 'e2e (coupon)',
       'e2e (public-authz)', 'e2e (member-activity)', 'e2e (member-shell)', 'e2e (impersonation)',
       'e2e (two-factor)', 'e2e (image-assets)', 'e2e (custom-domain)', 'e2e (meta-capi)',
@@ -206,6 +206,17 @@ describe('GitHub API verification', () => {
   it('fails closed if GitHub returns malformed check data', async () => {
     const request = apiMock((path) => path.startsWith('commits/') ? { check_runs: [{ name: 'dispatch-ci' }] } : undefined);
     await expect(verifyRelease(env, request)).rejects.toThrow();
+  });
+
+  it('refuses a failed advisory test job even when the CI workflow conclusion is successful', async () => {
+    const request = apiMock((path) => path.startsWith('actions/runs/100/jobs?') ? {
+      jobs: actualRequirements.ciChecks.map((name, index) => ({
+        ...job, id: index + 10, name, conclusion: name === 'telemetry-mongodb' ? 'failure' : 'success',
+      })),
+    } : undefined);
+    await expect(verifyRelease(env, request)).rejects.toThrow(
+      `${requirements.workflow}: telemetry-mongodb is completed/failure for commit ${sha}`,
+    );
   });
 });
 

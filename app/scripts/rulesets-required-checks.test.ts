@@ -106,7 +106,7 @@ const planDrivenWorkflow = `${pullRequestHeader}
 `;
 
 describe('ruleset required checks', () => {
-  it('derives push-only checks and expands the main push plan while preserving advisory jobs', () => {
+  it('derives push-only checks and includes advisory jobs in the full main push suite', () => {
     const text = `${planDrivenWorkflow.replace('  pull_request:', '  push:')}
   push-only:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -118,7 +118,7 @@ describe('ruleset required checks', () => {
     steps: []
 `;
     expect(deriveMainPushChecks({ file: 'ci.yml', text }, planDrivenManifest)).toEqual([
-      'plan', 'check', 'e2e (auth)', 'e2e (poc)', 'dispatch-ci', 'release-tag', 'push-only',
+      'plan', 'check', 'e2e (auth)', 'e2e (poc)', 'dispatch-ci', 'release-tag', 'push-only', 'advisory',
     ]);
   });
 

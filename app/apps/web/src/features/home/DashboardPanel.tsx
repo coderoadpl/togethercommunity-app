@@ -9,18 +9,12 @@ import { localizePanelError, useLanguage, useTranslations } from '../../i18n/ind
 import { formatLongDate, formatPrice, formatElapsedTime } from '../../lib/format.js';
 import { CountPillLink, DashboardCard, DashboardCardLink, KpiTile, KpiTileIcon, QueueList, QueueRowLink, QuickActionLink, RecentMemberLink, type KpiTone } from '../../theme.js';
 import { MemberAvatar } from './members/MemberIdentity.js';
-import { SALES_ICON_PATH } from './panel-icons.js';
 import { usePanelContext } from './panel-context.js';
 import { ActionGlyph, ActionIcon } from './studio-action-icons.js';
 
 const NEW_MEMBER_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
-const KPI_ICONS: Record<KpiTone, string> = {
-  revenue: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 5h3v2h-5a1 1 0 0 0 0 2h2a3 3 0 0 1 0 6v2h-2v-2H8v-2h5a1 1 0 0 0 0-2h-2a3 3 0 0 1 0-6V5h2v2z',
-  orders: SALES_ICON_PATH,
-  members: 'M15 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm-9-2V7H4v3H1v2h3v3h2v-3h3v-2H6zm9 4c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z',
-  subscriptions: 'M12 4a8 8 0 0 1 7 4h3l-4 4-4-4h3a6 6 0 0 0-10 0L5 7a8 8 0 0 1 7-3zm-6 8 4 4H7a6 6 0 0 0 10 0l2 1a8 8 0 0 1-14-1H2l4-4z',
-};
+const KPI_ICONS = { revenue: 'coins', orders: 'receipt', members: 'personAdd', subscriptions: 'refresh' } as const;
 
 const DashboardTile = ({ tone, label, value, caption, to, testId }: {
   tone: KpiTone; label: string; value: ReactNode; caption?: ReactNode; to: string; testId: string;
@@ -30,7 +24,7 @@ const DashboardTile = ({ tone, label, value, caption, to, testId }: {
   return (
     <KpiTile aria-label={t.dashboard.openSection({ section: label })} onClick={() => void navigate({ to })} data-testid={testId}>
       <span className="KpiTile-head">
-        <KpiTileIcon tone={tone}><svg viewBox="0 0 24 24" aria-hidden focusable="false"><path d={KPI_ICONS[tone]} /></svg></KpiTileIcon>
+        <KpiTileIcon tone={tone}><ActionGlyph name={KPI_ICONS[tone]} /></KpiTileIcon>
         <span className="KpiTile-label">{label}</span>
       </span>
       <span className="KpiTile-value">{value}</span>

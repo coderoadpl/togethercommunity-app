@@ -4,229 +4,162 @@ import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { deriveReleaseRequirements, verifyRelease, verifyReleaseChecks } from './verify-release-checks.js';
+import { verifyRelease, verifyReleaseChecks } from './verify-release-checks.js';
 
-const repoRoot = join(import.meta.dirname, '..', '..');
 const sha = 'a'.repeat(40);
 const otherSha = 'b'.repeat(40);
-const requiredCheck = { context: 'dispatch-ci', integration_id: 15368 };
-const requirements = {
-  workflow: '.github/workflows/ci.yml',
-  branchChecks: [requiredCheck],
-};
-const check = {
-  id: 1, name: 'dispatch-ci', head_sha: sha, status: 'completed', conclusion: 'success', app: { id: 15368 },
-};
+const workflow = '.github/workflows/ci.yml';
+const workflows = [workflow];
 const run = {
-  id: 100, path: requirements.workflow, event: 'push', head_branch: 'main', head_sha: sha,
+  id: 100, path: workflow, event: 'push', head_branch: 'main', head_sha: sha,
   run_attempt: 1, status: 'completed', conclusion: 'success',
 };
-const green = (): Parameters<typeof verifyReleaseChecks>[2] => ({
-  checks: [{ ...check }],
-  runs: [{ ...run }],
-});
-const rules = [{ type: 'required_status_checks', parameters: { required_status_checks: [
-  requiredCheck,
-  { context: 'ai-review', integration_id: 15368 },
-  { context: 'promotion-guard', integration_id: 15368 },
-] } }];
-
-const actualRequirements = deriveReleaseRequirements(repoRoot, rules);
-
-const env = { GITHUB_SHA: sha, GITHUB_REPOSITORY: 'owner/repo', GITHUB_TOKEN: 'test-token' };
+const env = {
+  GITHUB_SHA: sha, GITHUB_REPOSITORY: 'owner/repo', GITHUB_TOKEN: 'test-token',
+  REQUIRED_CI_WORKFLOWS: JSON.stringify(workflows),
+};
 const apiMock = (override: (path: string) => unknown | undefined = () => undefined) => vi.fn<typeof fetch>(async (url) => {
   const path = String(url).replace('https://api.github.com/repos/owner/repo/', '');
   const payload = override(path);
   if (payload !== undefined) return Response.json(payload);
-  if (path === 'rules/branches/main') return Response.json(rules);
-  if (path.startsWith(`commits/${sha}/check-runs?`)) return Response.json({ check_runs: rules[0]?.parameters.required_status_checks
-    .map((required, index) => ({ ...check, id: index + 1, name: required.context })) });
-  if (path.startsWith('actions/workflows/ci.yml/runs?')) return Response.json({ workflow_runs: [run] });
+  if (path.startsWith(`actions/workflows/ci.yml/runs?head_sha=${sha}&event=push&`)) {
+    return Response.json({ workflow_runs: [run] });
+  }
   throw new Error(`Unexpected API request: ${path}`);
 });
 
-describe('release check verification', () => {
-  it('accepts all required results for the exact SHA', () => {
-    expect(verifyReleaseChecks(sha, requirements, green())).toEqual([]);
+describe('release CI verification', () => {
+  it('accepts the successful main push workflow for the exact SHA', () => {
+    expect(verifyReleaseChecks(sha, workflows, [run])).toEqual([]);
   });
 
-  it.each(['queued', 'in_progress', 'waiting', 'pending'])('refuses a required check that is %s', (status) => {
-    const evidence = green();
-    evidence.checks[0] = { ...check, status, conclusion: null };
-    expect(verifyReleaseChecks(sha, requirements, evidence)).toEqual([
-      expect.stringContaining(`dispatch-ci is ${status}/no conclusion for commit ${sha}`),
+  it.each(['queued', 'in_progress', 'waiting', 'pending'])('refuses CI that is %s', (status) => {
+    expect(verifyReleaseChecks(sha, workflows, [{ ...run, status, conclusion: null }])).toEqual([
+      `${workflow} (main push) is ${status}/no conclusion for commit ${sha}`,
     ]);
   });
 
-  it.each(['failure', 'cancelled', 'skipped', 'neutral', 'timed_out', 'action_required', 'stale', null])(
-    'refuses a completed required check with conclusion %s', (conclusion) => {
-      const evidence = green();
-      evidence.checks[0] = { ...check, conclusion };
-      expect(verifyReleaseChecks(sha, requirements, evidence)).toHaveLength(1);
+  it.each(['failure', 'skipped', 'neutral', 'timed_out', 'action_required', 'stale', null])(
+    'refuses a completed workflow with conclusion %s', (conclusion) => {
+      expect(verifyReleaseChecks(sha, workflows, [{ ...run, conclusion }])).toHaveLength(1);
     },
   );
 
-  it('refuses a required check absent from the exact SHA', () => {
-    expect(verifyReleaseChecks(sha, requirements, { ...green(), checks: [] })).toContain(
-      `dispatch-ci is missing for commit ${sha}`,
-    );
+  it('refuses a missing workflow and names its path and the commit', () => {
+    expect(verifyReleaseChecks(sha, workflows, [])).toEqual([`${workflow} (main push) is missing for commit ${sha}`]);
   });
 
   it('accepts the latest green rerun after an older failed attempt', () => {
-    const evidence = green();
-    evidence.checks.unshift({ ...check, id: 0, conclusion: 'failure' });
-    evidence.runs = [{ ...run, conclusion: 'failure' }, { ...run, run_attempt: 2 }];
-    expect(verifyReleaseChecks(sha, requirements, evidence)).toEqual([]);
+    expect(verifyReleaseChecks(sha, workflows, [{ ...run, conclusion: 'failure' }, { ...run, run_attempt: 2 }])).toEqual([]);
   });
 
-  it('refuses a newer red rerun after an older green attempt', () => {
-    const evidence = green();
-    evidence.runs = [run, { ...run, run_attempt: 2, conclusion: 'failure' }];
-    expect(verifyReleaseChecks(sha, requirements, evidence)).toHaveLength(1);
-  });
-
-  it('refuses a newer required check that is still in progress', () => {
-    const evidence = green();
-    evidence.checks.push({ ...check, id: 20, status: 'in_progress', conclusion: null });
-    expect(verifyReleaseChecks(sha, requirements, evidence)).toHaveLength(1);
+  it('refuses the latest red rerun after an older green attempt', () => {
+    expect(verifyReleaseChecks(sha, workflows, [run, { ...run, run_attempt: 2, conclusion: 'failure' }])).toEqual([
+      `${workflow} (main push) is completed/failure for commit ${sha}`,
+    ]);
   });
 
   it('does not use a prior successful workflow when a newer run is queued', () => {
-    const evidence = green();
-    evidence.runs.push({ ...run, id: 101, status: 'queued', conclusion: null });
-    expect(verifyReleaseChecks(sha, requirements, evidence)).toHaveLength(1);
+    expect(verifyReleaseChecks(sha, workflows, [run, { ...run, id: 101, status: 'queued', conclusion: null }])).toHaveLength(1);
   });
 
-  it('refuses a green workflow belonging to another SHA', () => {
-    const evidence = green();
-    evidence.runs = [{ ...run, head_sha: otherSha }];
-    evidence.checks = [{ ...check, head_sha: otherSha }];
-    expect(verifyReleaseChecks(sha, requirements, evidence)).toHaveLength(2);
-  });
-
-  it('refuses a check with the same name from another integration', () => {
-    const evidence = green();
-    evidence.checks = [{ ...check, app: { id: 999 } }];
-    expect(verifyReleaseChecks(sha, requirements, evidence)).toContain(`dispatch-ci is missing for commit ${sha}`);
+  it('refuses green CI belonging to another SHA', () => {
+    expect(verifyReleaseChecks(sha, workflows, [{ ...run, head_sha: otherSha }])).toEqual([
+      `${workflow} (main push) is missing for commit ${sha}`,
+    ]);
   });
 
   it.each([
     { event: 'pull_request' },
     { head_branch: 'staging' },
-    { path: '.github/workflows/prod-smoke.yml' },
-  ])('refuses workflow evidence from another event, branch or workflow: %o', (overrides) => {
-    expect(verifyReleaseChecks(sha, requirements, { ...green(), runs: [{ ...run, ...overrides }] })).toHaveLength(1);
+    { head_branch: null },
+    { path: '.github/workflows/other-ci.yml' },
+  ])('refuses evidence from another event, branch or workflow: %o', (overrides) => {
+    expect(verifyReleaseChecks(sha, workflows, [{ ...run, ...overrides }])).toHaveLength(1);
   });
 
-  it.each(['queued', 'in_progress'])('refuses a required CI workflow that is %s', (status) => {
-    const evidence = green();
-    evidence.runs = [{ ...run, status, conclusion: null }];
-    expect(verifyReleaseChecks(sha, requirements, evidence)).toEqual([
-      `${requirements.workflow} (main push) is ${status}/no conclusion for commit ${sha}`,
+  it('explains cancellation and requires CI to be run again for the same commit', () => {
+    const failures = verifyReleaseChecks(sha, workflows, [{ ...run, conclusion: 'cancelled' }]);
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toContain(`CI (${workflow}) for commit ${sha} was cancelled`);
+    expect(failures[0]).toContain('Newer pushes to main cancel CI');
+    expect(failures[0]).toContain('CI must be run again for this commit and complete successfully before it can be released');
+  });
+
+  it('requires every configured workflow to be successful', () => {
+    expect(verifyReleaseChecks(sha, [...workflows, '.github/workflows/additional-ci.yml'], [run])).toEqual([
+      `.github/workflows/additional-ci.yml (main push) is missing for commit ${sha}`,
     ]);
-  });
-
-  it.each(['failure', 'skipped', 'neutral', 'timed_out', null])('refuses an unsuccessful CI workflow: %s', (conclusion) => {
-    expect(verifyReleaseChecks(sha, requirements, { ...green(), runs: [{ ...run, conclusion }] })).toHaveLength(1);
-  });
-
-  it('explains cancellation by newer main pushes and refuses release without rerunning CI', () => {
-    const failures = verifyReleaseChecks(sha, requirements, { ...green(), runs: [{ ...run, conclusion: 'cancelled' }] });
-    expect(failures).toEqual([
-      `CI (${requirements.workflow}) for commit ${sha} was cancelled. Newer pushes to main cancel CI for earlier commits through the ci-refs/heads/main concurrency group. This commit cannot be released until CI has run successfully for it.`,
-    ]);
-  });
-});
-
-describe('release requirements', () => {
-  it('requires live main checks and the CI workflow file stored in the repository', () => {
-    expect(actualRequirements.branchChecks.map(({ context }) => context)).toEqual(['dispatch-ci', 'ai-review', 'promotion-guard']);
-    expect(actualRequirements.workflow).toBe('.github/workflows/ci.yml');
-  });
-
-  it('includes additional required branch checks instead of relying on a frozen allowlist', () => {
-    const result = deriveReleaseRequirements(repoRoot, [
-      ...rules, { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'new-gate', integration_id: null }] } },
-    ]);
-    expect(result.branchChecks).toContainEqual({ context: 'new-gate', integration_id: null });
-  });
-
-  it('fails closed if a known main branch requirement disappears', () => {
-    expect(() => deriveReleaseRequirements(repoRoot, [])).toThrow('main rules are missing expected required check');
-  });
-
-  it('fails closed on malformed required check rules', () => {
-    expect(() => deriveReleaseRequirements(repoRoot, [{ type: 'required_status_checks', parameters: {} }])).toThrow();
   });
 });
 
 describe('GitHub API verification', () => {
-  it('uses GET and exact SHA filters and accepts a verified release', async () => {
+  it('reads only exact-SHA workflow runs and accepts a verified release without PR checks or rules', async () => {
     const request = apiMock();
     await expect(verifyRelease(env, request)).resolves.toBe(sha);
-    expect(request.mock.calls.map(([url]) => String(url))).toContain(
+    expect(request.mock.calls.map(([url]) => String(url))).toEqual([
       `https://api.github.com/repos/owner/repo/actions/workflows/ci.yml/runs?head_sha=${sha}&event=push&per_page=100&page=1`,
-    );
+    ]);
     expect(request.mock.calls.every(([, options]) => options?.method === 'GET')).toBe(true);
   });
 
-  it('paginates checks so an old green result cannot hide a new failed one', async () => {
-    const request = apiMock((path) => {
-      if (path.startsWith(`commits/${sha}/check-runs?`) && path.endsWith('page=1')) {
-        return { check_runs: Array.from({ length: 100 }, (_, id) => ({ ...check, id: id + 1, name: 'unrelated' })) };
-      }
-      if (path.startsWith(`commits/${sha}/check-runs?`) && path.endsWith('page=2')) {
-        return { check_runs: [{ ...check, id: 101, conclusion: 'failure' }] };
-      }
-      return undefined;
-    });
-    await expect(verifyRelease(env, request)).rejects.toThrow(`dispatch-ci is completed/failure for commit ${sha}`);
+  it('paginates runs so an old green result cannot hide a newer failed run', async () => {
+    const request = apiMock((path) => path.endsWith('page=1')
+      ? { workflow_runs: Array.from({ length: 100 }, (_, id) => ({ ...run, id: id + 1 })) }
+      : { workflow_runs: [{ ...run, id: 101, conclusion: 'failure' }] });
+    await expect(verifyRelease(env, request)).rejects.toThrow(`${workflow} (main push) is completed/failure for commit ${sha}`);
     expect(request.mock.calls.some(([url]) => String(url).endsWith('page=2'))).toBe(true);
   });
+
+  it.each([undefined, '', '[]', '{}', 'invalid', '["ci.yml"]', JSON.stringify([workflow, workflow])])(
+    'fails closed before requesting GitHub when the configured list is invalid: %s', async (configured) => {
+      const request = apiMock();
+      await expect(verifyRelease({ ...env, REQUIRED_CI_WORKFLOWS: configured }, request)).rejects.toThrow();
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
 
   it('fails closed if GitHub denies access', async () => {
     await expect(verifyRelease(env, vi.fn<typeof fetch>(async () => new Response('', { status: 403 }))))
       .rejects.toThrow(`Cannot verify commit ${sha}`);
   });
 
-  it('fails closed if GitHub returns malformed check data', async () => {
-    const request = apiMock((path) => path.startsWith('commits/') ? { check_runs: [{ name: 'dispatch-ci' }] } : undefined);
-    await expect(verifyRelease(env, request)).rejects.toThrow();
+  it('fails closed if GitHub returns malformed run data', async () => {
+    await expect(verifyRelease(env, apiMock(() => ({ workflow_runs: [{ name: 'ci' }] })))).rejects.toThrow();
   });
 
-  it('refuses a different workflow file even when its workflow and check names match', async () => {
-    const request = apiMock((path) => path.startsWith('actions/workflows/ci.yml/runs?') ? {
-      workflow_runs: [{ ...run, path: '.github/workflows/other-ci.yml', name: 'ci' }],
-    } : undefined);
-    await expect(verifyRelease(env, request)).rejects.toThrow(`${requirements.workflow} (main push) is missing for commit ${sha}`);
+  it('refuses a different workflow file even when its displayed name matches', async () => {
+    const request = apiMock(() => ({ workflow_runs: [{ ...run, path: '.github/workflows/other-ci.yml', name: 'ci' }] }));
+    await expect(verifyRelease(env, request)).rejects.toThrow(`${workflow} (main push) is missing for commit ${sha}`);
   });
 
-  it('records the accepted run id, URL and latest attempt in the job summary', async () => {
+  it('records the accepted run id, URL, SHA and latest attempt in the job summary', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'release-ci-summary-'));
     try {
       const summary = join(directory, 'summary.md');
-      const request = apiMock((path) => path.startsWith('actions/workflows/ci.yml/runs?') ? {
-        workflow_runs: [{ ...run, conclusion: 'failure' }, { ...run, run_attempt: 2 }],
-      } : undefined);
+      const request = apiMock(() => ({ workflow_runs: [{ ...run, conclusion: 'failure' }, { ...run, run_attempt: 2 }] }));
       await expect(verifyRelease({ ...env, GITHUB_STEP_SUMMARY: summary }, request)).resolves.toBe(sha);
       const content = readFileSync(summary, 'utf8');
-      expect(content).toContain(`[100](https://github.com/owner/repo/actions/runs/100)`);
+      expect(content).toContain('[100](https://github.com/owner/repo/actions/runs/100)');
       expect(content).toContain('Attempt: 2');
       expect(content).toContain(sha);
-      expect(content).toContain(requirements.workflow);
+      expect(content).toContain(workflow);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
-  it('does not write an accepted run summary or rerun CI after cancellation', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'release-ci-cancelled-'));
+  it.each([
+    { workflow_runs: [{ ...run, conclusion: 'failure' }] },
+    { workflow_runs: [{ ...run, status: 'in_progress', conclusion: null }] },
+    { workflow_runs: [{ ...run, conclusion: 'cancelled' }] },
+    { workflow_runs: [] },
+  ])('does not emit success evidence or rerun CI after refusal: %o', async (payload) => {
+    const directory = mkdtempSync(join(tmpdir(), 'release-ci-refused-'));
     try {
       const summary = join(directory, 'summary.md');
-      const request = apiMock((path) => path.startsWith('actions/workflows/ci.yml/runs?') ? {
-        workflow_runs: [{ ...run, conclusion: 'cancelled' }],
-      } : undefined);
-      await expect(verifyRelease({ ...env, GITHUB_STEP_SUMMARY: summary }, request)).rejects.toThrow(`CI (${requirements.workflow}) for commit ${sha} was cancelled`);
+      const request = apiMock(() => payload);
+      await expect(verifyRelease({ ...env, GITHUB_STEP_SUMMARY: summary }, request)).rejects.toThrow(sha);
       expect(existsSync(summary)).toBe(false);
       expect(request.mock.calls.every(([, options]) => options?.method === 'GET')).toBe(true);
     } finally {

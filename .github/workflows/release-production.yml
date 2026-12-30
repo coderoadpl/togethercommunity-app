@@ -27,7 +27,6 @@ jobs:
       verified_sha: ${{ steps.verify.outputs.verified_sha }}
     permissions:
       contents: read
-      checks: read
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -45,10 +44,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
         working-directory: app
         timeout-minutes: 10
-      - name: Verify required checks for the exact release commit
+      - name: Verify required CI workflows for the exact release commit
         id: verify
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          REQUIRED_CI_WORKFLOWS: '[".github/workflows/ci.yml"]'
         run: pnpm exec tsx scripts/verify-release-checks.ts
         working-directory: app
 

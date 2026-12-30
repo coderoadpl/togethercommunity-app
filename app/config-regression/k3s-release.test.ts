@@ -798,17 +798,20 @@ describe('release verification workflow', () => {
           uses: z.string().optional(),
           with: z.record(z.unknown()).optional(),
           run: z.string().optional(),
+          env: z.record(z.string()).optional(),
         }).passthrough()),
       }).passthrough()),
     }).parse(parse(readFileSync(join(repo, '.github/workflows/release-production.yml'), 'utf8')));
     const verify = workflow.jobs['verify'];
     const publish = workflow.jobs['publish'];
     expect(verify?.environment).toBeUndefined();
-    expect(verify?.permissions).toEqual({ contents: 'read', checks: 'read', actions: 'read' });
+    expect(verify?.permissions).toEqual({ contents: 'read', actions: 'read' });
     expect(publish?.permissions).toEqual({ contents: 'read', packages: 'write', 'id-token': 'write' });
     expect(publish?.needs).toEqual(['verify']);
     expect(publish?.environment).toBe('k3s-release-signing');
     expect(verify?.outputs?.['verified_sha']).toBe('${{ steps.verify.outputs.verified_sha }}');
+    const verification = verify?.steps.find(({ run: command }) => command?.includes('scripts/verify-release-checks.ts'));
+    expect(JSON.parse(verification?.env?.['REQUIRED_CI_WORKFLOWS'] ?? 'null')).toEqual(['.github/workflows/ci.yml']);
     for (const target of [verify, publish]) {
       const checkout = target?.steps.find(({ uses }) => uses?.startsWith('actions/checkout@'));
       expect(checkout?.with?.['ref']).toBe('${{ github.sha }}');

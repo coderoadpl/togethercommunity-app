@@ -468,6 +468,11 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
     tooltipBackground: SHADCN_TOOLTIP_BACKGROUND,
     tooltipText: SHADCN_TOOLTIP_TEXT,
   } = tokens;
+  const chipTone = (base: string): CSSObject => ({
+    backgroundColor: alpha(base, 0.12),
+    color: accentOnSurface(base, mix(scheme === 'dark' ? SHADCN_SURFACE : SHADCN_BG, base, 0.18), 4.5),
+    '&.MuiChip-clickable:hover': { backgroundColor: alpha(base, 0.18) },
+  });
   return createTheme({
     surface,
     headerRule: `1px solid ${SHADCN_BORDER}`,
@@ -744,29 +749,33 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
       MuiChip: {
         styleOverrides: {
           root: {
-            borderRadius: 8,
+            borderRadius: member ? 8 : 11,
             height: 'auto',
             fontSize: '0.75rem',
             fontWeight: 500,
-            lineHeight: 1.45,
+            lineHeight: member ? 1.45 : 4 / 3,
           },
-          label: { padding: '0.16rem 0.6rem' },
-          colorWarning: {
+          label: { padding: member ? '0.16rem 0.6rem' : '3px 8px' },
+          colorSuccess: member ? undefined : chipTone(SHADCN_SUCCESS),
+          colorError: member ? undefined : chipTone(SHADCN_DESTRUCTIVE),
+          colorInfo: member ? undefined : chipTone(SHADCN_INFO),
+          colorWarning: member ? {
             backgroundColor: alpha(SHADCN_WARNING, 0.2),
             color: SHADCN_WARNING_TEXT,
-          },
+          } : chipTone(SHADCN_WARNING),
           outlined: {
             border: `1px solid ${SHADCN_BORDER}`,
             color: SHADCN_INK,
             backgroundColor: SHADCN_SURFACE,
-            '&.MuiChip-colorSuccess': {
-              borderColor: alpha(SHADCN_SUCCESS, 0.4),
-              color: SHADCN_SUCCESS,
-            },
-            '&.MuiChip-colorWarning': {
-              borderColor: alpha(SHADCN_WARNING, 0.4),
-              color: SHADCN_WARNING_TEXT,
-            },
+            ...(member ? {
+              '&.MuiChip-colorSuccess': { borderColor: alpha(SHADCN_SUCCESS, 0.4), color: SHADCN_SUCCESS },
+              '&.MuiChip-colorWarning': { borderColor: alpha(SHADCN_WARNING, 0.4), color: SHADCN_WARNING_TEXT },
+            } : {
+              '&.MuiChip-colorSuccess': { ...chipTone(SHADCN_SUCCESS), borderColor: 'transparent' },
+              '&.MuiChip-colorError': { ...chipTone(SHADCN_DESTRUCTIVE), borderColor: 'transparent' },
+              '&.MuiChip-colorInfo': { ...chipTone(SHADCN_INFO), borderColor: 'transparent' },
+              '&.MuiChip-colorWarning': { ...chipTone(SHADCN_WARNING), borderColor: 'transparent' },
+            }),
           },
         },
       },

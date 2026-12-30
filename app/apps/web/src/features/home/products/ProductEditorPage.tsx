@@ -1,3 +1,4 @@
+import { VisuallyHidden } from '../../../theme.js';
 import { DownloadCopyLookup } from '../downloads/DownloadCopies.js';
 import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { EditorSaveBar } from '../courses/EditorSaveBar.js';
@@ -529,18 +530,7 @@ const PricesSection = ({ product }: { product: Product }) => {
                   <TableCell>{t.products.currencyLabel}</TableCell>
                   <TableCell>{t.sales.status}</TableCell>
                   <TableCell align="right">
-                    <Box
-                      component="span"
-                      sx={{
-                        position: 'absolute',
-                        width: 1,
-                        height: 1,
-                        overflow: 'hidden',
-                        clip: 'rect(0 0 0 0)',
-                      }}
-                    >
-                      {t.products.actionsLabel}
-                    </Box>
+                    <VisuallyHidden>{t.products.actionsLabel}</VisuallyHidden>
                   </TableCell>
                 </TableRow>
               </TableHead>

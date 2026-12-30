@@ -1,5 +1,5 @@
 import { render, screen } from '@testing-library/react';
-import { Link } from '@mui/material';
+import { Chip, Link } from '@mui/material';
 import { decomposeColor, ThemeProvider } from '@mui/material/styles';
 import { describe, expect, it } from 'vitest';
 
@@ -20,6 +20,21 @@ describe('Studio accent readability', () => {
     render(<ThemeProvider theme={theme}>{tones.map((tone) => <StatusPill key={tone} tone={tone}>{tone}</StatusPill>)}</ThemeProvider>);
     for (const tone of tones) {
       const style = getComputedStyle(screen.getByText(tone));
+      for (const backdrop of [theme.palette.background.paper, theme.palette.background.default]) {
+        expect(contrastRatio(toHex(style.color), composite(style.backgroundColor, backdrop))).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it.each(['light', 'dark'] as const)('keeps every %s semantic chip readable on a page or card', (scheme) => {
+    const theme = createThemeForMode('shadcn', undefined, scheme, 'studio');
+    const colors = ['success', 'warning', 'error', 'info'] as const;
+    const variants = ['filled', 'outlined'] as const;
+    render(<ThemeProvider theme={theme}>{variants.flatMap((variant) => colors.map((color) => <Chip key={`${variant}-${color}`} variant={variant} color={color} label={`${variant}-${color}`} />))}</ThemeProvider>);
+    for (const variant of variants) for (const color of colors) {
+      const root = screen.getByText(`${variant}-${color}`).closest('.MuiChip-root');
+      if (root === null) throw new Error('Missing chip');
+      const style = getComputedStyle(root);
       for (const backdrop of [theme.palette.background.paper, theme.palette.background.default]) {
         expect(contrastRatio(toHex(style.color), composite(style.backgroundColor, backdrop))).toBeGreaterThanOrEqual(4.5);
       }

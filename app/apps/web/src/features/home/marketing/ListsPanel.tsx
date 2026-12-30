@@ -1,3 +1,4 @@
+import { PanelTextLink } from '../PanelBackLink.js';
 import { useState } from 'react';
 import { Button, Table, TableBody, TableCell, TableHead, TableRow } from '@mui/material';
 import { useQuery } from '@tanstack/react-query';
@@ -19,7 +20,7 @@ const ListRow = ({ list }: { list: MarketingList }) => {
   const detail = useQuery({ ...actions.directory.list(tenant.id, { listId: list.id }), enabled: showCounts });
   const rule = list.rule;
   const summary = rule === null ? '—' : rule.kind === 'tag' ? `${t.directory.tagRule}: ${rule.tags.join(', ')} · ${rule.match === 'any' ? t.directory.any : t.directory.allTags}` : rule.kind === 'product_grant' ? `${t.directory.productRule}: ${rule.productIds.length} · ${rule.state === 'active' ? t.directory.activeGrant : t.directory.ever}` : t.directory.consentRule;
-  return <TableRow><TableCell><Link to="/panel/marketing/lists/$listId" params={{ listId: list.id }}>{list.name}</Link><br />{list.key}</TableCell><TableCell>{t.directory[list.kind]}</TableCell><TableCell>{summary}</TableCell><TableCell>{detail.data?.counts.contactCount ?? <Button disabled={detail.isFetching} onClick={() => setShowCounts(true)}>{t.directory.loadCounts}</Button>}<DirectoryError error={detail.error} /></TableCell><TableCell>{detail.data?.counts.suppressedCount ?? '—'}</TableCell><TableCell>{formatDateTime(list.updatedAt, language)}</TableCell></TableRow>;
+  return <TableRow><TableCell><PanelTextLink to="/panel/marketing/lists/$listId" params={{ listId: list.id }}>{list.name}</PanelTextLink><br />{list.key}</TableCell><TableCell>{t.directory[list.kind]}</TableCell><TableCell>{summary}</TableCell><TableCell>{detail.data?.counts.contactCount ?? <Button disabled={detail.isFetching} onClick={() => setShowCounts(true)}>{t.directory.loadCounts}</Button>}<DirectoryError error={detail.error} /></TableCell><TableCell>{detail.data?.counts.suppressedCount ?? '—'}</TableCell><TableCell>{formatDateTime(list.updatedAt, language)}</TableCell></TableRow>;
 };
 
 export const ListsPanel = () => {

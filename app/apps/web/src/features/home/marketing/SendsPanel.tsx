@@ -32,7 +32,7 @@ import { PanelPage, SectionCard, StatusView } from '../../../components/layout/i
 import { PanelListSection } from '../../../components/layout/PanelListSection.js';
 import { SearchField, useDebouncedValue } from '../../../components/ui/SearchField.js';
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
-import { PanelBackLink } from '../PanelBackLink.js';
+import { PanelBackLink, PanelTextLink } from '../PanelBackLink.js';
 import { formatDateTime } from '../../../lib/format.js';
 import { EllipsisTableCell, ResponsiveTableContainer } from '../../../theme.js';
 import { EmailEventTimeline } from '../email/index.js';
@@ -62,18 +62,18 @@ const SendCampaign = ({ send }: { send: EmailSendProjection }) => {
     return <>{isRedactedAuthEmailKind(send.sourceKind) ? sourceKindLabel(send.sourceKind, t) : send.source}</>;
   }
   return (
-    <Link to="/panel/marketing/campaigns/$campaignId" params={{ campaignId: send.campaignId }}>
+    <PanelTextLink to="/panel/marketing/campaigns/$campaignId" params={{ campaignId: send.campaignId }}>
       {send.campaignName ?? t.marketing.campaignLabel}
-    </Link>
+    </PanelTextLink>
   );
 };
 
 const SendRecipient = ({ send }: { send: EmailSendProjection }) => {
   if (send.contactId === undefined || send.contactId === null) return <>{send.recipient}</>;
   return (
-    <Link to="/panel/marketing/contacts/$contactId" params={{ contactId: send.contactId }}>
+    <PanelTextLink to="/panel/marketing/contacts/$contactId" params={{ contactId: send.contactId }}>
       {send.recipient}
-    </Link>
+    </PanelTextLink>
   );
 };
 

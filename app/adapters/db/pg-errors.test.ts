@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { endedByConcurrentSession, queryCanceled, uniqueViolation, uniqueViolationIn } from './pg-errors.js';
+import { endedByConcurrentSession, queryCanceled, safePgFailure, uniqueViolation, uniqueViolationIn } from './pg-errors.js';
 
 describe('queryCanceled', () => {
   it.each([
@@ -63,5 +63,56 @@ describe('endedByConcurrentSession', () => {
     error.cause = new Error('second', { cause: error });
 
     expect(endedByConcurrentSession(error)).toBe(false);
+  });
+});
+
+describe('safePgFailure', () => {
+  it('prints only the fixed fields through nested causes and aggregate members', () => {
+    const driver = Object.assign(new Error('MARKER-1'), {
+      code: '23505', detail: 'MARKER-2', where: 'MARKER-3', hint: 'MARKER-4',
+      query: 'MARKER-5', parameters: ['MARKER-6'],
+      schema: 'public', table: 'members', column: 'email', constraint: 'members_email_key',
+    });
+    const aggregate = new AggregateError([
+      new Error('MARKER-7', { cause: driver }),
+      Object.assign(new TypeError('MARKER-8'), { code: '22P02', constraint: 'MARKER-9' }),
+    ], 'MARKER-10');
+    const output = safePgFailure(new Error('MARKER-11', { cause: aggregate }), { fixedFields: true, migrationTag: '0001_probe' });
+    expect(output).toBe('migration=0001_probe class=TypeError sqlstate=22P02\n'
+      + 'migration=0001_probe class=Error sqlstate=23505 schema=public table=members column=email constraint=members_email_key');
+    expect(output).not.toContain('MARKER-');
+  });
+
+  it('prints only the fixed fields for a cyclic cause', () => {
+    const error = Object.assign(new Error('MARKER-1'), { code: '22P02' });
+    error.cause = new AggregateError([error], 'MARKER-2', { cause: error });
+    expect(safePgFailure(error, { fixedFields: true })).toBe('class=Error sqlstate=22P02');
+  });
+
+  it('prints only the fixed fields without reading other properties', () => {
+    const error = Object.assign(new Error('MARKER-1'), { code: '22P02' });
+    for (const key of ['message', 'detail', 'hint', 'where', 'query', 'parameters', 'stack']) {
+      Object.defineProperty(error, key, { get: () => { throw new Error('MARKER-2'); } });
+    }
+    expect(safePgFailure(error, { fixedFields: true })).toBe('class=Error sqlstate=22P02');
+  });
+
+  it.each([null, undefined, 'MARKER-1', 42])('prints only the fixed fields for a thrown value %s', (value) => {
+    expect(safePgFailure(value, { fixedFields: true })).toBe('class=UnknownError');
+  });
+
+  it('quotes identifiers that need delimiters', () => {
+    const error = Object.assign(new Error('MARKER-1'), {
+      code: '23505', schema: 'Example Schema', table: 'Example Table',
+      column: 'Example Column', constraint: 'Example Constraint',
+    });
+    expect(safePgFailure(error, { fixedFields: true, migrationTag: '0001-probe' })).toBe(
+      'migration="0001-probe" class=Error sqlstate=23505 schema="Example Schema" table="Example Table" column="Example Column" constraint="Example Constraint"',
+    );
+  });
+
+  it('preserves the default summary format', () => {
+    expect(safePgFailure({ code: '23505', constraint: 'members_email_key' })).toBe('unique violation: members_email_key');
+    expect(safePgFailure({ code: '57014' })).toBe('database error 57014');
   });
 });

@@ -38,6 +38,7 @@ export interface MigrationRunOptions extends MigrationPreflightOptions {
   migrationsFolder: string;
   lockWaitMs?: number;
   fenceLockWaitMs?: number;
+  onMigration?: (tag: string | undefined) => void;
 }
 
 export interface MigrationRunResult {
@@ -303,6 +304,7 @@ const applyBudget = async (client: pg.Client, options?: MigrationPreflightOption
 const applyPending = async (
   client: pg.Client,
   migrations: readonly Migration[],
+  onMigration: MigrationRunOptions['onMigration'],
   budget?: MigrationPreflightOptions,
 ): Promise<number> => {
   const last = (
@@ -313,6 +315,7 @@ const applyPending = async (
   let applied = 0;
   for (const migration of migrations) {
     if (last !== undefined && Number(last.created_at) >= migration.folderMillis) continue;
+    onMigration?.(migration.tag);
     for (const statement of statementsOf(migration)) {
       await applyBudget(client, budget);
       await client.query(statement);
@@ -324,6 +327,7 @@ const applyPending = async (
     ]);
     applied += 1;
   }
+  onMigration?.(undefined);
   return applied;
 };
 
@@ -547,7 +551,7 @@ const prepareJournal = async (
   return { copiedJournalRows, fencedLegacyJournal };
 };
 
-const migratePrepared = async (client: pg.Client, migrations: readonly Migration[], budget?: MigrationPreflightOptions): Promise<number> => {
+const migratePrepared = async (client: pg.Client, migrations: readonly Migration[], onMigration: MigrationRunOptions['onMigration'], budget?: MigrationPreflightOptions): Promise<number> => {
   const tables = await journalTables(client);
   if (!tables.current || (tables.legacy && !(await legacyFence(client)).fenced)) {
     throw new MigrationRefusal(
@@ -556,7 +560,7 @@ const migratePrepared = async (client: pg.Client, migrations: readonly Migration
   }
   if (tables.legacy) await refuseDivergedLegacyJournal(client, migrations);
   await refuseUntrackedSchema(client);
-  return applyPending(client, migrations, budget);
+  return applyPending(client, migrations, onMigration, budget);
 };
 
 export const runMigrations = async (options: MigrationRunOptions): Promise<MigrationRunResult> => {
@@ -573,12 +577,12 @@ export const runMigrations = async (options: MigrationRunOptions): Promise<Migra
   const client = new pg.Client({ connectionString: options.connectionString });
   // A dropped connection also rejects the pending query, which is what reports the failure.
   client.on('error', () => undefined);
-  await client.connect();
   try {
+    await client.connect();
     // The fence commits before any migration runs, so neither a deadlock with an earlier release's
     // migrator nor a failed migration can roll it back, and its exclusive lock is held only briefly.
     const journal = await serialized(client, lockWaitMs, (acceptedLegacyRows) => prepareJournal(client, migrations, fenceLockWaitMs, preflight?.options, acceptedLegacyRows), preflight);
-    const applied = await serialized(client, lockWaitMs, () => migratePrepared(client, migrations, preflight?.options), preflight);
+    const applied = await serialized(client, lockWaitMs, () => migratePrepared(client, migrations, options.onMigration, preflight?.options), preflight);
     return { applied, ...journal };
   } finally {
     await client.end();

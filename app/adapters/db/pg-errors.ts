@@ -59,11 +59,73 @@ const constraintCategories: ReadonlyMap<string, string> = new Map([
   ['23514', 'check violation'], ['23P01', 'exclusion violation'],
 ]);
 
-export const safePgFailure = (cause: unknown): string => {
+export const safePgFailure = (cause: unknown, options?: { fixedFields: true; migrationTag?: string | undefined }): string => {
+  if (options !== undefined) {
+    try {
+      return fixedPgFailures(cause, options.migrationTag);
+    } catch {
+      return 'class=UnknownError';
+    }
+  }
   const error = pgError(cause);
   const code = error?.['code'];
   const category = typeof code === 'string' ? constraintCategories.get(code) : undefined;
   if (category === undefined) return typeof code === 'string' && /^[A-Z0-9]{5}$/u.test(code) ? 'database error ' + code : 'unexpected error';
   const constraint = error?.['constraint'];
   return typeof constraint === 'string' && /^[a-z][a-z0-9_]{0,62}$/u.test(constraint) ? category + ': ' + constraint : category;
+};
+
+const property = (value: unknown, key: string): unknown => {
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return undefined;
+  try {
+    return Reflect.get(value, key);
+  } catch {
+    return undefined;
+  }
+};
+
+const isSqlState = (value: unknown): value is string =>
+  typeof value === 'string' && /^[A-Z0-9]{5}$/u.test(value);
+
+const fixedFields = (value: unknown): string => {
+  const constructor = typeof value === 'object' && value !== null ? property(value, 'constructor') : undefined;
+  const name = property(constructor, 'name');
+  const errorClass = typeof name === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,62}$/u.test(name)
+    ? name : 'UnknownError';
+  const fields = [`class=${errorClass}`];
+  const code = property(value, 'code');
+  if (isSqlState(code)) {
+    fields.push(`sqlstate=${code}`);
+    if (code.startsWith('23')) {
+      for (const key of ['schema', 'table', 'column', 'constraint']) {
+        const identifier = property(value, key);
+        if (typeof identifier === 'string' && identifier.length > 0 && identifier.length <= 63) {
+          const name = /^[A-Za-z_][A-Za-z0-9_$]*$/u.test(identifier) ? identifier : JSON.stringify(identifier);
+          fields.push(`${key}=${name}`);
+        }
+      }
+    }
+  }
+  return fields.join(' ');
+};
+
+const fixedPgFailures = (cause: unknown, tag?: string): string => {
+  const pending: unknown[] = [cause];
+  const seen = new Set<unknown>();
+  const failures: string[] = [];
+  for (let index = 0; index < pending.length; index += 1) {
+    const value = pending[index];
+    if (seen.has(value)) continue;
+    seen.add(value);
+    if (isSqlState(property(value, 'code'))) failures.push(fixedFields(value));
+    const nested = property(value, 'cause');
+    if (nested !== undefined) pending.push(nested);
+    const errors = property(value, 'errors');
+    if (Array.isArray(errors)) {
+      for (const error of errors) pending.push(error);
+    }
+  }
+  if (failures.length === 0) failures.push(fixedFields(cause));
+  const prefix = tag === undefined ? '' : `migration=${/^[A-Za-z0-9_]+$/u.test(tag) ? tag : JSON.stringify(tag)} `;
+  return failures.map((failure) => prefix + failure).join('\n');
 };

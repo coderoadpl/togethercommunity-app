@@ -2,19 +2,23 @@ import { databaseHostFingerprint } from '#adapters/crypto/database-fingerprint.j
 
 import { normalizeDatabaseConnectionString } from './client.js';
 import { MigrationRefusal, migrationPreflightFromEnv, runMigrations } from './migration-runner.js';
+import { safePgFailure } from './pg-errors.js';
 
-const connectionString =
-  process.env['DATABASE_URL'] ??
-  'postgres://together:together@localhost:48912/together';
-
-const fingerprint = databaseHostFingerprint(connectionString) ?? 'unknown';
-const environment = process.env['VERCEL_ENV'] ?? process.env['APP_ENV'] ?? 'unset';
-console.log(`Migrating database ${fingerprint} (environment ${environment})`);
+let migrationTag: string | undefined;
 
 try {
+  const connectionString =
+    process.env['DATABASE_URL'] ??
+    'postgres://together:together@localhost:48912/together';
+
+  const fingerprint = databaseHostFingerprint(connectionString) ?? 'unknown';
+  const environment = process.env['VERCEL_ENV'] ?? process.env['APP_ENV'] ?? 'unset';
+  console.log(`Migrating database ${fingerprint} (environment ${environment})`);
+
   const result = await runMigrations({
     connectionString: normalizeDatabaseConnectionString(connectionString),
     migrationsFolder: 'drizzle',
+    onMigration: (tag) => { migrationTag = tag; },
     ...migrationPreflightFromEnv(process.env),
   });
   if (result.copiedJournalRows !== null) {
@@ -29,7 +33,6 @@ try {
   }
   console.log(`Migrations applied (${String(result.applied)} new)`);
 } catch (error) {
-  if (!(error instanceof MigrationRefusal)) throw error;
-  console.error(error.message);
+  console.error(error instanceof MigrationRefusal ? error.message : safePgFailure(error, { fixedFields: true, migrationTag }));
   process.exitCode = 1;
 }

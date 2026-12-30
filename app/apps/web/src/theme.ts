@@ -5523,9 +5523,9 @@ export const StudioCourseBody = styled(Box)({
   display: 'flex',
   flexDirection: 'column',
   flex: '1 1 auto',
-  gap: 4,
+  gap: 8,
   minWidth: 0,
-  padding: '12px 16px 14px',
+  padding: '14px 16px 16px',
 });
 
 export const StudioCourseTitle = styled(Typography)<AsElement>(({ theme }) => ({
@@ -6485,3 +6485,19 @@ export const ImportOrderHint = styled('p')(({ theme }) => ({
   fontSize: '0.8125rem',
   lineHeight: '1.25rem',
 }));
+
+export const SectionCardHeader = styled(Box)(({ theme }) => theme.surface === 'studio' ? {
+  marginInline: '-1.125rem', marginTop: '-1.125rem', padding: '0.875rem 1.125rem',
+  borderBottom: `1px solid ${theme.palette.divider}`,
+  '& h2': { fontFamily: theme.typography.fontFamily, fontSize: '0.9375rem', fontWeight: 600, lineHeight: '1.375rem' },
+} : {});
+
+export const ProgrammeModuleCard = styled(ReorderCard)(({ theme }) => ({
+  marginBlock: 0, padding: 0, border: 0, boxShadow: 'none',
+  '& a': { fontSize: '0.8125rem', lineHeight: '1.125rem', color: theme.palette.text.secondary },
+  '& > .MuiStack-root a': { color: theme.palette.text.primary, fontSize: '0.875rem', lineHeight: '1.25rem', fontWeight: 600 },
+}));
+
+export const ProgrammeChapterTitle = styled(Typography)({
+  fontSize: '0.875rem', lineHeight: '1.25rem', fontWeight: 500,
+});

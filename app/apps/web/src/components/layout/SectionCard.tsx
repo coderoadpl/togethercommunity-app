@@ -1,5 +1,6 @@
 import type { FormEvent, ReactNode } from 'react';
 import { Box, Paper, Stack, Typography } from '@mui/material';
+import { SectionCardHeader } from '../../theme.js';
 
 interface SectionCardProps {
   title: ReactNode;
@@ -26,9 +27,10 @@ export const SectionCard = ({
     elevation={1}
     component={onSubmit === undefined ? 'div' : 'form'}
     onSubmit={onSubmit}
-    sx={{ p: mobilePadding ? '1rem' : '1.5rem', '@media (min-width: 1024px)': { p: '1.5rem' }, minWidth: 0 }}
+    sx={(theme) => ({ p: theme.surface === 'studio' ? '1.125rem' : mobilePadding ? '1rem' : '1.5rem', '@media (min-width: 1024px)': { p: theme.surface === 'studio' ? '1.125rem' : '1.5rem' }, minWidth: 0 })}
     data-testid={testId}
   >
+    <SectionCardHeader>
     {headerActions === undefined ? (
       <>
         <Typography variant="h2" component="h2">
@@ -57,8 +59,9 @@ export const SectionCard = ({
         </Stack>
       </Box>
     )}
+    </SectionCardHeader>
     {children === undefined || children === null ? null : (
-      <Stack useFlexGap sx={{ mt: '1rem', rowGap: '1rem' }}>
+      <Stack useFlexGap sx={(theme) => ({ mt: theme.surface === 'studio' ? '1.125rem' : '1rem', rowGap: '1rem' })}>
         {children}
       </Stack>
     )}

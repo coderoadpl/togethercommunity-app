@@ -1,6 +1,7 @@
 import { OutlineIcon } from '../../theme.js';
 
 const ACTION_ICON_PATHS = {
+  layers: 'M12 3 2 8l10 5 10-5-10-5zM2 12l10 5 10-5M2 16l10 5 10-5',
   box: 'M21 8 12 3 3 8v8l9 5 9-5zM3 8l9 5 9-5M12 13v8M7.5 5.5l9 5',
   send: 'm22 2-7 20-4-9-9-4 20-7ZM22 2 11 13',
   document: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h6',

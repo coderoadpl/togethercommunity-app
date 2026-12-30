@@ -23,6 +23,7 @@ import {
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
+import { ActionIcon } from '../studio-action-icons.js';
 import { EditorSaveBar } from './EditorSaveBar.js';
 import { KeyboardReorderHandle } from './KeyboardReorderHandle.js';
 import { LessonForm, type AttachOutcome } from './LessonsSection.js';
@@ -45,6 +46,8 @@ import {
   OutlineIcon,
   RailCard,
   ReorderCard,
+  ProgrammeModuleCard,
+  ProgrammeChapterTitle,
   StatusPill,
   ReorderRow,
   TreeChapterTitle,
@@ -1054,23 +1057,24 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
           <Typography component="span" variant="caption" color="text.secondary">{structureSummary}</Typography>
         </div>
         <Button component={Link} to={`/panel/courses/${encodeURIComponent(course.id)}`} sx={{ justifyContent: 'flex-start' }}>{t.studioEditor.courseData}</Button>
-        {attached.map((module, index) => <ReorderCard key={module.id} data-testid="programme-module" variant="outlined" dropTarget={moduleDropTargetId === module.id} sx={{ my: 1, p: 1 }} onDragOver={(event) => {
+        {attached.map((module, index) => <ProgrammeModuleCard key={module.id} data-testid="programme-module" variant="outlined" dropTarget={moduleDropTargetId === module.id} onDragOver={(event) => {
           if (!draggedModuleId || draggedModuleId === module.id || reorderPending) return;
           event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setModuleDropTargetId(module.id);
         }} onDragLeave={(event) => {
           if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
           setModuleDropTargetId(null);
         }} onDrop={(event) => dropModule(event, module.id)}>
-          <Stack direction="row" sx={{ alignItems: 'center' }}>
+          <Stack direction="row" sx={{ alignItems: 'center', gap: '0.375rem' }}>
+            <ActionIcon name="layers" />
             <PanelTextLink to="/panel/courses/$courseId" params={{ courseId: course.id }} search={{ module: module.id }}>{module.name}</PanelTextLink>
             <KeyboardReorderHandle name={module.name} index={index} count={attached.length} pending={reorderPending} testId={`tree-module-handle-${module.id}`} onCommit={(target) => reorderModules.mutate({ id: course.id, moduleOrder: moveTo(attached, index, target).map((entry) => entry.id) })} onDragStart={(event) => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', module.id); setDraggedModuleId(module.id); }} onDragEnd={() => { setDraggedModuleId(null); setModuleDropTargetId(null); }} />
           </Stack>
           {module.courseIds.length > 1 ? <Typography variant="caption">{t.studioEditor.shared({ count: module.courseIds.length })}</Typography> : null}
-          {module.chapters.map((chapter) => <Box key={chapter.id} sx={{ pl: 2, py: 1 }}><Typography variant="subtitle2">{chapter.name}</Typography>
-            {chapter.contents.map((content) => <Box key={content.id} sx={{ py: 0.5 }}><PanelTextLink to="/panel/courses/$courseId" params={{ courseId: course.id }} search={{ lesson: content.lessonId }}>{content.name}</PanelTextLink></Box>)}
+          {module.chapters.map((chapter) => <Box key={chapter.id} sx={{ pl: 2, py: 0.5 }}><ProgrammeChapterTitle variant="subtitle2">{chapter.name}</ProgrammeChapterTitle>
+            {chapter.contents.map((content) => <Box key={content.id} sx={{ py: 0.5 }}><PanelTextLink to="/panel/courses/$courseId" params={{ courseId: course.id }} search={{ lesson: content.lessonId }} sx={{ display: 'inline-flex', alignItems: 'center', gap: '0.375rem' }}><ActionIcon name="document" />{content.name}</PanelTextLink></Box>)}
             <PanelTextLink to="/panel/courses/$courseId" params={{ courseId: course.id }} search={{ newLesson: module.id, chapter: chapter.id }}>+ {t.studioEditor.createLesson}</PanelTextLink>
           </Box>)}
-        </ReorderCard>)}
+        </ProgrammeModuleCard>)}
         <AttachModuleForm courseId={course.id} modules={unattached} />
       </RailCard>
       <Stack spacing={2} sx={{ minWidth: 0 }}>

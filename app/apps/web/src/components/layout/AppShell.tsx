@@ -45,6 +45,25 @@ const SidebarColumn = styled(Box)<{ component?: ElementType }>(({ theme }) => ({
   borderRight: `1px solid ${theme.palette.divider}`,
 }));
 
+const StudioGlow = styled('div')(({ theme }) => ({
+  position: 'absolute',
+  inset: 0,
+  overflow: 'hidden',
+  pointerEvents: 'none',
+  zIndex: -1,
+  '&::before': {
+    content: '""',
+    position: 'absolute',
+    top: -308,
+    right: -108,
+    width: 'min(58vw, 760px)',
+    aspectRatio: '1',
+    filter: 'blur(72px)',
+    opacity: theme.palette.mode === 'dark' ? 0.22 : 0.5,
+    background: 'radial-gradient(closest-side, rgb(232 104 42 / 0.55) 0%, rgb(232 104 42 / 0.55) 40%, rgb(232 104 42 / 0.42) 62%, rgb(232 104 42 / 0.16) 82%, rgb(232 104 42 / 0) 100%)',
+  },
+}));
+
 interface AppShellProps {
   isDesktop: boolean;
   mobileNavigationOpen: boolean;
@@ -116,8 +135,9 @@ export const AppShell = ({
         <Box
           component="main"
           tabIndex={-1}
-          sx={{ flexGrow: 1, minWidth: 0, px: '1.5rem', py: '2rem', '@media (min-width: 1440px)': { px: '2rem' } }}
+          sx={{ position: 'relative', isolation: 'isolate', flexGrow: 1, minWidth: 0, px: '1.5rem', py: '2rem', '@media (min-width: 1440px)': { px: '2rem' } }}
         >
+          <StudioGlow className="StudioGlow" aria-hidden="true" />
           {state === undefined ? (
             children
           ) : (

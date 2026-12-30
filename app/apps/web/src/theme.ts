@@ -637,9 +637,9 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
         styleOverrides: {
           root: {
             border: `1px solid ${SHADCN_BORDER}`,
-            borderRadius: 12,
+            borderRadius: member ? 12 : 14,
             backgroundImage: 'none',
-            boxShadow: SHADCN_SHADOW_XS,
+            boxShadow: member ? SHADCN_SHADOW_XS : 'none',
           },
         },
       },
@@ -647,16 +647,16 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
         defaultProps: { elevation: 0 },
         styleOverrides: {
           root: { backgroundImage: 'none', boxShadow: 'none' },
-          rounded: { borderRadius: 12 },
+          rounded: { borderRadius: member ? 12 : 14 },
           outlined: {
             border: `1px solid ${SHADCN_BORDER}`,
-            borderRadius: 12,
-            boxShadow: SHADCN_SHADOW_XS,
+            borderRadius: member ? 12 : 14,
+            boxShadow: member ? SHADCN_SHADOW_XS : 'none',
           },
           elevation1: {
             border: `1px solid ${SHADCN_BORDER}`,
-            borderRadius: 12,
-            boxShadow: SHADCN_SHADOW_XS,
+            borderRadius: member ? 12 : 14,
+            boxShadow: member ? SHADCN_SHADOW_XS : 'none',
           },
           elevation8: {
             border: `1px solid ${SHADCN_BORDER}`,
@@ -4240,7 +4240,7 @@ export const PanelTabCount = styled('span')(({ theme }) => ({
 export const PanelListCard = styled(Box)(({ theme }) => ({
   backgroundColor: theme.palette.background.paper,
   border: `1px solid ${theme.palette.divider}`,
-  borderRadius: 12,
+  borderRadius: 14,
   overflow: 'hidden',
   '& .ResponsiveTable-root': { border: 0, borderRadius: 0 },
 }));
@@ -5277,7 +5277,7 @@ export const SalesOrderCardList = styled('ul')(({ theme }) => ({
   padding: 0,
   backgroundColor: theme.palette.background.paper,
   border: `1px solid ${theme.palette.divider}`,
-  borderRadius: 12,
+  borderRadius: 14,
 }));
 export const SalesMemberName = styled('span')({ display: 'block', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', overflowWrap: 'anywhere' });
 export const SalesMemberEmail = styled('span')(({ theme }) => ({
@@ -5464,7 +5464,7 @@ export const StudioCourseCard = styled(Box)<AsElement>(({ theme }) => ({
   flexDirection: 'column',
   minWidth: 0,
   overflow: 'hidden',
-  borderRadius: 12,
+  borderRadius: 14,
   border: `1px solid ${theme.palette.divider}`,
   backgroundColor: theme.palette.background.paper,
   transition: 'border-color 120ms ease',
@@ -5809,7 +5809,7 @@ export const RailCard = styled(Box)<AsElement>(({ theme }) => ({
   flexDirection: 'column',
   gap: 12,
   padding: 16,
-  borderRadius: 12,
+  borderRadius: 14,
   border: `1px solid ${theme.palette.divider}`,
   backgroundColor: theme.palette.background.paper,
   '& > .RailCard-header': { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
@@ -6009,7 +6009,7 @@ export const KpiTile = styled(StatTileButton)(({ theme }) => ({
   gap: 10,
   minHeight: '9rem',
   padding: '18px 18px 16px',
-  borderRadius: 12,
+  borderRadius: 14,
   '& .KpiTile-head': { display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 },
   '& .KpiTile-label': { color: theme.palette.text.secondary, fontSize: '0.8125rem', lineHeight: '1.125rem' },
   '& .KpiTile-value': {
@@ -6071,7 +6071,7 @@ export const CountPillLink = styled(Box)<AsElement & { to?: string }>(({ theme }
 export const DashboardCard = styled(Box)<AsElement>(({ theme }) => ({
   minWidth: 0,
   overflow: 'hidden',
-  borderRadius: 12,
+  borderRadius: 14,
   border: `1px solid ${theme.palette.divider}`,
   backgroundColor: theme.palette.background.paper,
   '& > .DashboardCard-header': {

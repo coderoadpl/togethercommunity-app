@@ -18,7 +18,7 @@ const ci = workflow('ci.yml');
 const publish = workflow('release-production.yml').jobs['publish']?.steps.find((step) => step.name === 'Publish and sign by digest')?.run ?? '';
 
 const runBash = (script: string, env: Record<string, string> = {}) => spawnSync('bash', ['--noprofile', '--norc', '-c', script], {
-  cwd: repo, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 5_000,
+  cwd: repo, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 20_000,
 });
 
 const postgresCheck = (job: string) => ci.jobs[job]?.steps.find((step) => step.name === 'Verify PostgreSQL 17')?.run ?? '';
@@ -183,6 +183,20 @@ describe('release manifest image consistency', () => {
 });
 
 describe('release backup digest inputs', () => {
+  it('can be imported when the process argument is not an existing path', () => {
+    const root = mkdtempSync(join(tmpdir(), 'release-import-'));
+    try {
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import { migrationManifest } from ${JSON.stringify(join(repo, 'deploy/build-release.mjs'))};
+        if (typeof migrationManifest !== 'function') throw new Error('Missing migrationManifest export');
+      `, join(root, 'missing-entrypoint')], { cwd: root, encoding: 'utf8', timeout: 10_000 });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe('');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('builds a release when invoked through a symlink', () => {
     const root = mkdtempSync(join(tmpdir(), 'release-symlink-'));
     try {

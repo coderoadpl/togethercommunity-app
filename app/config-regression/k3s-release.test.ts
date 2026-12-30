@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -228,6 +228,29 @@ describe('K3s release workflows', () => {
       const versionCheck = job.steps.find((step) => step.name === 'Verify PostgreSQL 17')?.run ?? '';
       expect(versionCheck).toContain("SHOW server_version_num");
       expect(versionCheck).toContain('server_version_num < 170000 || server_version_num > 179999');
+    }
+  });
+
+  it('allows older PostgreSQL images only in the explicit persistent Compose exceptions', () => {
+    const exceptions: Record<string, string> = {
+      'app/docker-compose.yml': '16-bookworm',
+      'app/docker-compose.dev.yml': '16',
+    };
+    const scripts = readdirSync(join(app, 'scripts'), { recursive: true, encoding: 'utf8' })
+      .filter((file) => /\.(?:[cm]?[jt]s|sh)$/u.test(file) && !file.endsWith('.test.ts'))
+      .map((file) => `app/scripts/${file}`);
+    const compose = globSync(['**/*compose*.yml', '**/*compose*.yaml'], {
+      cwd: repo, exclude: ['**/node_modules/**', '**/.git/**'],
+    });
+    const images = [...scripts, ...compose].flatMap((file) =>
+      [...read(repo, file).matchAll(/(?:^|[\s"'`])((?:[a-zA-Z0-9._:-]+\/)*postgres:([a-zA-Z0-9_][a-zA-Z0-9_.-]*)(?:@sha256:[a-f0-9]{64})?)/gu)]
+        .map((match) => ({ file, image: match[1], version: match[2] })));
+    expect(images.length).toBeGreaterThan(0);
+    expect(images.filter(({ file }) => file.startsWith('app/scripts/')).length).toBeGreaterThan(0);
+    expect([...new Set(images.filter(({ version }) => version !== '17').map(({ file }) => file))].sort())
+      .toEqual(Object.keys(exceptions).sort());
+    for (const { file, image, version } of images) {
+      expect(version, `${file}: ${image}`).toBe(exceptions[file] ?? '17');
     }
   });
 

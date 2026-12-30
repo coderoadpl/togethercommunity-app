@@ -73,7 +73,7 @@ const buildRelease = ({ target, app, edge, backup, commit, sequence, edgeMode = 
   }, null, 2) + '\n');
 };
 
-if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+if (process.argv[1] !== undefined && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const [, , target, app, edge, commit, sequence, edgeMode = 'default', backup] = process.argv;
   if (process.argv.length !== 9) {
     throw new Error('Usage: node deploy/build-release.mjs <new-output> <app-digest> <edge-digest> <commit> <release-sequence> <default|wildcard> <backup-digest>');

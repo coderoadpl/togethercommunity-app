@@ -22,6 +22,17 @@ const runBash = (script: string, env: Record<string, string> = {}) => spawnSync(
 const postgresCheck = (job: string) => ci.jobs[job]?.steps.find((step) => step.name === 'Verify PostgreSQL 17')?.run ?? '';
 
 describe('migration CI PostgreSQL version checks', () => {
+  it('uses the database container tools for dump and restore tests', () => {
+    const config = z.object({ jobs: z.object({ check: z.object({
+      env: z.record(z.string()),
+      steps: z.array(z.object({ uses: z.string().optional(), with: z.record(z.unknown()).optional() })),
+    }) }) }).parse(parse(readFileSync(join(repo, '.github/workflows/ci.yml'), 'utf8')));
+    const database = config.jobs.check.steps.find((step) => step.with?.['name'] === 'postgres');
+    expect(database?.uses).toBe('./.github/actions/service-container');
+    expect(config.jobs.check.env['MIGRATION_TEST_PG_CONTAINER']).toBe(database?.with?.['name']);
+    expect(config.jobs.check.env['MIGRATION_TEST_PG_CONTAINER']).toBe('postgres');
+  });
+
   it.each(['check', 'smoke', 'e2e'])('queries the running server before migrations in %s', (job) => {
     const steps = ci.jobs[job]?.steps ?? [];
     const versionIndex = steps.findIndex((step) => step.name === 'Verify PostgreSQL 17');

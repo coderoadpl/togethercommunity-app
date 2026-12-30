@@ -57,6 +57,7 @@ jobs:
         working-directory: app
     env:
       NODE_OPTIONS: --max-old-space-size=6144
+      MIGRATION_TEST_PG_CONTAINER: postgres
       DATABASE_URL: postgres://together:together@localhost:5432/together
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0

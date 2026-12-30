@@ -137,7 +137,7 @@ export const AppShell = ({
         <Box
           component="main"
           tabIndex={-1}
-          sx={{ position: 'relative', isolation: 'isolate', flexGrow: 1, minWidth: 0, px: '1.5rem', py: '2rem', '@media (min-width: 1440px)': { px: '2rem' } }}
+          sx={{ position: 'relative', isolation: 'isolate', flexGrow: 1, minWidth: 0, px: '1.5rem', py: '2rem', '@media (min-width: 900px)': { pt: '1.75rem', pb: '3rem' }, '@media (min-width: 1440px)': { px: '2rem' } }}
         >
           {accentGlow ? <StudioGlow className="StudioGlow" aria-hidden="true" /> : null}
           {state === undefined ? (

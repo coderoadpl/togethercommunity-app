@@ -307,7 +307,8 @@ export const resolveEventContext = (env: Env): EventContext => {
   const branchName = event === 'pull_request'
     ? env['GITHUB_BASE_REF'] ?? ''
     : ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : '';
-  const branch = DISPATCH_BRANCHES.find((candidate) => candidate === branchName);
+  const dispatchBranchName = event === 'pull_request' && branchName === 'staging-next' ? 'staging' : branchName;
+  const branch = DISPATCH_BRANCHES.find((candidate) => candidate === dispatchBranchName);
   if (branch === undefined) {
     const source = event === 'pull_request' ? `base branch "${branchName}"` : `ref "${ref}"`;
     throw new Error(

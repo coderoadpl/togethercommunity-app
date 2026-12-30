@@ -33,7 +33,7 @@ import {
 } from '#core/server/index.js';
 import { createLegacyCheckoutHarness, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 import { createRefundProviderFake, type RefundProviderStep } from '#core/server/testing/refund-provider-fake.js';
-import { createInMemoryTenantDomainRepository } from '#core/server/testing/tenant-domain-fakes.js';
+import { surfaceOriginsFixture } from '#core/server/testing/surface-origin-fakes.js';
 import { withWorkspaceOnlyResolver } from '#core/server/testing/payment-source-fake.js';
 
 import { createRecordedStripeProvider, signStripeFixture } from '../payment/stripe-testing.js';
@@ -41,12 +41,14 @@ import { STRIPE_WEBHOOK_API_VERSION } from '../payment/stripe.js';
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
+import { createLockWaitWatch, SESSION_DEFAULTS } from './lock-wait-test-helpers.js';
 import { createOrderStaffRefundRepository } from './order-staff-refunds.js';
 import { createOrderVerificationRepository } from './order-verification.js';
 import { createPaymentTransactionPort } from './payment-transaction.js';
 import { deadlockDetected, uniqueViolation } from './pg-errors.js';
 import { createRefundJobQueue } from './refund-job-queue.js';
 import { createShipxShipmentRepository } from './shipx.js';
+import { createSurfaceAssignmentRepository } from './surface-assignment-repository.js';
 import {
   createMemberRepository,
   createOrderRepository,
@@ -71,6 +73,7 @@ import {
   products,
   productStock,
   stockEvents,
+  surfaceAssignments,
   tenantAdmins,
   tenantDomains,
   tenants,
@@ -85,6 +88,7 @@ const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:toge
 const start = '2026-11-22T10:00:00.000Z';
 const minutes = (count: number) => new Date(Date.parse(start) + count * 60_000).toISOString();
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 
 const shipping: OrderShipping = {
   rateId: 'courier', label: 'Courier', amountCents: 1999, vatRatePercent: 8, carrier: 'other', pickupPoint: null,
@@ -156,13 +160,10 @@ const harness = (input: { steps?: RefundProviderStep[]; pageSize?: number } = {}
       findSettings: async () => null,
     },
     tenantAccess: { listStaffForTenant: async () => [{ userId: 'owner', email: 'owner@acme.example.com', staffRole: 'owner' as const, language: 'en' as const }] },
-    tenantDomains: createInMemoryTenantDomainRepository(),
     clock: { nowIso: () => now },
     logger,
     dispatchEmail: () => undefined,
-    appBaseUrl: 'https://example.com',
-    baseDomain: 'example.com',
-    singleTenantMode: false,
+    surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: 'https://example.com', baseDomain: 'example.com', singleTenantMode: false }),
   };
   const refund = (orderId: string, body: Record<string, unknown>, ctx: Ctx = staff('tenant-a')) => createStaffRefund(ctx, orderId, body, deps);
   const dispatch = async (at: string, overrides: Partial<Parameters<typeof dispatchOrderRefundJobs>[0]> = {}, options: DispatchOrderRefundJobsOptions = {}) => {
@@ -224,6 +225,7 @@ beforeAll(async () => {
   await database.db.insert(tenantDomains).values({
     id: 'custom-domain', tenantId: 'tenant-a', domain: 'store.example.test', kind: 'custom', verified: true, createdAt: start,
   });
+  await database.db.insert(surfaceAssignments).values({ tenantId: 'tenant-a', role: 'main', domainId: 'custom-domain', updatedAt: start });
   await database.db.insert(members).values([
     { id: 'member-a', tenantId: 'tenant-a', userId: 'buyer', email: 'buyer@example.org', displayName: 'Buyer', language: 'pl', createdAt: start },
     { id: 'member-b', tenantId: 'tenant-b', userId: 'buyer', email: 'buyer@example.org', displayName: 'Buyer', createdAt: start },
@@ -249,6 +251,56 @@ beforeEach(async () => {
   await insertOrder('order-1', { shipping, fulfilmentStatus: 'to_pack' });
 });
 
+const commitStaffRefund = async (tx: Db, over: Partial<typeof orderStaffRefunds.$inferInsert> = {}) => {
+  await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, 'order-1')).for('update');
+  await tx.insert(orderStaffRefunds).values({
+    id: 'earlier', tenantId: 'tenant-a', orderId: 'order-1', paymentIntentId: 'pi_order-1', amountCents: 1000, currency: 'PLN', kind: 'amount',
+    requestKey: 'req-earlier', idempotencyKey: 'staff-refund-earlier', status: 'succeeded', requestedByUserId: 'staff',
+    requestedByEmail: 'staff@example.com', createdAt: start, updatedAt: start, ...over,
+  });
+};
+
+describe.each(SESSION_DEFAULTS)('decisions made after waiting for the order, with %s as the session default', (sessionDefault) => {
+  it('refuses a refund of money returned while the request waited', async () => {
+    const h = harness();
+    const requested = await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault,
+      hold: (tx) => commitStaffRefund(tx),
+      take: (db) => createStaffRefund(staff('tenant-a'), 'order-1', { requestKey: 'req-later', amountCents: 4099, expectedRemainderCents: 4099 },
+        { ...h.deps, staffRefunds: createOrderStaffRefundRepository(db) }),
+    });
+    expect(requested).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect((await refundRows('order-1')).map(({ id }) => id)).toEqual(['earlier']);
+  });
+
+  it('keeps the packing choice of a staff refund committed while an external refund waited', async () => {
+    const applied = await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault,
+      hold: (tx) => commitStaffRefund(tx, { packingChoiceOffered: true }),
+      take: (db) => createOrderStaffRefundRepository(db).applyExternalRefundFulfilment('tenant-a', {
+        orderId: 'order-1', providerEventId: 'evt-refund', now: start, refundSucceeded: true,
+      }),
+    });
+    expect(applied).toBe('staff_refund_exists');
+    expect(await fulfilmentOf('order-1')).toBe('to_pack');
+  });
+
+  it('settles a payment on the order state left by the settlement it waited for', async () => {
+    const settled = await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault,
+      hold: (tx) => createPaymentTransactionPort(tx).run(async () => {
+        await tx.update(orders).set({ status: 'refunded' }).where(eq(orders.id, 'order-1'));
+        return ok(null);
+      }, 'tenant-a'),
+      take: (db) => createPaymentTransactionPort(db).run(async (repos) => ok(await repos.paymentRefunds.findOrderByProviderObjectIds('tenant-a', { paymentIntent: 'pi_order-1' })), 'tenant-a'),
+    });
+    expect(settled).toMatchObject({ ok: true, value: { status: 'refunded' } });
+  });
+});
+
 describe('external refund fulfilment against a real database', () => {
   const refund = { orderId: 'order-1', providerEventId: 'evt-refund', now: start, refundSucceeded: true };
   const apply = (input = refund) => createOrderStaffRefundRepository(database.db).applyExternalRefundFulfilment('tenant-a', input);
@@ -258,6 +310,10 @@ describe('external refund fulfilment against a real database', () => {
     tenants: createTenantRepository(db),
     tenantAccess: createTenantAccessReader(db),
     tenantDomains: createTenantDomainRepository(db),
+    surfaceOrigins: {
+      ...createLegacyCheckoutHarness().webhookDeps.surfaceOrigins,
+      tenantDomains: createTenantDomainRepository(db), surfaceAssignments: createSurfaceAssignmentRepository(db),
+    },
     paymentRefunds: createPaymentRefundRepository(db),
     paymentTransaction: createPaymentTransactionPort(db),
     processedPaymentEvents: createProcessedPaymentEventRepository(db),

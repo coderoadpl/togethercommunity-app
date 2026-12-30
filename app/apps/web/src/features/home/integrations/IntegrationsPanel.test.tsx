@@ -5,7 +5,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -49,9 +49,13 @@ const renderPanel = (
   initialTestLastEventAt: string | null = null,
   effectivePayment?: { stripeConfigured: boolean; testConfigured: boolean },
   storageSource: WorkspaceStorageSourceStatus = { source: 'workspace', subfolder: null, organization: null, configured: false },
+  settingsLoad: Promise<void> = Promise.resolve(),
 ) => {
   let secrets = [...initial];
   let settings = { ...initialSettings };
+  const changeElsewhere = (patch: Partial<TestSettings>) => {
+    settings = { ...settings, ...patch };
+  };
   let stripeMode = initialStripeMode;
   let stripeTestLastEventAt = initialTestLastEventAt;
   const stripeTestRemovals: string[] = [];
@@ -61,6 +65,7 @@ const renderPanel = (
   const stripeConfigurations: string[] = [];
   const apiKeySubmissions: unknown[] = [];
   const settingsSubmissions: unknown[] = [];
+  let settingsSave = Promise.resolve();
   let apiKeys = [...initialApiKeys];
 
   server.use(
@@ -196,7 +201,10 @@ const renderPanel = (
       if (key === 'stripe.restrictedKey') stripeMode = null;
       return HttpResponse.json({ ok: true, data: { key } });
     }),
-    http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings } })),
+    http.get('/api/tenant/settings', async () => {
+      await settingsLoad;
+      return HttpResponse.json({ ok: true, data: { settings } });
+    }),
     http.get('/api/tenant/config-sources/storage', () => HttpResponse.json({ ok: true, data: storageSource })),
     http.get('/api/tenant/routing', () => HttpResponse.json({
       ok: true,
@@ -216,9 +224,11 @@ const renderPanel = (
       const body = await request.json();
       if (typeof body === 'object' && body !== null && 'bunnyStreamLibraryId' in body) {
         settings = { ...settings, bunnyStreamLibraryId: body.bunnyStreamLibraryId === null ? null : String(body.bunnyStreamLibraryId) };
+        settingsSubmissions.push(body);
       }
       if (typeof body === 'object' && body !== null && 'bunnyStreamCdnHostname' in body) {
         settings = { ...settings, bunnyStreamCdnHostname: body.bunnyStreamCdnHostname === null ? null : String(body.bunnyStreamCdnHostname) };
+        settingsSubmissions.push(body);
       }
       if (typeof body === 'object' && body !== null && 'checkoutAppearance' in body) {
         settings = { ...settings, checkoutAppearance: checkoutAppearanceSchema.parse(body.checkoutAppearance) };
@@ -228,6 +238,7 @@ const renderPanel = (
         settings = { ...settings, billingPortalUrl: body.billingPortalUrl === null ? null : String(body.billingPortalUrl) };
         settingsSubmissions.push(body);
       }
+      await settingsSave;
       return HttpResponse.json({ ok: true, data: { settings } });
     }),
     http.post('/api/integrations/test', async ({ request }) => {
@@ -335,6 +346,7 @@ const renderPanel = (
   return {
     ...renderWithProviders(<RouterProvider router={router} />),
     router,
+    changeElsewhere,
     storageSubmissions,
     stripeConfigurations,
     stripeTestRemovals,
@@ -343,6 +355,7 @@ const renderPanel = (
     failSecretsRefresh: () => { secretsState = 'error'; },
     apiKeySubmissions,
     settingsSubmissions,
+    holdSettingsSave: (until: Promise<void>) => { settingsSave = until; },
   };
 };
 
@@ -835,6 +848,29 @@ describe('IntegrationsPanel', () => {
     expect(screen.getByText(en.integrations.webhookUrlHint)).toBeInTheDocument();
   });
 
+  it('offers key pairing only when the server enables Elements and sends both keys together', async () => {
+    const { queryClient } = renderPanel();
+    await screen.findByTestId('stripe-key-status');
+    expect(screen.queryByTestId('stripe-publishable-key')).toBeNull();
+    const requests: unknown[] = [];
+    server.use(
+      http.get('/api/tenant-secrets', () => HttpResponse.json({ ok: true, data: {
+        secrets: [], stripeMode: null, stripeElementsEnabled: true, stripeWebhookUrl: 'https://app.example.test/webhook',
+      } })),
+      http.post('/api/integrations/stripe/configure', async ({ request }) => {
+        requests.push(await request.json());
+        return HttpResponse.json({ ok: true, data: { mode: 'live', webhookUrl: 'https://app.example.test/webhook' } });
+      }),
+    );
+    await queryClient.invalidateQueries(actions.tenantSecrets);
+    await userEvent.type(await screen.findByTestId('stripe-publishable-key'), 'pk_live_example');
+    await userEvent.type(screen.getByTestId('stripe-restricted-key'), 'rk_live_example');
+    await userEvent.click(screen.getByTestId('stripe-configure'));
+    await screen.findByTestId('stripe-configured');
+    expect(requests).toEqual([{ mode: 'live', restrictedKey: 'rk_live_example', publishableKey: 'pk_live_example' }]);
+    expect(screen.getByTestId('stripe-publishable-key')).toHaveValue('');
+  });
+
   it('saves the restricted key, creates the webhook, and shows the persisted live-mode badge', async () => {
     const { stripeConfigurations } = renderPanel();
 
@@ -1225,6 +1261,85 @@ describe('IntegrationsPanel', () => {
     });
   });
 
+  describe.each([
+    { field: 'bunnyStreamLibraryId', testId: 'bunny-library-id', otherField: 'bunnyStreamCdnHostname', otherTestId: 'bunny-cdn-hostname', edited: 'library-2', newer: 'vz-newer.b-cdn.net' } as const,
+    { field: 'bunnyStreamCdnHostname', testId: 'bunny-cdn-hostname', otherField: 'bunnyStreamLibraryId', otherTestId: 'bunny-library-id', edited: 'vz-edited.b-cdn.net', newer: 'library-3' } as const,
+  ])('Bunny setting $field in an outdated copy', ({ field, testId, otherField, otherTestId, edited, newer }) => {
+    const stored = { ...defaultSettings, bunnyStreamLibraryId: 'library-1', bunnyStreamCdnHostname: 'vz-stored.b-cdn.net' };
+    const openVideo = async (settingsLoad?: Promise<void>) => {
+      const panel = renderPanel([], stored, null, 'success', [], 'owner', null, undefined, undefined, settingsLoad);
+      await openTab(en.integrations.tabVideo);
+      return { ...panel, input: await screen.findByTestId(testId), save: screen.getByTestId(`${testId}-save`) };
+    };
+
+    it('is saved alone and the other setting shows its newer value', async () => {
+      const { settingsSubmissions, changeElsewhere, input, save } = await openVideo();
+      await waitFor(() => expect(save).toBeEnabled());
+      changeElsewhere({ [otherField]: newer });
+
+      await userEvent.clear(input);
+      await userEvent.type(input, edited);
+      await userEvent.click(save);
+
+      expect(await screen.findByTestId(`${testId}-saved`)).toBeInTheDocument();
+      expect(settingsSubmissions).toEqual([{ [field]: edited }]);
+      expect(input).toHaveValue(edited);
+      expect(screen.getByTestId(otherTestId)).toHaveValue(newer);
+    });
+
+    it('is not sent without an edit, so its newer value stays', async () => {
+      const { queryClient, settingsSubmissions, changeElsewhere, input, save } = await openVideo();
+      await waitFor(() => expect(save).toBeEnabled());
+      changeElsewhere({ [field]: edited });
+
+      await userEvent.click(save);
+      await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
+
+      await waitFor(() => expect(input).toHaveValue(edited));
+      expect(settingsSubmissions).toEqual([]);
+    });
+
+    it('shows the newer value and sends nothing after the edit was undone or was stored', async () => {
+      const { queryClient, settingsSubmissions, changeElsewhere, input, save } = await openVideo();
+      await waitFor(() => expect(save).toBeEnabled());
+      const receive = async (value: string) => {
+        changeElsewhere({ [field]: value });
+        await act(async () => {
+          await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      };
+      const enter = (value: string) => fireEvent.change(input, { target: { value } });
+      enter(edited);
+      await receive('newer.example.org');
+      enter(stored[field]);
+      expect(input).toHaveValue('newer.example.org');
+
+      enter(edited);
+      await receive(edited);
+      await receive('newest.example.org');
+      expect(input).toHaveValue('newest.example.org');
+
+      fireEvent.click(save);
+      await act(() => queryClient.invalidateQueries(actions.tenantSettingsInvalidates()));
+      expect(settingsSubmissions).toEqual([]);
+    });
+
+    it('cannot be saved before the settings have loaded', async () => {
+      let finishLoading: () => void = () => undefined;
+      const { settingsSubmissions, input, save } = await openVideo(new Promise((resolve) => { finishLoading = resolve; }));
+
+      expect(save).toBeDisabled();
+      const form = input.closest('form');
+      if (form === null) throw new Error('The field has no form');
+      fireEvent.submit(form);
+      finishLoading();
+
+      await waitFor(() => expect(save).toBeEnabled());
+      expect(settingsSubmissions).toEqual([]);
+    });
+  });
+
   it('removes a configured iFirma invoice API key', async () => {
     renderPanel([
       { key: 'ifirma.invoiceApiKey', maskedPreview: '••••2345', updatedAt: '1998-07-12T10:00:00.000Z' },
@@ -1327,7 +1442,7 @@ describe('IntegrationsPanel', () => {
     expect(settingsSubmissions).toEqual([{ checkoutAppearance: {
       displayName: 'Studio Checkout', logoUrl: 'https://cdn.example.test/logo.png',
       buttonColor: '#123456', fontFamily: 'inter', borderStyle: 'pill',
-    } }]);
+    }, startedFrom: { checkoutAppearance: {} } }]);
   });
 
   it('keeps checkout appearance read-only for administrators', async () => {
@@ -1349,6 +1464,131 @@ describe('IntegrationsPanel', () => {
     expect(settingsSubmissions).toEqual([
       { billingPortalUrl: 'https://billing.stripe.com/p/login/test' },
     ]);
+  });
+
+  it('disables the billing portal URL and save button while its save is pending', async () => {
+    const { settingsSubmissions, holdSettingsSave } = renderPanel();
+    let release = () => {};
+    holdSettingsSave(new Promise<void>((resolve) => { release = resolve; }));
+    const field = await screen.findByTestId('billing-portal-url');
+    const save = screen.getByTestId('billing-portal-save');
+    const url = 'https://billing.example.test/pending';
+    await userEvent.type(field, url);
+    await userEvent.click(save);
+    await waitFor(() => expect(settingsSubmissions).toEqual([{ billingPortalUrl: url }]));
+    try {
+      expect(field).toBeDisabled();
+      expect(save).toBeDisabled();
+      await userEvent.type(field, '/discarded');
+      fireEvent.click(save);
+      expect(field).toHaveValue(url);
+      expect(settingsSubmissions).toHaveLength(1);
+    } finally { release(); }
+    expect(await screen.findByTestId('billing-portal-saved')).toBeInTheDocument();
+    await waitFor(() => expect(field).toBeEnabled());
+    expect(field).toHaveValue(url);
+  });
+
+  it('sends no billing portal URL without an edit', async () => {
+    const { settingsSubmissions } = renderPanel([], { ...defaultSettings, billingPortalUrl: 'https://billing.example.com/stored' });
+    const field = await screen.findByTestId('billing-portal-url');
+    expect(field).toHaveValue('https://billing.example.com/stored');
+    expect(screen.getByTestId('billing-portal-save')).toBeDisabled();
+
+    await userEvent.type(field, '2{Backspace}');
+    expect(screen.getByTestId('billing-portal-save')).toBeDisabled();
+    fireEvent.submit(field);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(settingsSubmissions).toEqual([]);
+  });
+
+  it('cannot save the billing portal URL before the settings have loaded', async () => {
+    const { settingsSubmissions } = renderPanel();
+    let finishReading = () => {};
+    const reading = new Promise<void>((resolve) => { finishReading = resolve; });
+    server.use(http.get('/api/tenant/settings', async () => {
+      await reading;
+      return HttpResponse.json({ ok: true, data: { settings: defaultSettings } });
+    }));
+
+    const save = await screen.findByTestId('billing-portal-save');
+    expect(screen.getByTestId('billing-portal-url-loading')).toBeInTheDocument();
+    expect(save).toBeDisabled();
+    fireEvent.submit(save);
+    finishReading();
+    expect(await screen.findByTestId('billing-portal-url')).toBeEnabled();
+    expect(settingsSubmissions).toEqual([]);
+  });
+
+  it('shows a newer billing portal URL until the field is edited, then keeps the edit until it is saved', async () => {
+    const { settingsSubmissions, queryClient } = renderPanel();
+    const field = await screen.findByTestId('billing-portal-url');
+    const readNewer = async (billingPortalUrl: string) => {
+      server.use(http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings: { ...defaultSettings, billingPortalUrl } } })));
+      await act(async () => {
+        await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    };
+
+    await readNewer('https://billing.example.com/newer');
+    await waitFor(() => expect(field).toHaveValue('https://billing.example.com/newer'));
+    await userEvent.type(field, '-edited');
+    await readNewer('https://billing.example.com/newest');
+    expect(field).toHaveValue('https://billing.example.com/newer-edited');
+
+    await userEvent.click(screen.getByTestId('billing-portal-save'));
+    await screen.findByTestId('billing-portal-saved');
+    expect(settingsSubmissions).toEqual([{ billingPortalUrl: 'https://billing.example.com/newer-edited' }]);
+    await waitFor(() => expect(field).toHaveValue('https://billing.example.com/newest'));
+  });
+
+  it('sends nothing after an edit of an empty billing portal URL is undone while a newer URL arrived', async () => {
+    const { settingsSubmissions, queryClient } = renderPanel();
+    const field = await screen.findByTestId('billing-portal-url');
+    await userEvent.type(field, 'h');
+    server.use(http.get('/api/tenant/settings', () => HttpResponse.json({
+      ok: true, data: { settings: { ...defaultSettings, billingPortalUrl: 'https://billing.example.com/newer' } },
+    })));
+    await act(() => queryClient.invalidateQueries(actions.tenantSettingsInvalidates()));
+    expect(field).toHaveValue('h');
+
+    await userEvent.type(field, '{Backspace}');
+    await waitFor(() => expect(field).toHaveValue('https://billing.example.com/newer'));
+    expect(screen.getByTestId('billing-portal-save')).toBeDisabled();
+    fireEvent.submit(field);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(settingsSubmissions).toEqual([]);
+
+    await userEvent.type(field, '-edited');
+    await userEvent.click(screen.getByTestId('billing-portal-save'));
+    await screen.findByTestId('billing-portal-saved');
+    expect(settingsSubmissions).toEqual([{ billingPortalUrl: 'https://billing.example.com/newer-edited' }]);
+  });
+
+  it('locks the billing portal save after a failed re-read until the settings are read again', async () => {
+    const { settingsSubmissions, queryClient } = renderPanel();
+    const field = await screen.findByTestId('billing-portal-url');
+    await userEvent.type(field, 'https://billing.example.com/edited');
+    expect(screen.getByTestId('billing-portal-save')).toBeEnabled();
+    let readsFail = true;
+    server.use(http.get('/api/tenant/settings', () => readsFail
+      ? HttpResponse.json({ ok: false, error: { code: 'internal', message: 'down' } }, { status: 500 })
+      : HttpResponse.json({ ok: true, data: { settings: defaultSettings } })));
+    await act(() => queryClient.invalidateQueries(actions.tenantSettingsInvalidates()));
+
+    await waitFor(() => expect(screen.getByTestId('billing-portal-save')).toBeDisabled());
+    expect(field).toHaveValue('https://billing.example.com/edited');
+    fireEvent.submit(field);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(settingsSubmissions).toEqual([]);
+
+    readsFail = false;
+    await act(() => queryClient.invalidateQueries(actions.tenantSettingsInvalidates()));
+    await waitFor(() => expect(screen.getByTestId('billing-portal-save')).toBeEnabled());
+    await userEvent.click(screen.getByTestId('billing-portal-save'));
+    await screen.findByTestId('billing-portal-saved');
+    expect(settingsSubmissions).toEqual([{ billingPortalUrl: 'https://billing.example.com/edited' }]);
   });
 
   it('keeps the billing portal URL read-only for staff without the owner role', async () => {

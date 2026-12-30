@@ -20,10 +20,12 @@ import type {
   TenantAccessReader,
   TenantRepository,
 } from '../ports.js';
-import { resolveTenantOrigin, type TenantOriginDeps } from '../tenant-url.js';
+import { surfaceUrl } from '../surface-links.js';
+import type { SurfaceOriginDeps } from '../surface-origin.js';
 import { requireMemberOrStaff } from './community-access.js';
 
-export interface SupportMessageDeps extends TenantOriginDeps {
+export interface SupportMessageDeps {
+  surfaceOrigins: SurfaceOriginDeps;
   tenants: TenantRepository;
   members: MemberRepository;
   tenantAccess: TenantAccessReader;
@@ -72,7 +74,7 @@ export const sendSupportMessage = async (
       memberDisplay: member?.displayName ?? ctx.identity.name,
       subject: parsed.data.subject,
       body: parsed.data.body,
-      branding: emailBrandingFrom(settings, `${await resolveTenantOrigin({ id: actor.value.tenantId, slug: ctx.identity.tenantSlug }, deps)}/`),
+      branding: emailBrandingFrom(settings, await surfaceUrl({ id: actor.value.tenantId, slug: ctx.identity.tenantSlug }, 'member', '/', deps.surfaceOrigins)),
     },
     now: deps.clock.nowIso(),
   });

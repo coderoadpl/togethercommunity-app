@@ -7,6 +7,29 @@ storefront needs only the public offer and checkout interfaces, never a staff
 credential. These are source-level interfaces, not evidence that a particular
 deployment, payment provider or mail delivery is configured correctly.
 
+## Built-in or external storefront
+
+A workspace chooses one of the two in its [storefront
+setting](settings.md#storefront). Both sell the same products through the same
+hosted checkout.
+
+| | Built-in (`builtin`) | External (`external`) |
+| --- | --- | --- |
+| Who renders the shop | the platform, on the workspace's Storefront host, while the deployment has it on | your own site |
+| Catalogue, product and sales-link pages | [ready-made](shop.md#built-in-storefront), without code | yours, from the public offer (section 6) |
+| Storefront paths on the workspace's hosts | the shop pages | `404` |
+| `/offer/<slug>` | a page on a Storefront host without Checkout, the handoff on a host with it | the handoff on the Checkout host |
+| Return address after checkout | set by the storefront page | sent by your site; the saved external address is accepted without being listed |
+| Sitemap and link previews | [provided](shop.md#search-engines-and-link-previews) | yours |
+
+Before a shop address moves from one to the other, [compare the two
+origins](shop.md#compare-two-storefront-origins) path by path. The [switch
+runbook](storefront-switch-runbook.md) lists every step of the move to the
+built-in storefront, with its check and its rollback.
+
+The rest of this guide covers the external storefront and the management
+interfaces, which work the same with either choice.
+
 ## Coupon-unlocked delivery in an external storefront
 
 Staff may store `unlockedByCouponIds` on a delivery option: 1–20 distinct nonempty
@@ -143,6 +166,12 @@ configuration; an already hosted cover URL does not.
 
 Owner-session `POST /api/tenant/settings` updates only supplied fields and returns
 `{ "ok": true, "data": { "settings": ... } }`. Read the existing settings first.
+A supplied field is replaced as a whole. `crossBorderVat` and `signInNotice` are
+the exceptions: their fields may be sent separately and those left out keep their
+stored values. `null` removes `crossBorderVat`; `signInNotice` does not accept it.
+To have an outdated `checkoutReturnOrigins`, `shippingRates` or
+`checkoutAppearance` refused instead of saved, send the values you read in
+[`startedFrom`](settings.md#saves-from-an-outdated-copy).
 The following JSON body is a schema example, not tax or legal advice:
 
 ```http
@@ -256,6 +285,13 @@ replaces the whole list; `[]` removes every origin. The CLI form is
 and an empty string clears the list. Studio shows it under Settings → Sales and invoicing,
 "Return to your shop".
 
+A shop whose site is the workspace's external storefront does not need to list
+that site: the owner's `storefront` setting with `mode: "external"` and its
+`externalOrigin`, and the workspace's own Storefront and Checkout addresses, are
+accepted as return origins without being listed (see
+[Storefront](settings.md#storefront)). Shop management keys cannot write
+`storefront`.
+
 ## 4. Create a draft physical product, its cover and its gallery
 
 Use a staff bearer session. All JSON examples below are relative to the workspace
@@ -337,8 +373,12 @@ without the UI:
 
 Resolve a root-relative cover against the **workspace origin**, for example
 `new URL(product.coverUrl, workspaceOrigin).href`, before rendering it on a
-separate website. Public asset GETs redirect to storage; the JSON API's CORS
-policy does not promise cross-origin JavaScript byte access to those images.
+separate website. `GET /api/public/assets/:kind/:file` sends
+`Cross-Origin-Resource-Policy: cross-origin`, so a page on another origin can
+embed images from this public asset route, for example in an `<img>` element.
+Public asset GETs redirect to storage; this resource policy does not grant
+cross-origin JavaScript byte access to those images or credentialed CORS.
+Every other route keeps its existing resource policy.
 
 ### Product gallery
 
@@ -441,8 +481,9 @@ hour for 72 hours, so adding the permission lets the next attempt pay it; after
 
 ### Fixed prices by currency
 
-The product's legacy `priceCents` and `currency` remain the base-price fallback.
-For new fixed prices, Together accepts only `PLN`, `EUR` and `USD`. Add at most
+Checkout uses the configured price, not the product's legacy `priceCents`.
+The product's `currency` identifies the default among several fixed prices.
+For fixed prices, Together accepts only `PLN`, `EUR` and `USD`. Add at most
 one active, non-imported `one_time` price per currency; duplicate active prices
 make automatic selection ambiguous, so a checkout request that names that
 currency without a `priceId` is refused. Recurring prices keep their existing
@@ -467,11 +508,16 @@ deterministic: an explicit currency selects the single matching
 active one-time price; without one, a lone active one-time price is selected in
 any currency, while several prices use the product's base currency only when it
 has exactly one matching price. Otherwise the request is refused as ambiguous. A
-standalone product checkout request without a currency or `priceId` keeps the
-legacy base `priceCents` and `currency`. On the hosted product page the buyer's
-selection is sent as a `priceId`: without a named currency the page preselects
-the first listed price, and when a named currency matches several prices it
-waits for the buyer to choose one. A cart request resolves every line in its requested currency and reports the
+standalone product request follows this same rule. On the hosted product page
+the buyer's selection is sent as a `priceId`: one-time prices use the same
+default, and an ambiguous choice waits for the buyer to select a price.
+A recurring purchase still requires `priceId`. Products without any active,
+non-imported price are unavailable, including those with no price rows.
+An intentionally free purchase requires an active one-time price of zero;
+create it with the price API or Studio's price form. Products predating the
+price table already received price rows in migration 0019, including zero
+prices. A later imported or API-created product without a price row needs an
+explicit price before checkout. No data migration is part of this change. A cart request resolves every line in its requested currency and reports the
 product name when that currency is unavailable. Without a requested currency,
 the existing same-currency cart rule remains in force. A cart switch is shown
 only when every product has the same intersection of at least two unambiguous
@@ -500,6 +546,7 @@ allow open CORS without credentialed requests:
 | --- | --- | --- |
 | `/api/public/offer` or `?productRef=paperback` | `GET`, `OPTIONS` | Listed catalog, or one published product by ID/slug |
 | `/api/public/payment-config` | `GET`, `OPTIONS` | Public checkout capability, active rates and allowed shop origins |
+| `/api/public/surfaces` | `GET`, `OPTIONS` | Surfaces the host serves, the origin of each surface and, while the built-in storefront is enabled, the storefront mode and external address ([surface map](custom-domains.md#surface-map-of-a-host)) |
 | `/api/public/sales-links/<slug>` | `GET`, `OPTIONS` | Active fixed bundle, VAT lines, total and public workspace context |
 | `/api/public/checkout/coupon` | `POST`, `OPTIONS` | Server-side coupon validation |
 | `/api/public/checkout/session` | `POST`, `OPTIONS` | Create the checkout handoff |
@@ -878,9 +925,10 @@ Each address is accepted only when all of these hold; otherwise the answer is a
 - it is an absolute `https:` URL of at most 2000 characters;
 - it has no user name or password part;
 - its origin (scheme, host and port, as a URL parser normalizes them) is exactly
-  one of the workspace's `checkoutReturnOrigins` (section 3). The same host on
+  one of the workspace's `checkoutReturnOrigins` (section 3), its own Storefront
+  or Checkout address, or its external storefront address. The same host on
   another port, a subdomain or an `http:` address is a different origin. A
-  workspace without origins refuses every address.
+  workspace without any of these refuses every address.
 
 A fragment (`#...`) is removed before the address is used or stored. The error
 message names the field (`returnUrl` or `cancelUrl`) but never repeats the
@@ -889,13 +937,16 @@ refused address. A request without either field behaves exactly as before.
 | Situation | `error.code` (HTTP) |
 | --- | --- |
 | not an absolute `https:` URL (`http:`, `javascript:`, `data:`, a relative path), longer than 2000 characters, or with a user name or password | `validation` (400), `details.fieldErrors.returnUrl` or `details.fieldErrors.cancelUrl` |
-| an origin that is not in the workspace's `checkoutReturnOrigins` | `validation` (400) |
+| an origin that is not one of the workspace's accepted return origins | `validation` (400) |
 
 A storefront using the hosted cart page can append the URL-encoded address as
 `return`, for example
 `/checkout/cart/pay?lines=<product-id>.2&return=https%3A%2F%2Fshop.example.test%2Fcart`.
 The standard single-product page (`/checkout/<product-id>` or `/checkout/<slug>`)
-accepts the same parameter; `/offer/<slug>` does not. The hosted forms ignore
+accepts the same parameter. `/offer/<slug>` accepts `return` too, on the origin
+of the sales link's cancel return address and on the workspace's Storefront,
+Checkout and external storefront addresses, but not on the listed
+`checkoutReturnOrigins` (see [Sales links](sales-links.md)). The hosted forms ignore
 invalid or disallowed addresses without an error. An accepted address becomes
 the checkout request's `returnUrl`; the forms do not send a `cancelUrl`.
 
@@ -1084,7 +1135,7 @@ payment it opens that address without adding any checkout result parameters.
 When the checkout carried a `returnUrl`, the session-status answer of that paid
 session also holds `returnUrl` and `checkoutRef` (the checkout snapshot id). The
 address is returned only for its own session and workspace, and only while its
-origin is still one of the workspace's `checkoutReturnOrigins`: an origin
+origin is still one of the workspace's accepted return origins: an origin
 removed after the checkout hides the address. A pending session never returns
 it.
 
@@ -1117,9 +1168,11 @@ return to its own cart.
 
 When nothing is to be paid (a free one-time price, or a coupon that removes the
 whole price, in an order without delivery), there is no payment step and no
-return trip. The request must carry `email`. The platform records the order
-before it answers, so the answer to the session request itself says the
-checkout is complete:
+return trip. The request must carry `email`. The platform normally records the
+order before it answers. When recording hits a temporary server failure, the
+answer is the same and the platform retries, usually recording the order within
+minutes; if every retry fails, no order is recorded. The answer to the session
+request therefore says that the checkout was accepted, not that the order exists:
 
 - `data.free` is `true` (a checkout that goes to payment answers `false`);
 - `data.url` is the workspace confirmation page (`/checkout/<product-id>`,
@@ -1130,13 +1183,14 @@ checkout is complete:
 so a typed client reads `session.data.free` after the parse.
 
 The calling shop keeps control of the page, so it should not navigate to
-`data.url`. It shows its own confirmation instead: the order is complete,
-nothing was charged, and the buyer receives the access or download e-mail
-(section 9). The order is already in the paid-order ledger with amount 0 and
-the `clientReference` of the request, so the shop's backend confirms it the same
-way as a paid order (section 8). A `returnUrl` sent with a free checkout is
-stored but never offered: the workspace confirmation page of a free checkout has
-no "Back to shop" button.
+`data.url`. Its backend first confirms the order the same way as a paid order
+(section 8): the order appears in the paid-order ledger with amount 0 and the
+`clientReference` of the request. Only then does the shop show its own
+confirmation: the order is complete, nothing was charged, and the buyer receives
+the access or download e-mail (section 9). Until the order appears, the shop
+says that the request was accepted and is being processed. A `returnUrl` sent
+with a free checkout is stored but never offered: the workspace confirmation
+page of a free checkout has no "Back to shop" button.
 
 ## 8. Poll live orders and record fulfilment
 
@@ -1374,7 +1428,9 @@ or certify a live provider/KSeF submission.
   shipping-rate schema. Manual rates have no carrier tracking link.
 - **Hosted confirmation.** Payment success returns to the workspace confirmation
   document, not an arbitrary storefront URL. Only the cancel address may point at
-  the shop, and only on an origin in `checkoutReturnOrigins` (at most five).
+  the shop, and only on an accepted return origin (the listed
+  `checkoutReturnOrigins`, at most five, or the workspace's own storefront
+  addresses).
 - **Buyer account.** Physical checkout creates or reuses an account/member; it is
   not a guest-only flow.
 - **Polling instead of push.** Plan this integration around protected order

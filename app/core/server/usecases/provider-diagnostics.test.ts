@@ -1,6 +1,6 @@
 import { orderedEmailTransports } from '#core/server/testing/email-transport-fake.js';
 import { describe, expect, it, vi } from 'vitest';
-import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
+import { mainDomainSurfaceOrigins, SURFACE_SCENARIOS } from '../testing/surface-origin-fakes.js';
 
 import type { EmailIntegrationTransport, Identity, Language, StaffRole } from '#core/domain/index.js';
 import { err, integrationAuth, notFound, ok, tenantSettingsSchema } from '#core/domain/index.js';
@@ -68,9 +68,7 @@ const fakeDeps = (
 ): TestIntegrationDeps => ({
   appBaseUrl: 'https://acme.example.com',
   baseDomain: 'example.com', singleTenantMode: false,
-  tenantDomains: createInMemoryTenantDomainRepository([
-    tenantDomainFixture({ id: 'domain-1', tenantId: 't1', domain: 'learn.example.com', verified: true }),
-  ]),
+  surfaceOrigins: mainDomainSurfaceOrigins('t1', 'learn.example.com', { appBaseUrl: 'https://acme.example.com', baseDomain: 'example.com', singleTenantMode: false }),
   payment: fakePayment(tested, options),
   email: {
     send: async () => ok({ messageId: 'message-1' }),
@@ -167,6 +165,14 @@ describe('testIntegration', () => {
       checkoutBranding: { displayName: 'Store', logoUrl: 'https://learn.example.com/logo.png',
         iconUrl: 'https://learn.example.com/favicon.png', buttonColor: '#112233', backgroundColor: '#ffffff' },
     });
+  });
+
+  it.each(SURFACE_SCENARIOS)('brands the payment connection test from the Checkout origin: $name', async (scenario) => {
+    const deps = { ...fakeDeps([]), surfaceOrigins: scenario.origins('t1') };
+    deps.tenants.findSettings = async () => tenantSettingsSchema.parse({ name: 'Studio', billingPortalUrl: null, bunnyStreamLibraryId: null, logoUrl: '/logo.png' });
+    const test = vi.spyOn(deps.payment, 'test');
+    await testIntegration(ctx('owner'), { provider: 'payment' }, deps);
+    expect(test.mock.lastCall?.[0].checkoutBranding?.logoUrl).toBe(`https://${scenario.host('checkout', 'acme.togethercommunity.app')}/logo.png`);
   });
 
   it('dispatches storage, email and payment through the same diagnostic result', async () => {

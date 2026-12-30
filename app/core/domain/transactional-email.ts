@@ -6,6 +6,7 @@ import { deriveLightAccent } from './color.js';
 import type { TransactionalEmailTransport } from './email-send.js';
 import type { EmailIntegrationTransport } from './integration.js';
 import { languageOrDefault, languageSchema, type Language } from './language.js';
+import type { MemberEmailReassignmentMode } from './member-email-reassignment.js';
 import type { OrderRefundAlert } from './order-refund-job.js';
 import { currencyFractionDigits, type StaffRefundReason } from './order-staff-refund.js';
 import { currencySchema, productTypeSchema } from './product.js';
@@ -266,7 +267,7 @@ const purchasePersonalizations = (
 
 export const welcomeSignIn = (
   language: string,
-  input: { tenantName: string; actionUrl: string; branding?: EmailBranding; productType?: WelcomeSignInProductType; purchase?: z.output<typeof purchaseEmailDetailsSchema> },
+  input: { tenantName: string; actionUrl: string; omitExpiredSignIn?: boolean; branding?: EmailBranding; productType?: WelcomeSignInProductType; purchase?: z.output<typeof purchaseEmailDetailsSchema> },
 ): EmailMessage => {
   const messages = messagesFor(language);
   const tenantName = escapeHtml(input.tenantName);
@@ -311,6 +312,7 @@ const purchaseConfirmation = (
     actionUrl: string;
     actionLabel: string;
     actionLink: string;
+    omitExpiredSignIn?: boolean;
     productType: WelcomeSignInProductType;
     purchase: z.output<typeof purchaseEmailDetailsSchema>;
     header: string;
@@ -328,12 +330,13 @@ const purchaseConfirmation = (
   const orderReference = shortOrderReference(purchase.orderNumber);
   const intro = [labels.paymentReceived(orderReference, input.tenantName), ...nextSteps].join(' ');
   const introHtml = [labels.paymentReceived(escapeHtml(orderReference), escapeHtml(input.tenantName)), ...nextSteps].join(' ');
-  const signInLaterHtml = purchase.signInPageUrl === undefined
+  const signInPageUrl = purchase.signInPageUrl ?? (input.omitExpiredSignIn === true ? new URL('/login', input.actionUrl).toString() : undefined);
+  const signInLaterHtml = signInPageUrl === undefined
     ? ''
-    : ` ${labels.signInLater(link(purchase.signInPageUrl, labels.signInPageLabel))}`;
-  const signInLaterText = purchase.signInPageUrl === undefined
+    : ` ${labels.signInLater(link(signInPageUrl, labels.signInPageLabel))}`;
+  const signInLaterText = signInPageUrl === undefined
     ? ''
-    : `\n${labels.signInLater(`${labels.signInPageLabel} (${purchase.signInPageUrl})`)}`;
+    : `\n${labels.signInLater(`${labels.signInPageLabel} (${signInPageUrl})`)}`;
   const contactUrl = purchase.contactUrl ?? null;
   const invoiceHtml = contactUrl === null
     ? escapeHtml(labels.notInvoice)
@@ -341,10 +344,12 @@ const purchaseConfirmation = (
   const invoiceText = contactUrl === null
     ? labels.notInvoice
     : `${labels.notInvoice} ${labels.invoiceContact(`${labels.contactLabel} (${contactUrl})`)}`;
+  const signInHtml = input.omitExpiredSignIn === true ? signInLaterHtml : `<strong>${input.actionLink}</strong></p><p>${escapeHtml(labels.signInValidity)}${signInLaterHtml}`;
+  const signInText = input.omitExpiredSignIn === true ? signInLaterText : `${input.actionLabel}: ${input.actionUrl}\n${labels.signInValidity}${signInLaterText}`;
   return emailMessageSchema.parse({
     subject: purchaseConfirmationSubject(language, input.tenantName, purchase.orderNumber),
-    html: `${input.header}<h1>${escapeHtml(labels.heading)}</h1><p>${introHtml}</p><p><strong>${escapeHtml(labels.orderNumber)}:</strong> ${escapeHtml(purchase.orderNumber)}</p><p><strong>${escapeHtml(labels.lines)}</strong></p>${items.html}${personalizations.html}${delivery.html}<p><strong>${input.actionLink}</strong></p><p>${escapeHtml(labels.signInValidity)}${signInLaterHtml}</p><p>${invoiceHtml}</p><p>${escapeHtml(labels.verification)}</p><img src="${escapeHtml(purchase.qrImageUrl)}" alt="${escapeHtml(labels.qrAlt)}" width="256" height="256" />${input.socialLinks.html}`,
-    text: `${labels.heading}\n\n${intro}\n\n${labels.orderNumber}: ${purchase.orderNumber}\n${labels.lines}:\n${items.text}${personalizations.text}${delivery.text}\n\n${input.actionLabel}: ${input.actionUrl}\n${labels.signInValidity}${signInLaterText}\n\n${invoiceText}\n\n${labels.verificationText}${input.socialLinks.text}`,
+    html: `${input.header}<h1>${escapeHtml(labels.heading)}</h1><p>${introHtml}</p><p><strong>${escapeHtml(labels.orderNumber)}:</strong> ${escapeHtml(purchase.orderNumber)}</p><p><strong>${escapeHtml(labels.lines)}</strong></p>${items.html}${personalizations.html}${delivery.html}<p>${signInHtml}</p><p>${invoiceHtml}</p><p>${escapeHtml(labels.verification)}</p><img src="${escapeHtml(purchase.qrImageUrl)}" alt="${escapeHtml(labels.qrAlt)}" width="256" height="256" />${input.socialLinks.html}`,
+    text: `${labels.heading}\n\n${intro}\n\n${labels.orderNumber}: ${purchase.orderNumber}\n${labels.lines}:\n${items.text}${personalizations.text}${delivery.text}\n\n${signInText}\n\n${invoiceText}\n\n${labels.verificationText}${input.socialLinks.text}`,
   });
 };
 
@@ -428,6 +433,26 @@ export const emailChangedNotice = (
   tenantNameHtml: escapeHtml(input.tenantName),
   maskedEmail: input.maskedEmail,
   maskedEmailHtml: escapeHtml(input.maskedEmail),
+}));
+
+export const memberMovedNotice = (
+  language: string,
+  input: { mode: MemberEmailReassignmentMode; tenantName: string; maskedEmail: string },
+): EmailMessage => emailMessageSchema.parse(messagesFor(language).memberMovedNotice.render({
+  mode: input.mode,
+  tenantName: input.tenantName,
+  tenantNameHtml: escapeHtml(input.tenantName),
+  maskedEmail: input.maskedEmail,
+  maskedEmailHtml: escapeHtml(input.maskedEmail),
+}));
+
+export const memberReceivedNotice = (
+  language: string,
+  input: { mode: MemberEmailReassignmentMode; tenantName: string },
+): EmailMessage => emailMessageSchema.parse(messagesFor(language).memberReceivedNotice.render({
+  mode: input.mode,
+  tenantName: input.tenantName,
+  tenantNameHtml: escapeHtml(input.tenantName),
 }));
 
 export const threadReply = (

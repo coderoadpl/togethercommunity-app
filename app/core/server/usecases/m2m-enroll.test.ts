@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { ok, type EmailOutboxPayload, type Language, type Member, type Order, type Product, type ProductGrant, type TenantApiKey } from '#core/domain/index.js';
 
-import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
+import { NO_CUSTOM_DOMAIN, SURFACE_SCENARIOS, type SurfaceScenario } from '../testing/surface-origin-fakes.js';
 
 import type {
   ApiKeyCrypto,
@@ -60,6 +60,7 @@ const harness = (options: {
   grants?: ProductGrant[];
   exposeMagicLinks?: boolean;
   singleTenantMode?: boolean;
+  surfaces?: SurfaceScenario;
 }): Harness => {
   const grants: ProductGrant[] = options.grants ? [...options.grants] : [];
   const members: Member[] = [];
@@ -133,9 +134,10 @@ const harness = (options: {
       sent.push({ to: message.to, payload: message.payload });
       return ok({ id: message.id });
     },
+    deferTenant: async () => undefined,
     claimBatch: async () => ok([]),
     markSent: async () => ok(undefined),
-    markFailed: async () => ok({ redacted: false }),
+    markFailed: async () => ok({ applied: true, redacted: false }),
   };
 
   const devMagicLinks: DevMagicLinkReader = {
@@ -187,10 +189,9 @@ const harness = (options: {
       },
       ids: { nextId: () => `grant-${(seq += 1)}` },
       clock: { nowIso: () => NOW },
-      tenantDomains: createInMemoryTenantDomainRepository(),
-      appBaseUrl: 'https://tenant.example',
-      baseDomain: 'example',
-      singleTenantMode: options.singleTenantMode ?? false,
+      surfaceOrigins: (options.surfaces ?? NO_CUSTOM_DOMAIN).origins(TENANT.id, {
+        appBaseUrl: 'https://tenant.example', baseDomain: 'example', singleTenantMode: options.singleTenantMode ?? false,
+      }),
       exposeMagicLinks: options.exposeMagicLinks ?? false,
     },
   };
@@ -367,16 +368,11 @@ describe('m2mEnroll', () => {
     expect(withoutLink.ok && withoutLink.value.magicLink).toBeNull();
   });
 
-  it('uses the canonical domain for enrollment sign-in and callback links', async () => {
-    const h = harness({ products: [product('p1', true)] });
-    h.deps.tenantDomains = createInMemoryTenantDomainRepository([
-      tenantDomainFixture({ id: 'domain-1', tenantId: TENANT.id, domain: 'courses.example.org', verified: true }),
-    ]);
+  it.each(SURFACE_SCENARIOS)('uses the member origin for enrollment sign-in and callback links: $name', async (surfaces) => {
+    const h = harness({ products: [product('p1', true)], surfaces });
     await m2mEnroll(TENANT, { email: 'fresh@together.dev', productId: 'p1' }, h.deps);
-    expect(h.captured[0]).toMatchObject({
-      callbackURL: 'https://courses.example.org/start',
-      baseUrl: 'https://courses.example.org/',
-    });
+    const member = `https://${surfaces.host('member', 'tenant-one.example')}`;
+    expect(h.captured[0]).toMatchObject({ callbackURL: `${member}/start`, baseUrl: `${member}/` });
   });
 
   it('requests the enrollment magic link on the tenant host', async () => {
@@ -485,7 +481,7 @@ const apiKeyDeps = (rows: TenantApiKey[]): {
 } => ({
   tenantApiKeys: {
     listByTenant: async (tenantId) => rows.filter((r) => r.tenantId === tenantId),
-    create: async () => undefined,
+    create: async () => true,
     findActiveByHash: async (tenantId, keyHash) =>
       rows.find((r) => r.tenantId === tenantId && r.keyHash === keyHash && r.revokedAt === null) ?? null,
     revoke: async () => null,

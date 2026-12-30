@@ -102,7 +102,7 @@ describe('shop manifest documentation', () => {
     const offerProduct = publicOfferOutputSchema.shape.products.element.shape;
     for (const field of ['id', 'slug', 'prices', 'stock', 'coverUrl'] as const) expect(plain).toContain(`.${field}`);
     expect(Object.keys(offerProduct)).toEqual(expect.arrayContaining(['id', 'slug', 'prices', 'stock', 'coverUrl']));
-    expect(Object.keys(checkoutSessionOutputSchema.shape)).toContain('url');
+    expect(Object.keys(checkoutSessionOutputSchema.innerType().shape)).toContain('url');
     const body = checkoutRequestBodyOf(plain, { 'product.id': 'product-fixture', 'price.id': 'price-fixture' });
     expect(checkoutSessionRequestSchema.strict().parse(body)).toMatchObject({ productId: 'product-fixture', priceId: 'price-fixture' });
     const typedStart = document.indexOf('```ts\nimport');

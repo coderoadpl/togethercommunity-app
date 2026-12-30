@@ -45,7 +45,7 @@ const harness = (options: { coupon?: Coupon; priceCents?: number } = {}) => {
       create: async () => 'created', updateAccessItems: async () => null, setPublished: async () => undefined, bumpContentVersion: async () => undefined,
     },
     prices: {
-      listByProduct: async () => [], listActiveByProducts: async () => [], findById: async (_tenantId, id) => id === monthly.id ? monthly : null,
+      listByProduct: async () => [], listActiveByProducts: async () => [{ ...monthly, id: 'price-one-time', kind: 'one_time', interval: null, amountCents: options.priceCents ?? course.priceCents }], findById: async (_tenantId, id) => id === monthly.id ? monthly : null,
       create: async () => undefined, setActive: async () => null,
     },
     tenantSecrets: {

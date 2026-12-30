@@ -39,6 +39,7 @@ import {
 import { formatDateTime, formatRelativeTime } from '../../../lib/format.js';
 import { IntegrationColumns, RailCard, RailNotice, RouteList, SegmentedTabs, StatusPill, TransportForm, TransportList, TransportRow } from '../../../theme.js';
 import { StudioLockIcon } from '../studio-nav-icons.js';
+import { activeEmailTransport, emailTransportLabel, type EmailTransport } from './email-transport.js';
 import { MarketingReadiness } from './MarketingReadiness.js';
 import { ProviderTest } from './ProviderTest.js';
 import { ReputationSummary } from './ReputationSummary.js';
@@ -412,27 +413,6 @@ const ResendForm = ({ configured }: { configured: boolean }) => {
     </TransportForm>
   );
 };
-
-export type EmailTransport = 'ses' | 'smtp' | 'resend' | 'pool';
-
-export const activeEmailTransport = ({ credentialsConfigured, settings, smtpConfigured, resendConfigured }: {
-  credentialsConfigured: boolean;
-  settings: { fromAddress: string; fromName: string } | null;
-  smtpConfigured: boolean;
-  resendConfigured: boolean;
-}): EmailTransport => {
-  if (credentialsConfigured && settings !== null && settings.fromAddress.trim() !== '' && settings.fromName.trim() !== '') return 'ses';
-  if (smtpConfigured) return 'smtp';
-  if (resendConfigured) return 'resend';
-  return 'pool';
-};
-
-export const emailTransportLabel = (t: Messages, transport: EmailTransport): string => ({
-  ses: t.marketing.ownSes,
-  smtp: t.marketing.ownSmtp,
-  resend: t.marketing.ownResend,
-  pool: t.marketing.poolTransport,
-})[transport];
 
 export const EmailTab = ({ initialSection = 'transactional' }: { initialSection?: 'transactional' | 'campaigns' }) => {
   const t = useTranslations();

@@ -33,6 +33,7 @@
           "bunnyStreamLibraryId": null,
           "checkoutAppearance": null,
           "checkoutReturnOrigins": [],
+          "crossBorderVat": null,
           "defaultHomeSpaceId": "space-studio-community",
           "defaultLanguage": "en",
           "directMessagesEnabled": true,
@@ -60,6 +61,10 @@
             "text": ""
           },
           "socialLinks": [],
+          "storefront": {
+            "externalOrigin": null,
+            "mode": "builtin"
+          },
           "supportConfigured": false,
           "supportEmail": null,
           "supportUrl": null,
@@ -125,7 +130,7 @@
           {
             "active": true,
             "amountCents": 4900,
-            "createdAt": "2026-07-01T12:01:04.000Z",
+            "createdAt": "2026-07-01T12:00:00.000Z",
             "currency": "PLN",
             "id": "price-club-monthly",
             "imported": false,
@@ -139,7 +144,7 @@
           {
             "active": true,
             "amountCents": 49900,
-            "createdAt": "2026-07-01T12:01:05.000Z",
+            "createdAt": "2026-07-01T12:00:00.000Z",
             "currency": "PLN",
             "id": "price-club-yearly",
             "imported": false,
@@ -160,7 +165,7 @@
           {
             "active": true,
             "amountCents": 7900,
-            "createdAt": "2026-07-01T12:01:03.000Z",
+            "createdAt": "2026-07-01T12:00:00.000Z",
             "currency": "PLN",
             "id": "price-product-download-workbook",
             "imported": false,
@@ -181,7 +186,7 @@
           {
             "active": true,
             "amountCents": 0,
-            "createdAt": "2026-07-01T12:01:01.000Z",
+            "createdAt": "2026-07-01T12:00:00.000Z",
             "currency": "PLN",
             "id": "price-product-free-preview",
             "imported": false,
@@ -202,7 +207,7 @@
           {
             "active": true,
             "amountCents": 9900,
-            "createdAt": "2026-07-01T12:01:00.000Z",
+            "createdAt": "2026-07-01T12:00:00.000Z",
             "currency": "PLN",
             "id": "price-product-js-dom-module",
             "imported": false,
@@ -223,7 +228,7 @@
           {
             "active": true,
             "amountCents": 39900,
-            "createdAt": "2026-07-01T12:00:58.000Z",
+            "createdAt": "2026-07-01T12:00:00.000Z",
             "currency": "PLN",
             "id": "price-product-js-full",
             "imported": false,
@@ -244,7 +249,7 @@
           {
             "active": true,
             "amountCents": 49900,
-            "createdAt": "2026-07-01T12:00:59.000Z",
+            "createdAt": "2026-07-01T12:00:00.000Z",
             "currency": "PLN",
             "id": "price-product-react-full",
             "imported": false,
@@ -265,7 +270,7 @@
           {
             "active": true,
             "amountCents": 19900,
-            "createdAt": "2026-07-01T12:00:56.000Z",
+            "createdAt": "2026-07-01T12:00:00.000Z",
             "currency": "PLN",
             "id": "price-product-studio-course-101",
             "imported": false,
@@ -286,7 +291,7 @@
           {
             "active": true,
             "amountCents": 49900,
-            "createdAt": "2026-07-01T12:00:57.000Z",
+            "createdAt": "2026-07-01T12:00:00.000Z",
             "currency": "PLN",
             "id": "price-product-studio-workshop",
             "imported": false,
@@ -1013,6 +1018,23 @@
             "url": null
           }
         }
+      }
+    },
+    "publicSurfaces:[]": {
+      "ok": true,
+      "value": {
+        "origins": {
+          "checkout": "http://studio.localhost:63871",
+          "member": "http://studio.localhost:63871",
+          "storefront": "http://studio.localhost:63871",
+          "studio": "http://studio.localhost:63871"
+        },
+        "surfaces": [
+          "studio",
+          "member",
+          "storefront",
+          "checkout"
+        ]
       }
     },
     "unreadNotificationCount:[]": {

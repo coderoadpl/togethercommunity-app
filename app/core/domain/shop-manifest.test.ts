@@ -62,6 +62,25 @@ describe('shop manifest v1', () => {
     }
   });
 
+  it('carries the storefront setting normalized and treats an unchanged setting as no change', () => {
+    const parsed = shopManifestSchema.parse({ ...manifest, company: { settings: { storefront: { mode: 'external', externalOrigin: 'https://Shop.Example.Test/' } } } });
+    const desired = effectiveShopSettings(parsed.company?.settings, undefined);
+    expect(desired).toEqual({ storefront: { mode: 'external', externalOrigin: 'https://shop.example.test' } });
+    expect(diffShopSettings(desired, { storefront: { mode: 'external', externalOrigin: 'https://shop.example.test' } }).changes).toEqual({});
+    expect(diffShopSettings(desired, { storefront: { mode: 'builtin', externalOrigin: null } }).changes)
+      .toEqual({ storefront: { mode: 'external', externalOrigin: 'https://shop.example.test' } });
+    const builtin = effectiveShopSettings(shopManifestSchema.parse({ ...manifest, company: { settings: { storefront: { mode: 'builtin' } } } }).company?.settings, undefined);
+    expect(diffShopSettings(builtin, { storefront: { mode: 'builtin', externalOrigin: null } }).changes).toEqual({});
+    for (const storefront of [
+      { mode: 'builtin', externalOrigin: 'https://shop.example.test' },
+      { mode: 'external', externalOrigin: 'http://shop.example.test' },
+      { mode: 'external', externalOrigin: 'https://shop.example.test/cart' },
+      { mode: 'hosted' },
+    ]) {
+      expect(shopManifestSchema.safeParse({ ...manifest, company: { settings: { storefront } } }).success, JSON.stringify(storefront)).toBe(false);
+    }
+  });
+
   it('rejects duplicate workspaces and product slugs', () => {
     expect(shopManifestSchema.safeParse({ ...manifest, shops: [...manifest.shops, ...manifest.shops] }).success).toBe(false);
     expect(shopManifestSchema.safeParse({ ...manifest, shops: [{ workspace: 'acme', products: [productInput, productInput] }] }).success).toBe(false);

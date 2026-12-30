@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import { addAbortSignal } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
-import { AGE_HEADER, BackupFailure, METADATA_LIMIT } from './contracts.js';
+import { AGE_HEADER, BackupFailure, failureDetailsSchema, METADATA_LIMIT } from './contracts.js';
 import type { LocalEffects } from './contracts.js';
+import { failureDetails, stderrCapture } from './diagnostics.js';
 
 export function watchTermination(events: NodeJS.EventEmitter): AbortSignal {
   const controller = new AbortController();
@@ -14,7 +15,7 @@ export function watchTermination(events: NodeJS.EventEmitter): AbortSignal {
     events.on(signal, () => controller.abort(new BackupFailure(`received ${signal}`)));
   }
   for (const event of ['uncaughtException', 'unhandledRejection']) {
-    events.on(event, () => controller.abort(new BackupFailure('unexpected backup process error')));
+    events.on(event, (error: unknown) => controller.abort(new BackupFailure('unexpected backup process error', failureDetails(error))));
   }
   return controller.signal;
 }
@@ -38,15 +39,18 @@ export function localEffects(
       return new Promise((resolve, reject) => {
         const child = spawn(join(binDirectory, command), args, {
           cwd: root,
-          env: { HOME: root, TMPDIR: root, LANG: 'C.UTF-8', ...pgEnv },
-          stdio: ['ignore', 'pipe', 'ignore'],
+          env: { HOME: root, TMPDIR: root, LANG: 'C.UTF-8', ...pgEnv, ...(command === 'age' ? {} : { LC_ALL: 'C' }) },
+          stdio: ['ignore', 'pipe', 'pipe'],
           signal,
           killSignal: 'SIGKILL',
         });
         const chunks: Buffer[] = [];
         let bytes = 0;
         let failed = false;
-        child.on('error', () => { failed = true; });
+        let processError: unknown;
+        const stderr = stderrCapture(command);
+        child.stderr.on('data', (data: Buffer) => stderr.append(data));
+        child.on('error', (error) => { failed = true; processError = error; });
         child.stdout.on('data', (data: Buffer) => {
           bytes += data.length;
           if (bytes > METADATA_LIMIT) {
@@ -54,9 +58,16 @@ export function localEffects(
             child.kill('SIGKILL');
           } else chunks.push(data);
         });
-        child.on('close', (code) => {
-          if (failed || code !== 0) reject(new BackupFailure(`${command} failed`));
-          else resolve(Buffer.concat(chunks).toString('utf8'));
+        child.on('close', (code, exitSignal) => {
+          if (failed || code !== 0) {
+            const diagnostics = stderr.details();
+            const spawnDetails = failureDetails(processError, command);
+            reject(new BackupFailure(`${command} failed`, {
+              ...diagnostics,
+              ...(spawnDetails.cause === 'unknown' ? {} : spawnDetails),
+              exitCode: code, signal: failureDetailsSchema.shape.signal.parse(exitSignal),
+            }));
+          } else resolve(Buffer.concat(chunks).toString('utf8'));
         });
       });
     },

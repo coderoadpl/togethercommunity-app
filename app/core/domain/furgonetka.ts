@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parsedUrl } from './web-address.js';
 import { storableText } from './storable-text.js';
 
 export const furgonetkaSlotSchema = z.enum(['sandbox', 'production']);
@@ -27,9 +28,8 @@ export const furgonetkaCompanyIdSchema = z.number().int().safe().positive();
 const labelMode = z.enum(['printed', 'digital']);
 const printFormat = z.enum(['pdf_a6', 'zpl']);
 const siteOrigin = z.string().url().refine((value) => {
-  if (!URL.canParse(value)) return false;
-
-  const url = new URL(value);
+  const url = parsedUrl(value);
+  if (url === null) return false;
   return url.protocol === 'https:' && url.origin === value;
 });
 const dimension = z.number().finite().positive();
@@ -64,17 +64,19 @@ export const furgonetkaSlotViewSchema = z.object({
   clientId: z.string().nullable(), clientSecret: z.string().nullable(),
   companyId: furgonetkaCompanyIdSchema.nullable(),
   defaults: furgonetkaDefaultsSchema.nullable(),
-  map: z.object({ origin: siteOrigin, status: z.enum(['configured', 'recovery_required']), managed: z.boolean() }).nullable(),
+  registration: z.enum(['current', 'renew_required']).optional(),
+  map: z.object({ origin: siteOrigin, status: z.enum(['configured', 'recovery_required', 'origin_changed']), managed: z.boolean() }).nullable(),
 });
 export type FurgonetkaSlotView = z.infer<typeof furgonetkaSlotViewSchema>;
 
-export const organizationFurgonetkaSlotViewSchema = furgonetkaSlotViewSchema.omit({ map: true });
+export const organizationFurgonetkaSlotViewSchema = furgonetkaSlotViewSchema.omit({ map: true, registration: true });
 export type OrganizationFurgonetkaSlotView = z.infer<typeof organizationFurgonetkaSlotViewSchema>;
 
 export const furgonetkaSettingsViewSchema = z.object({
   source: z.enum(['workspace', 'organization']),
   organizationStatus: z.enum(['active', 'suspended']).optional(),
   redirectUri: z.string().url(),
+  checkoutOrigin: z.string().url().optional(),
   slots: z.object({ sandbox: furgonetkaSlotViewSchema, production: furgonetkaSlotViewSchema }),
 });
 export type FurgonetkaSettingsView = z.infer<typeof furgonetkaSettingsViewSchema>;
@@ -96,6 +98,7 @@ export const furgonetkaServiceSchema = z.object({
 export type FurgonetkaService = z.infer<typeof furgonetkaServiceSchema>;
 
 export const furgonetkaEnvelopeSchema = z.object({ ciphertext: z.string(), iv: z.string(), authTag: z.string() });
+export const furgonetkaGrantRedirectSchema = z.object({ redirectUri: z.string().url() });
 export const furgonetkaTokensSchema = z.object({
   accessToken: z.string().regex(/^[\x21-\x7e]+$/).max(16384),
   refreshToken: z.string().regex(/^[\x21-\x7e]+$/).max(16384),

@@ -1,10 +1,11 @@
 import { afterAll, describe, expect, it } from 'vitest';
 
+import { generateOidcSigningKey, loadOidcSigningKeys } from '#adapters/auth/oauth2-signing.js';
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { createTenantSecretRepository } from '#adapters/db/repositories.js';
-import { changeProposalDownloadDeletions, changeProposalImages, tenants } from '#adapters/db/schema.js';
+import { changeProposalDownloadDeletions, changeProposalImages, memberSubscriptions, members, productPrices, products, tenantAdmins, tenants, user } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { err, integrationUnavailable } from '#core/domain/index.js';
+import { err, integrationUnavailable, ok } from '#core/domain/index.js';
 import type { StorageProvider } from '#core/server/index.js';
 import { createObjectStorageFake } from '#core/server/testing/object-storage-fake.js';
 
@@ -42,6 +43,51 @@ describe('createDeps', () => {
     expect(createDeps({ ...env, APP_BASE_DOMAIN: 'together.test' }, { db: database.db }).developmentCustomDomainPort).toBeUndefined();
   });
 
+  it('freezes cancellation repository time only for the explicit non-production visual clock, never the process clock', async () => {
+    database ??= await createTestDatabase('together_composition_test', baseDatabaseUrl);
+    const at = '2026-07-01T12:00:00.000Z'; const tenantId = 'visual-clock-workspace'; const memberId = 'visual-clock-member'; const subscriptionId = 'visual-clock-subscription';
+    const env = envSchema.parse({ NODE_ENV: 'test', DATABASE_URL: database.url, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: 'http://localhost:48730', BETTER_AUTH_SECRET: 'composition-secret-at-least-32-characters' });
+    await database.db.insert(tenants).values({ id: tenantId, slug: 'visual-clock', name: 'Example', createdAt: at });
+    await database.db.insert(user).values({ id: 'visual-clock-owner', email: 'clock-owner@example.test', name: 'Owner', emailVerified: true });
+    await database.db.insert(tenantAdmins).values({ id: 'visual-clock-staff', tenantId, userId: 'visual-clock-owner', role: 'owner' });
+    await database.db.insert(members).values({ id: memberId, tenantId, userId: 'visual-clock-owner', email: 'clock-owner@example.test', createdAt: at });
+    await database.db.insert(products).values({ id: 'visual-clock-product', tenantId, slug: 'example', title: 'Example', type: 'course', description: '', published: true, priceCents: 1000, currency: 'PLN', createdAt: at });
+    await database.db.insert(productPrices).values({ id: 'visual-clock-price', tenantId, productId: 'visual-clock-product', kind: 'recurring', interval: 'month', amountCents: 1000, currency: 'PLN', createdAt: at });
+    await database.db.insert(memberSubscriptions).values({ id: subscriptionId, tenantId, memberId, productId: 'visual-clock-product', priceId: 'visual-clock-price', provider: 'stripe', providerSubscriptionId: 'sub_visual_clock', status: 'active', mode: 'live', currentPeriodEnd: '2026-08-01T00:00:00.000Z', cancelAtPeriodEnd: false, createdAt: at, updatedAt: at });
+    for (const variant of ['database', 'visual', 'production'] as const) {
+      const configured = variant === 'database' ? env : { ...env, TOGETHER_VISUAL_CLOCK: at, NODE_ENV: variant === 'production' ? 'production' as const : 'test' as const };
+      const deps = createDeps(configured, { db: database.db, clock: { nowIso: () => '2099-01-01T00:00:00.000Z' } });
+      try {
+        const repository = deps.subscriptionCancellations; if (repository === undefined) throw new Error('Missing cancellation repository');
+        const state = await repository.read(tenantId, subscriptionId, 'visual-clock-owner');
+        const admitted = await repository.change(tenantId, subscriptionId, 'visual-clock-owner', (_state, now) => ok({ value: now }));
+        if (variant === 'visual') { expect(state?.databaseNow).toBe(at); expect(admitted).toEqual(ok(at)); }
+        else { expect(state?.databaseNow).not.toBe(at); expect(state?.databaseNow).not.toBe('2099-01-01T00:00:00.000Z'); expect(admitted).toMatchObject({ ok: true }); if (admitted.ok) expect(admitted.value).not.toBe(at); }
+      } finally { await deps.close(); }
+    }
+  });
+
+  it('builds the OIDC routes and the activation surface only together, from one enabled switch with a loaded signer', async () => {
+    database ??= await createTestDatabase('together_composition_test', baseDatabaseUrl);
+    const env = envSchema.parse({
+      NODE_ENV: 'test',
+      DATABASE_URL: database.url,
+      REALTIME_TRANSPORT: 'in-process',
+      APP_BASE_URL: 'http://localhost:48730',
+      BETTER_AUTH_SECRET: 'composition-secret-at-least-32-characters',
+    });
+    const { db } = database;
+    const oidcSigning = await loadOidcSigningKeys(JSON.stringify([await generateOidcSigningKey()]));
+    const surfaces = (overrides: Partial<typeof env> & { oidcSigning?: typeof oidcSigning }) => {
+      const deps = createDeps({ ...env, ...overrides }, { db });
+      return { routes: deps.oauth2 !== undefined, activation: deps.signInClientActivation.providerEnabled };
+    };
+    expect(surfaces({})).toEqual({ routes: false, activation: false });
+    expect(surfaces({ OIDC_PROVIDER: 'enabled' })).toEqual({ routes: false, activation: false });
+    expect(surfaces({ oidcSigning })).toEqual({ routes: false, activation: false });
+    expect(surfaces({ OIDC_PROVIDER: 'enabled', oidcSigning })).toEqual({ routes: true, activation: true });
+  }, 15_000);
+
   it('closes only the connections it opened itself', async () => {
     database ??= await createTestDatabase('together_composition_test', baseDatabaseUrl);
     const env = envSchema.parse({
@@ -60,6 +106,36 @@ describe('createDeps', () => {
     const owned = createDeps(env);
     expect(await owned.health.pingDatabase()).toBe(true);
     await owned.close();
+    expect(await owned.health.pingDatabase()).toBe(false);
+  });
+
+  it('isolates certificate admission in a bounded pool and closes both owned pools', async () => {
+    database ??= await createTestDatabase('together_composition_test', baseDatabaseUrl);
+    const env = envSchema.parse({
+      NODE_ENV: 'test', DATABASE_URL: database.url, DATABASE_POOL_MAX: '2', INTERNAL_PORT: '48732',
+      REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: 'http://localhost:48730',
+      BETTER_AUTH_SECRET: 'composition-secret-at-least-32-characters',
+    });
+    const owned = createDeps(env);
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let entered: () => void = () => undefined;
+    const ready = new Promise<void>((resolve) => { entered = resolve; });
+    const lock = database.db.transaction(async (tx) => {
+      await tx.execute('lock table tenants in access exclusive mode');
+      entered();
+      await held;
+    });
+    await ready;
+    try {
+      await expect(owned.certificateAdmission.directory.readSnapshot()).rejects.toMatchObject({ cause: { code: '57014' } });
+      expect(await owned.health.pingDatabase()).toBe(true);
+    } finally {
+      release();
+      await lock;
+      await owned.close();
+    }
+    await expect(owned.certificateAdmission.directory.readSnapshot()).rejects.toThrow();
     expect(await owned.health.pingDatabase()).toBe(false);
   });
 

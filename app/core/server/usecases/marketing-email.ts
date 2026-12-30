@@ -1,7 +1,7 @@
 import { scrubErasedEmailEvent } from '#core/domain/email-event-erasure.js';
 import type { ContactCampaignAudience } from '#core/domain/marketing-audience.js';
 import type { MarketingContactAudienceDeps, MarketingContactAudienceRepository } from '../marketing-audience-ports.js';
-import { scheduleMarketingContactCampaign } from './marketing-contact-campaigns.js';
+import { campaignChanged, findCampaignWithRun, scheduleMarketingContactCampaign, type CampaignWithRun } from './marketing-contact-campaigns.js';
 import { prepareMarketingContactAudience } from './marketing-contact-audience.js';
 import type { MarketingSignupRepos } from '../marketing-signup-ports.js';
 import type { MarketingContactRepository } from '../marketing-contact-ports.js';
@@ -209,11 +209,13 @@ export const recordMarketingConsent = async (
     wordingSnapshot: version.label, documentRefSnapshot: version.documentVersionRef, status: 'granted',
     previousId: null, source: input.source, evidence: input.evidence, occurredAt: input.evidence.collectedAt,
   };
-  await deps.consents.record(tenantId.value, consent);
-  if (!definition.doubleOptIn) return ok({ consent, state: 'active' });
+  if (!definition.doubleOptIn) {
+    await deps.consents.record(tenantId.value, consent);
+    return ok({ consent, state: 'active' });
+  }
   const tokenValue = deps.tokens.nextToken();
   const now = deps.clock.nowIso();
-  await deps.confirmations.create(tenantId.value, {
+  await deps.consents.record(tenantId.value, consent, {
     id: deps.ids.nextId(), tenantId: tenantId.value, token: tokenValue, marketingConsentRowId: consent.id,
     createdAt: now, expiresAt: new Date(Date.parse(now) + confirmationTokenTtlMs).toISOString(), usedAt: null,
   });
@@ -252,14 +254,13 @@ export const recordCheckoutMarketingConsents = async (
   let pendingConfirmations = 0;
   for (const definitionId of selected) {
     const definition = await deps.definitions.findById(tenantId.value, definitionId);
-    if (definition !== null) {
-      const rows = await deps.consents.listByEmail(tenantId.value, input.email, definitionId);
-      const state = deriveConsentState(rows, definition);
-      const pendingStillValid = state.state === 'pending_confirmation'
-        && state.row !== null
-        && Date.parse(state.row.occurredAt) + confirmationTokenTtlMs > Date.parse(deps.clock.nowIso());
-      if (state.active || pendingStillValid) continue;
-    }
+    if (definition === null || definition.status !== 'active' || definition.kind !== 'optional_marketing') continue;
+    const rows = await deps.consents.listByEmail(tenantId.value, input.email, definitionId);
+    const state = deriveConsentState(rows, definition);
+    const pendingStillValid = state.state === 'pending_confirmation'
+      && state.row !== null
+      && Date.parse(state.row.occurredAt) + confirmationTokenTtlMs > Date.parse(deps.clock.nowIso());
+    if (state.active || pendingStillValid) continue;
     const recorded = await recordMarketingConsent(ctx, {
       email: input.email,
       memberId: null,
@@ -777,25 +778,24 @@ export const deleteCampaign = async (
   const campaign = await deps.campaigns.findById(tenantId.value, input.campaignId);
   if (campaign === null) return err(notFound('Campaign was not found'));
   if (campaign.status !== 'draft') return err(validation('Only draft campaigns can be deleted'));
-  return await deps.campaigns.delete(tenantId.value, campaign.id)
+  return await deps.campaigns.deleteDraft(tenantId.value, campaign.id)
     ? ok({ deleted: true })
-    : err(notFound('Campaign was not found'));
+    : err(campaignChanged());
 };
 
 const transitionCampaign = async (
   ctx: Ctx,
-  campaignId: string,
+  campaign: CampaignWithRun | null,
   status: Campaign['status'],
   deps: CampaignDeps,
   changes: Partial<Campaign> = {},
 ): Promise<Result<Campaign, AppError>> => {
   const tenantId = staffTenantIdFrom(ctx, 'marketing:campaign:write');
   if (!tenantId.ok) return tenantId;
-  const campaign = await deps.campaigns.findById(tenantId.value, campaignId);
   if (campaign === null) return err(notFound('Campaign was not found'));
   if (!campaignCanTransition(campaign.status, status)) return err(validation(`Campaign cannot transition from ${campaign.status} to ${status}`));
-  const updated = await deps.campaigns.update(tenantId.value, { ...campaign, ...changes, status });
-  return updated === null ? err(notFound('Campaign was not found')) : ok(updated);
+  const updated = await deps.campaigns.transition(tenantId.value, campaign.id, campaign, { ...changes, status });
+  return updated === null ? err(campaignChanged()) : ok(updated);
 };
 
 export const scheduleCampaign = async (
@@ -809,12 +809,12 @@ export const scheduleCampaign = async (
   if (!Number.isFinite(sendAt) || new Date(sendAt).toISOString() !== input.sendAt) {
     return err(validation('Campaign schedule requires an ISO timestamp'));
   }
-  const campaign = await deps.campaigns.findById(tenantId.value, input.campaignId);
+  const campaign = await findCampaignWithRun(deps.campaigns, tenantId.value, input.campaignId);
   if (campaign === null) return err(notFound('Campaign was not found'));
   if (campaign.audienceVersion === 2) {
     if (deps.contactAudienceDeps === undefined) return err(validation('Contact audiences are not configured'));
     if (deps.logger === undefined) return err(validation('Marketing campaign scheduling logger is not configured'));
-    const scheduled = await scheduleMarketingContactCampaign(ctx, input, { ...deps.contactAudienceDeps, campaigns: deps.campaigns, logger: deps.logger });
+    const scheduled = await scheduleMarketingContactCampaign(ctx, input, { ...deps.contactAudienceDeps, campaigns: deps.campaigns, logger: deps.logger }, campaign);
     if (!scheduled.ok) return scheduled;
     const queued = await deps.scheduler.scheduleCampaignTick(tenantId.value, campaign.id, input.sendAt);
     return queued.ok ? scheduled : queued;
@@ -828,7 +828,7 @@ export const scheduleCampaign = async (
   if (version === undefined) return err(validation('Consent definition has no wording version'));
   const productIds = campaign.audienceFilter?.productIds ?? [];
   const snapshot = await deps.audience.snapshot(tenantId.value, { definitionId: definition.id, productIds });
-  const scheduled = await transitionCampaign(ctx, input.campaignId, 'scheduled', deps, {
+  const scheduled = await transitionCampaign(ctx, campaign, 'scheduled', deps, {
     sendAt: input.sendAt,
     snapshotMaxMemberId: snapshot.maxMemberId,
     cursorMemberId: null,
@@ -852,9 +852,14 @@ export const pauseCampaign = async (
 ): Promise<Result<Campaign, AppError>> => {
   const tenantId = staffTenantIdFrom(ctx, 'marketing:campaign:write');
   if (!tenantId.ok) return tenantId;
-  return transitionCampaign(ctx, input.campaignId, input.resume === true ? 'running' : 'paused', deps, {
+  const campaign = await findCampaignWithRun(deps.campaigns, tenantId.value, input.campaignId);
+  if (input.resume === true && campaign !== null && campaign.status !== 'paused') return err(validation('Only a paused campaign can resume'));
+  const transitioned = await transitionCampaign(ctx, campaign, input.resume === true ? 'running' : 'paused', deps, {
     pausedReason: input.resume === true ? null : 'Paused by staff', lockedUntil: null, lockedBy: null,
   });
+  if (!transitioned.ok || input.resume !== true) return transitioned;
+  const queued = await deps.scheduler.enqueueCampaignTick(tenantId.value, transitioned.value.id);
+  return queued.ok ? transitioned : queued;
 };
 
 export const cancelCampaign = async (
@@ -864,7 +869,8 @@ export const cancelCampaign = async (
 ): Promise<Result<Campaign, AppError>> => {
   const tenantId = staffTenantIdFrom(ctx, 'marketing:campaign:write');
   if (!tenantId.ok) return tenantId;
-  return transitionCampaign(ctx, input.campaignId, 'cancelled', deps);
+  const campaign = await findCampaignWithRun(deps.campaigns, tenantId.value, input.campaignId);
+  return transitionCampaign(ctx, campaign, 'cancelled', deps);
 };
 
 export interface SendDeps extends EligibilityDeps {
@@ -1178,28 +1184,22 @@ export const sendMarketingMessages = async (
       if (!sesVerificationContextMatches(bundle, latest) || latest.settings === null) {
         return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));
       }
-      const refreshed = {
-        ...latest.settings,
+      const saved = await deps.sesSettings.updateQuotaIfSesStateMatches(tenantId.value, {
         quotaRatePerSec: quota.value.ratePerSecond,
         quotaDaily: quota.value.daily,
         quotaSentLast24Hours: quota.value.sentLast24Hours,
         quotaRefreshedAt: now,
         inSandbox: quota.value.inSandbox,
-      };
-      if (deps.sesSettings.upsertIfSesStateMatches !== undefined && bundle.sesStateFingerprint !== undefined) {
-        const saved = await deps.sesSettings.upsertIfSesStateMatches(tenantId.value, refreshed, {
-          source: bundle.source,
-          sesStateFingerprint: bundle.sesStateFingerprint,
-          identity: settings.identity,
-          fromAddress: settings.fromAddress,
-          configurationSet: latest.settings.configurationSet,
-          snsTopicArn: latest.settings.snsTopicArn,
-        });
-        if (saved === null) {
-          return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));
-        }
-      } else {
-        await deps.sesSettings.upsert(tenantId.value, refreshed);
+      }, {
+        source: bundle.source,
+        sesStateFingerprint: bundle.sesStateFingerprint,
+        identity: settings.identity,
+        fromAddress: settings.fromAddress,
+        configurationSet: latest.settings.configurationSet,
+        snsTopicArn: latest.settings.snsTopicArn,
+      });
+      if (!saved) {
+        return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));
       }
     }
   }
@@ -1239,15 +1239,15 @@ const campaignTickExecution = async (
 ): Promise<Result<{ leased: boolean; yieldedToTransactional: boolean; sent: number; failed: number; skipped: number }, AppError>> => {
   const tenantId = tenantIdFrom(ctx, 'marketing:campaign:dispatch');
   if (!tenantId.ok) return tenantId;
-  let campaign = await deps.campaigns.findById(tenantId.value, input.campaignId);
-  if (campaign === null) return err(notFound('Campaign was not found'));
+  const read = await findCampaignWithRun(deps.campaigns, tenantId.value, input.campaignId);
+  if (read === null) return err(notFound('Campaign was not found'));
   metrics.campaignsTouched = 1;
   const now = deps.clock.nowIso();
-  if (campaign.status === 'scheduled' && campaign.sendAt !== null && campaign.sendAt <= now) {
-    campaign = await deps.campaigns.update(tenantId.value, { ...campaign, status: 'running', startedAt: now });
-    if (campaign === null) return err(notFound('Campaign was not found'));
+  let campaign: Campaign | null = read;
+  if (read.status === 'scheduled' && read.sendAt !== null && read.sendAt <= now) {
+    campaign = await deps.campaigns.transition(tenantId.value, read.id, read, { status: 'running', startedAt: now });
   }
-  if (campaign.status !== 'running') return ok({ leased: false, yieldedToTransactional: false, sent: 0, failed: 0, skipped: 0 });
+  if (campaign?.status !== 'running') return ok({ leased: false, yieldedToTransactional: false, sent: 0, failed: 0, skipped: 0 });
   const leased = await deps.campaigns.acquireLease(tenantId.value, campaign.id, {
     workerId: input.workerId, now, lockedUntil: new Date(Date.parse(now) + input.tickSeconds * 1000).toISOString(),
   });
@@ -1270,13 +1270,12 @@ const campaignTickExecution = async (
       reputationWindow(now),
     ));
     if (reputation.overallStatus === 'critical') {
-      await deps.campaigns.update(tenantId.value, {
-        ...campaign,
-        status: 'paused',
-        pausedReason: 'Broadcasts paused automatically: critical email reputation threshold exceeded',
-        lockedUntil: null,
-        lockedBy: null,
-      });
+      await deps.campaigns.pauseRunning(
+        tenantId.value,
+        campaign.id,
+        'Broadcasts paused automatically: critical email reputation threshold exceeded',
+        { workerId: input.workerId },
+      );
       return ok({ leased: true, yieldedToTransactional: false, sent: 0, failed: 0, skipped: 0 });
     }
   }
@@ -1288,7 +1287,7 @@ const campaignTickExecution = async (
   if (contactMode && (deps.contactAudience === undefined || campaign.audienceSnapshotId === null)) return err(validation('Contact audience snapshot is missing'));
   const maxMemberId = contactMode ? campaign.snapshotMaxContactId : campaign.snapshotMaxMemberId;
   if (maxMemberId === null && campaign.toSend === 0) {
-    await deps.campaigns.update(tenantId.value, { ...campaign, status: 'finished', finishedAt: now });
+    await deps.campaigns.finish(tenantId.value, campaign.id, { workerId: input.workerId, finishedAt: now });
     return ok({ leased: true, yieldedToTransactional: false, sent: 0, failed: 0, skipped: 0 });
   }
   if (budget === 0 || maxMemberId === null) {
@@ -1344,15 +1343,29 @@ const campaignTickExecution = async (
   const reachedEnd = (members.length < budget && lastCursor === members.at(-1)?.cursor) || members.length === 0 || lastCursor === maxMemberId;
   if (current?.status === 'running') {
     if (reachedEnd && !await deps.sends.hasPendingByCampaign(tenantId.value, campaign.id, { uncertainBefore: uncertainCutoff(deps.clock.nowIso(), policy) })) {
-      await deps.campaigns.update(tenantId.value, { ...current, status: 'finished', finishedAt: deps.clock.nowIso(), lockedBy: null, lockedUntil: null });
-    } else {
-      await deps.campaigns.update(tenantId.value, { ...current, lockedBy: null, lockedUntil: deps.clock.nowIso() });
+      await deps.campaigns.finish(tenantId.value, campaign.id, { workerId: input.workerId, finishedAt: deps.clock.nowIso() });
+    } else if (await deps.campaigns.releaseLease(tenantId.value, campaign.id, { workerId: input.workerId, lockedUntil: deps.clock.nowIso() })) {
       const scheduled = await scheduleNextTick();
       if (!scheduled.ok) return scheduled;
     }
   }
   if (dispatched.value.credentialsError !== undefined) return err(dispatched.value.credentialsError);
   return ok({ leased: true, yieldedToTransactional: transactionalPending, sent: metrics.sent, failed: metrics.failed, skipped: metrics.skipped });
+};
+
+const campaignTickReleasingStoppedLease = async (
+  tenantId: string,
+  ...[ctx, input, deps, metrics]: Parameters<typeof campaignTickExecution>
+): ReturnType<typeof campaignTickExecution> => {
+  const release = () => deps.campaigns.releaseStoppedLease(tenantId, input.campaignId, input.workerId);
+  try {
+    const result = await campaignTickExecution(ctx, input, deps, metrics);
+    await release();
+    return result;
+  } catch (cause) {
+    await Promise.allSettled([release()]);
+    throw cause;
+  }
 };
 
 export const campaignTick = async (
@@ -1402,7 +1415,7 @@ export const campaignTick = async (
   let result: Awaited<ReturnType<typeof campaignTickExecution>> | undefined;
   let thrown: unknown;
   try {
-    result = await campaignTickExecution(ctx, input, { ...deps, runId }, metrics);
+    result = await campaignTickReleasingStoppedLease(tenantId.value, ctx, input, { ...deps, runId }, metrics);
   } catch (cause) {
     thrown = cause;
   } finally {

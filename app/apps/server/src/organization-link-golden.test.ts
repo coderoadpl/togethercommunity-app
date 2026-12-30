@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { organizationMembers, organizations, products, tenantAdmins, tenantAuditEvents, tenants } from '#adapters/db/schema.js';
+import { organizationMembers, organizations, productPrices, products, tenantAdmins, tenantAuditEvents, tenants } from '#adapters/db/schema.js';
 import { API_PATHS, TENANT_HEADER } from '#core/contract/index.js';
 import type { Identity } from '#core/domain/index.js';
 import {
@@ -54,6 +54,7 @@ beforeAll(async () => {
     id: 'product-1', tenantId: 'acme', type: 'digital_download', description: '', slug: 'guide', title: 'Guide',
     priceCents: 4900, currency: 'PLN', published: true, accessItems: [], vatRate: 23, createdAt: at,
   });
+  await database.db.insert(productPrices).values({ id: 'price-guide', tenantId: 'acme', productId: 'product-1', kind: 'one_time', amountCents: 4900, currency: 'PLN', active: true, createdAt: at });
   let next = 0;
   const secretDeps = { secretCrypto: deps.secretCrypto, ids: { nextId: () => `secret-${++next}` }, clock: deps.clock };
   await deps.tenantSecrets.upsertMany('acme', [

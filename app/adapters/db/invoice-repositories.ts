@@ -15,6 +15,8 @@ import type { Db } from './client.js';
 import { fiscalArtifacts, invoiceEvents, invoices, ksefSubmissionJobs, orders, tenantConfigSources, tenants } from './app-schema.js';
 import { createKsefNumberRepository, lockWorkspaceInvoicing } from './ksef-repositories.js';
 import { organizations } from './organization-schema.js';
+import { createOrderVatDecisionRepository } from './order-vat-decisions.js';
+import { createTenantRepository } from './repositories.js';
 
 class InvoiceTransactionRejected extends Error {
   constructor(readonly error: AppError) {
@@ -39,6 +41,7 @@ export const createInvoiceRepository = (
           },
           invoices: createInvoiceRepository(tx),
           numbers: createKsefNumberRepository(tx),
+          crossBorder: { decisions: createOrderVatDecisionRepository(tx), settings: createTenantRepository(tx) },
           listInvoiceRecords: async (scopedTenantId) => {
             if (scopedTenantId !== tenantId) throw new Error('Invoice order lock tenant mismatch');
             return (await tx.select().from(invoices)
@@ -75,7 +78,7 @@ export const createInvoiceRepository = (
         });
         if (!result.ok) throw new InvoiceTransactionRejected(result.error);
         return result;
-      });
+      }, { isolationLevel: 'read committed' });
     } catch (cause) {
       if (cause instanceof InvoiceTransactionRejected) return err(cause.error);
       throw cause;

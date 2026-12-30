@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createApiClient } from '#core/client/index.js';
 import { type ImpersonationPrincipal, type TenantApiKeyScope } from '#core/domain/index.js';
+import { changeConsentDefinition } from '#core/server/testing/marketing-fakes.js';
 import { tenantDomainRepositoryStub } from '#core/server/testing/tenant-domain-fakes.js';
 import { createDirectoryFixture, directoryCtx, directoryValue } from '#adapters/db/marketing-contact-test-fixture.js';
 
@@ -107,9 +108,9 @@ describe('marketing directory HTTP routes', () => {
     directoryValue(await api.commitMarketingContactImport({ importId: queued.import.id, validationHash: queued.validationHash, attestation: { accepted: true, version: 'marketing-import-attestation/v1', locale: 'en', note: 'Synthetic directory import with authorization evidence.' } }));
     const definition = await fixture.deps.definitions.findById('directory-a', 'newsletter');
     if (definition === null) throw new Error('Expected definition');
-    await fixture.deps.definitions.update('directory-a', { ...definition, status: 'archived' });
+    await changeConsentDefinition(fixture.deps.definitions, 'directory-a', 'newsletter', { status: 'archived' });
     const failing = await app.request('/api/internal/marketing/imports/tick', { headers: { authorization: 'Bearer test-worker-secret' } });
-    await fixture.deps.definitions.update('directory-a', definition);
+    await changeConsentDefinition(fixture.deps.definitions, 'directory-a', 'newsletter', definition);
     expect(failing.status).toBe(400);
     expect(directoryValue(await api.getMarketingContactImport({ importId: wedged.import.id })).import).toMatchObject({ status: 'draft', lastError: 'Select an active optional marketing consent definition' });
     expect(directoryValue(await api.getMarketingContactImport({ importId: queued.import.id })).import.status).toBe('completed');

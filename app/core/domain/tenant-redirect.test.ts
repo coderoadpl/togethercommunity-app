@@ -11,7 +11,7 @@ import {
 } from './tenant-redirect.js';
 
 const spaRoutePaths = (): string[] => {
-  const source = readFileSync(join(process.cwd(), 'apps', 'web', 'src', 'main.tsx'), 'utf8');
+  const source = readFileSync(join(process.cwd(), 'apps', 'web', 'src', 'app-router.tsx'), 'utf8');
   const literals = [...source.matchAll(/path: '([^']+)'/g)].map(([, path]) => path ?? '');
   return [...literals, ...Object.values(MEMBER_ROUTE_PATHS), EMAIL_CHANGE_CONFIRM_PATH].filter((path) => path.startsWith('/'));
 };
@@ -55,11 +55,36 @@ describe('isReservedRedirectPath', () => {
     expect(isReservedRedirectPath('/course/javascript')).toBe(false);
   });
 
+  it.each(['shop', 'p', 'cart'])('reserves %s as a whole root, including normalised descendants', (root) => {
+    for (const path of [`/${root}`, `/${root}/`, `/${root}/old-product`, `/${root.toUpperCase()}//old-product/?ref=x#part`]) {
+      expect(isReservedRedirectPath(path)).toBe(true);
+    }
+    expect(isReservedRedirectPath(`/${root}-archive`)).toBe(false);
+  });
+
   it('reserves every top-level path the single-page app routes itself', () => {
     const paths = spaRoutePaths();
 
     expect(paths.length).toBeGreaterThan(15);
     expect(paths.filter((path) => !isReservedRedirectPath(path))).toEqual([]);
+  });
+});
+
+describe('redirect text the database refuses', () => {
+  const accepts = (input: object) => tenantRedirectCreateInputSchema.safeParse(input).success;
+
+  it.each([
+    ['a NUL character', 'a\0b', false],
+    ['an unpaired high surrogate', 'a\ud800b', false],
+    ['an unpaired low surrogate', 'a\udc00b', false],
+    ['a paired surrogate', 'a\u{1f600}b', true],
+  ])('handles %s in every text field', (_name, text, accepted) => {
+    const path = { kind: 'path', path: '/my' };
+    expect(accepts({ fromPath: `/${text}`, target: path })).toBe(accepted);
+    expect(accepts({ fromPath: '/printed', target: { kind: 'path', path: `/${text}` } })).toBe(accepted);
+    expect(accepts({ fromPath: '/printed', target: { kind: 'course', courseId: text } })).toBe(accepted);
+    expect(accepts({ fromPath: '/printed', target: { kind: 'lesson', courseId: text, lessonId: 'lesson' } })).toBe(accepted);
+    expect(accepts({ fromPath: '/printed', target: { kind: 'lesson', courseId: 'course', lessonId: text } })).toBe(accepted);
   });
 });
 

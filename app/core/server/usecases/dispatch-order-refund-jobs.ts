@@ -35,20 +35,20 @@ import type {
   RefundJobQueue,
   RefundJobUpdate,
   TenantAccessReader,
-  TenantDomainRepository,
   TenantRepository,
 } from '../ports.js';
-import { resolveTenantOrigin, type TenantUrlDeps } from '../tenant-url.js';
+import { surfaceUrl } from '../surface-links.js';
+import type { SurfaceOriginDeps } from '../surface-origin.js';
 import { tenantStaffRecipients } from './tenant-staff-recipients.js';
 
-export interface DispatchOrderRefundJobsDeps extends TenantUrlDeps {
+export interface DispatchOrderRefundJobsDeps {
+  surfaceOrigins: SurfaceOriginDeps;
   refundJobs: Pick<RefundJobQueue, 'claimDue' | 'release' | 'countDue'> & Partial<Pick<RefundJobQueue, 'staffRefundWaiting' | 'markCreateAttempt'>>;
   orderDetails: OrderDetailRepository;
   members?: Pick<MemberRepository, 'findById'>;
   payment: Pick<PaymentProvider, 'createRefund' | 'listRefunds'>;
   tenants: Pick<TenantRepository, 'findById' | 'findSettings'>;
   tenantAccess: Pick<TenantAccessReader, 'listStaffForTenant'>;
-  tenantDomains: Pick<TenantDomainRepository, 'listByTenant'>;
   clock: Clock;
   logger: { warn(message: string): void; error(message: string): void };
   dispatchEmail(): void;
@@ -403,14 +403,15 @@ const buyerNotice = async (
     deps.tenants.findSettings(job.tenantId),
     deps.members?.findById(job.tenantId, order.memberId) ?? null,
   ]);
-  const shopUrl = `${await resolveTenantOrigin(tenant, deps)}/`;
+  const shopUrl = await surfaceUrl(tenant, 'storefront', '/', deps.surfaceOrigins);
+  const memberUrl = await surfaceUrl(tenant, 'member', '/', deps.surfaceOrigins);
   const message = orderRefundIssuedEmail(resolveEmailLanguage(member?.language, settings?.defaultLanguage), {
     tenantName: tenant.name,
     orderId: job.orderId,
     amountCents: ownRefund.amountCents,
     currency: job.currency,
     shopUrl,
-    ...(settings === null ? {} : { branding: emailBrandingFrom(settings, shopUrl) }),
+    ...(settings === null ? {} : { branding: emailBrandingFrom(settings, memberUrl) }),
   });
   return {
     id: `order-refund-issued:${job.id}`,
@@ -429,7 +430,7 @@ const staffAlertEmails = async (job: RefundJob, order: OrderListItem | null, ale
   const tenant = await deps.tenants.findById(job.tenantId);
   if (tenant === null) return [];
   const recipients = await tenantStaffRecipients(job.tenantId, deps);
-  const orderUrl = `${await resolveTenantOrigin(tenant, deps)}/panel/sales/${encodeURIComponent(job.orderId)}`;
+  const orderUrl = await surfaceUrl(tenant, 'studio', `/panel/sales/${encodeURIComponent(job.orderId)}`, deps.surfaceOrigins);
   const now = deps.clock.nowIso();
   const alertId = (index: number) => `order-refund-alert:${job.id}:${alert}:${String(job.attempts)}:${String(index)}`;
   if (job.source === 'staff') {

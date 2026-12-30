@@ -1,11 +1,13 @@
 import pg from 'pg';
 import { sql } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import { buildSnapshot, type Product } from '#core/domain/index.js';
+import { buildSnapshot, ok, type Product } from '#core/domain/index.js';
 import type { EntityVersionRecord } from '#core/server/index.js';
 import { deleteLesson } from '#core/server/usecases/course-management.js';
 
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
+import { createCourseWriteTransaction } from './course-writes.js';
 import {
   createCourseRepository,
   createCourseModuleRepository,
@@ -19,6 +21,7 @@ import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 
 beforeAll(async () => {
   database = await createTestDatabase('together_course_archive', baseDatabaseUrl);
@@ -43,7 +46,9 @@ describe('course archive migration', () => {
     if (!snapshot.ok) throw new Error('Expected course snapshot');
     const version = { id: 'archive-version', entityKind: 'course' as const, entityId: existing.id, schemaVersion: snapshot.value.schemaVersion, payload: snapshot.value.payload, createdAt: now, createdBy: null };
     expect(await repository.setArchived('archive-tenant', existing.id, now, version)).toMatchObject({ kind: 'saved', course: { archivedAt: now } });
-    expect(await repository.update('archive-tenant', { ...existing, name: 'Updated course' })).toMatchObject({ archivedAt: now });
+    const renamed = await createCourseWriteTransaction(db).run('archive-tenant', { courseId: existing.id }, async (_locked, repositories) =>
+      ok(await repositories.courses.updateFields('archive-tenant', existing.id, { name: 'Updated course' })));
+    expect(renamed).toMatchObject({ ok: true, value: { name: 'Updated course', archivedAt: now } });
     expect(await repository.list('archive-tenant')).toMatchObject([{ id: 'course', archivedAt: now }]);
     expect(await repository.findByIds('archive-tenant', ['course'])).toHaveLength(1);
     expect(await repository.list('another-tenant')).toEqual([]);
@@ -77,6 +82,17 @@ const waitForCourseLock = async (client: pg.Client): Promise<void> => {
 };
 
 describe('course archive serialization', () => {
+  it('refuses to archive a course a product took up while it waited when the session default is repeatable read', async () => {
+    const version = await prepareCourse('sold-meanwhile');
+    expect(await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => createProductRepository(tx).create(tenantId, makeProduct('seller-meanwhile', 'sold-meanwhile')),
+      take: (db) => createCourseRepository(db).setArchived(tenantId, 'sold-meanwhile', now, version),
+    })).toEqual({ kind: 'referenced', productTitles: ['Product seller-meanwhile'] });
+    expect(await createCourseRepository(database.db).findById(tenantId, 'sold-meanwhile')).toMatchObject({ archivedAt: null });
+  });
+
   it('deletes lesson access items while preserving dangling course references', async () => {
     const { db } = database;
     const lessons = createCourseLessonRepository(db);
@@ -100,6 +116,7 @@ describe('course archive serialization', () => {
       memberId: null, image: null, memberDisplayName: null, memberBannedAt: null,
       memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: false,
     } }, { id: lessonId }, {
+      courseWrites: createCourseWriteTransaction(db),
       courses: createCourseRepository(db),
       modules: createCourseModuleRepository(db),
       lessons,

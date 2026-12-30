@@ -117,14 +117,18 @@ const slotView = (config: ShipxConfigSnapshot, environment: ShipxEnvironment): S
   return { organizationId: maskedRow(organizationId), token: maskedRow(token), configured: organizationId !== null && token !== null };
 };
 
-const settingsView = (config: ShipxConfigSnapshot): ShipxSettingsView => ({
-  source: config.source,
-  sender: config.sender,
-  lockerSendingMethod: config.lockerSendingMethod,
-  courierSendingMethod: config.courierSendingMethod,
-  sandbox: slotView(config, 'sandbox'),
-  production: slotView(config, 'production'),
-});
+const settingsView = (config: ShipxConfigSnapshot): ShipxSettingsView => {
+  const usable = config.source !== 'organization' || config.organizationStatus === 'active';
+  const emptySlot = { organizationId: null, token: null, configured: false };
+  return {
+    source: config.source,
+    sender: usable ? config.sender : null,
+    lockerSendingMethod: config.lockerSendingMethod,
+    courierSendingMethod: config.courierSendingMethod,
+    sandbox: usable ? slotView(config, 'sandbox') : emptySlot,
+    production: usable ? slotView(config, 'production') : emptySlot,
+  };
+};
 
 export const getShipxSettings = async (
   ctx: Ctx,
@@ -212,7 +216,6 @@ const webhookSecretOf = (
 const shipxWebhookUrl = async (
   tenantId: string,
   environment: ShipxEnvironment,
-  origin: string,
   rotate: boolean,
   deps: ShipxWebhookSettingsDeps,
 ): Promise<Result<{ url: string | null }, AppError>> => {
@@ -231,7 +234,7 @@ const shipxWebhookUrl = async (
   } else if (current?.hash !== hash) {
     return ok({ url: null });
   }
-  return ok({ url: `${origin}/api/webhooks/shipx/${token}` });
+  return ok({ url: `${await deps.webhookOrigin(tenantId)}/api/webhooks/shipx/${token}` });
 };
 
 export const readShipxWebhook = async (
@@ -241,7 +244,7 @@ export const readShipxWebhook = async (
   deps: ShipxWebhookSettingsDeps,
 ): Promise<Result<{ url: string | null }, AppError>> => {
   const owner = await verifyTenantOwner(ctx, browser, deps, authorizeTenant(ctx, 'tenant:secret:write'));
-  return owner.ok ? shipxWebhookUrl(owner.value.tenantId, environment, owner.value.origin, false, deps) : owner;
+  return owner.ok ? shipxWebhookUrl(owner.value.tenantId, environment, false, deps) : owner;
 };
 
 export const rotateShipxWebhook = async (
@@ -251,11 +254,12 @@ export const rotateShipxWebhook = async (
   deps: ShipxWebhookSettingsDeps,
 ): Promise<Result<{ url: string | null }, AppError>> => {
   const owner = await verifyTenantOwner(ctx, browser, deps, authorizeTenant(ctx, 'tenant:secret:write'));
-  return owner.ok ? shipxWebhookUrl(owner.value.tenantId, environment, owner.value.origin, true, deps) : owner;
+  return owner.ok ? shipxWebhookUrl(owner.value.tenantId, environment, true, deps) : owner;
 };
 
 export type ShipxWebhookSettingsDeps = Pick<ShipxConfigDeps, 'shipxConfig' | 'secretCrypto'> & {
-  origin(tenantId: string): Promise<string>;
+  studioOrigin(tenantId: string): Promise<string>;
+  webhookOrigin(tenantId: string): Promise<string>;
   tracking: ShipmentTrackingRepository;
   signer: { fingerprint(value: string): string };
   hashCapability: (capability: string) => string;

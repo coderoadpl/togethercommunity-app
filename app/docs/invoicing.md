@@ -6,13 +6,23 @@ Together can also submit FA(3) invoices directly to KSeF 2.0. Direct KSeF uses T
 
 ## Currency limitation
 
-Checkout and order ledgers retain the selected currency, but the current invoice
-paths do not issue non-PLN orders automatically. iFirma rejects an order whose
-ledger currency is not PLN in `adapters/invoicing/ifirma.ts`, and the KSeF path
-rejects it in `core/server/usecases/invoices.ts` before generating the FA(3)
-summary, whose currency schema is PLN in `core/domain/fa3.ts`. Staff should
-therefore treat an EUR or USD invoice request as requiring handling outside these
-automatic paths; this feature does not convert amounts or change tax handling.
+Checkout and order ledgers retain the selected currency. iFirma rejects an order
+whose ledger currency is not PLN in `adapters/invoicing/ifirma.ts`. The KSeF
+path issues a non-PLN invoice when cross-border handling applies: the invoice
+keeps the order currency and states VAT in PLN at the NBP rate described in
+[Cross-border VAT rules](cross-border-vat.md). With handling off, the KSeF path
+rejects a new non-PLN order unless a stored decision or a continuing choice
+keeps it on the decision path. The deemed-choice exception is limited to
+potentially qualifying consumer sales to another member state or an unknown
+place; it does not enable foreign-currency invoices for domestic, non-EU or
+Polish-NIP or VIES-confirmed business orders while handling is off. An unverified
+EU VAT id does not by itself establish that exception; uncertain evidence goes
+through the decision path. Those confirmed exclusions keep the previous
+behavior. A potentially binding OSS election reservation holds new qualifying
+invoices until it resolves. Requesting an existing non-failed invoice returns
+it without taking a new VAT decision; an automatic retry also leaves that
+invoice and its decision unchanged. Preview still gates the decision even when
+an invoice exists.
 
 ## Connect iFirma
 
@@ -25,7 +35,7 @@ automatic paths; this feature does not convert amounts or change tax handling.
 7. In **Settings → Sales and invoicing → Automatic invoices**, select 5%, 8%, or 23% VAT, or select VAT exemption and provide its legal basis.
 8. Complete a paid live-mode order with billing data, open it in **Sales**, and select **Issue invoice**. iFirma does not support test-mode orders.
 
-If the connection test reports rejected credentials, verify the login, confirm that the saved key is the `faktura` key, and generate a replacement key in iFirma if necessary. A validation error means iFirma accepted authentication but rejected the account configuration or document data. An unavailable error indicates a network or iFirma technical failure and can be retried.
+If the connection test reports rejected credentials, verify the login, confirm that the saved key is the `faktura` key, and generate a replacement key in iFirma if necessary. A validation error means iFirma accepted authentication but rejected the account configuration or document data. An unavailable error from the connection test, a status refresh, or a PDF download indicates a network or iFirma technical failure and can be retried. If **Issue invoice** reports that iFirma may already have created the invoice, do not retry it; follow [An invoice iFirma may have created](#an-invoice-ifirma-may-have-created).
 
 ## What Together sends
 
@@ -33,9 +43,36 @@ Together creates a paid domestic VAT invoice in PLN for a Polish billing address
 
 Naming decision (2026-10-08): single-product invoice positions also use the stored order-line name. New orders capture that name at purchase; pre-existing orders received the product title current when migration `0136_order_lines.sql` backfilled them. Renaming a product afterward does not change the position name on an invoice requested later. This deliberately changes the previous behavior, which used the current product title at invoice issuance, and keeps invoice names consistent with the order ledger.
 
-iFirma assigns the fiscal number. Together persists the iFirma identifier immediately after creation, then reads the document back by that identifier. A retry resumes from the stored identifier and never creates a second fiscal document. If the create request loses its response before an identifier can be stored, Together blocks automatic retry and directs staff to reconcile the document in iFirma first. PDF downloads are fetched by Together with the tenant credentials and streamed to the authenticated staff browser.
+iFirma assigns the fiscal number. The sale date Together sends is the Warsaw calendar date of the time the order records as paid, or of order creation if no paid time is recorded, and the issue date is the Warsaw calendar date of the create request. Together persists the iFirma identifier immediately after creation, then reads the document back by that identifier. A retry with a stored iFirma identifier reads the existing document without creating another. Together does not retry an ambiguous creation outcome without an identifier; see [An invoice iFirma may have created](#an-invoice-ifirma-may-have-created). PDF downloads are fetched by Together with the tenant credentials and streamed to the authenticated staff browser.
 
 iFirma requires query parameters to be excluded from the URL used to calculate its HMAC authentication header. The adapter follows the [official authentication-header specification](https://api.ifirma.pl/naglowek-autoryzacji/).
+
+### An invoice iFirma may have created
+
+Together sends the create request once: it follows no redirect, and the request is not repeated on a new connection. The creation counts as unknown when that request gets:
+
+- no answer, an answer that is cut off, or an answer that starts as a JSON object but is not valid JSON;
+- an answer that does not confirm the creation but carries a document identifier, whatever its HTTP status or code;
+- an answer in which a field named `Kod` or `Identyfikator` is repeated, stands anywhere but directly inside the top-level `response` object, or is spelled with other upper or lower case, whatever its HTTP status; or an answer that is not a JSON object or array and contains one of these names in quotation marks. Text inside a JSON value does not count;
+- code 0 with an error status or without an identifier, or code 100, with any HTTP status. The [iFirma code list](https://api.ifirma.pl/faq/) describes code 100 only as a technical problem, so it does not show that no document exists;
+- a code that is not a number, or an undocumented code outside HTTP 4xx;
+- HTTP 408, any HTTP 5xx, a redirect, or an unreadable success answer, unless it carries a documented refusal code.
+
+The invoice is then stored as failed with `provider_create_uncertain`, and neither **Issue invoice** nor automatic issuance sends it again.
+
+Without an identifier, a documented refusal code (101, 102, 200, 201, 202, 400, 401, 402, 403, 499, or 500) is a definite refusal with any HTTP status, including 408 and 5xx. So is any other HTTP 4xx answer, such as 401 or 429, that matches no case above. Together recognizes a cut-off answer by its declared length, by chunked encoding, or by a JSON object that does not end, so a cut before the first readable byte, or inside an answer that is not a JSON object, can go unnoticed: an empty HTTP 4xx answer without a declared length, except 407 and 408, counts as a refusal. The check for an unknown creation does not block a refused invoice. Correct the cause and select **Issue invoice** again; the existing VAT and eligibility checks still apply.
+
+Check the iFirma account that issued the invoice and match the sale to exactly one document. Buyer, amount, and date alone do not identify a document, especially for generic retail buyers, and an immediate search without a result does not prove that a timed-out creation failed.
+
+- If the document exists, it is the invoice for this order. Together cannot attach it to the order, so its number, status, and PDF stay available only in iFirma.
+- If the result is not conclusive, do not issue another invoice. Ask iFirma first.
+- If it is confirmed that no document was created, Together still cannot release the order for another attempt. Only then issue the invoice directly in iFirma, using the paid order ledger as the amount source.
+
+Whichever way it is resolved, the order keeps its failed invoice in Together. Tell the accountant how it was resolved, because the consumer sales summary below does not know the result.
+
+### Failed iFirma invoices from earlier versions
+
+A failed iFirma invoice without a stored identifier that an earlier version stored may stand for a document that iFirma created, and the stored error value does not prove otherwise. Check every such invoice in iFirma before issuing it again and before using the [consumer sales summary](#uninvoiced-consumer-sales-summary) totals. Together blocks another attempt only if the order's latest failed invoice stores `integration_unavailable` or `provider_create_uncertain`, and of these invoices the summary leaves out only those with `provider_create_uncertain`.
 
 ## Automatic issuance
 
@@ -44,7 +81,7 @@ Automatic issuance is off by default. The owner can enable it under **Settings �
 - **B2B only** issues an invoice only when the paid order billing snapshot contains a NIP. Paid B2C orders are recorded as skipped.
 - **All orders** also issues a B2C invoice when no NIP is present. If the checkout had no billing snapshot, Together sends an individual retail-buyer record without a NIP.
 
-Automatic issuance runs outside the payment-webhook response path after payment fulfillment. Provider requests time out after eight seconds. An iFirma failure never rolls back the purchase, payment, or access grant. The failed invoice projection and lifecycle event remain available for diagnosis and retry. Subscription renewal orders carry the original billing snapshot and are eligible for the same automatic or staff-triggered issuance flow.
+Automatic issuance runs outside the payment-webhook response path after payment fulfillment. Provider requests time out after eight seconds. An iFirma failure never rolls back the purchase, payment, or access grant. The failed invoice projection and lifecycle event remain available for diagnosis, and staff can select **Issue invoice** again unless iFirma may already have created the invoice; the existing VAT and eligibility checks still apply. Subscription renewal orders carry the original billing snapshot and are eligible for the same automatic or staff-triggered issuance flow.
 
 ## B2C invoices on request
 
@@ -54,17 +91,25 @@ If the paid order has no billing snapshot, Together cannot add or edit one after
 
 ## Uninvoiced consumer sales summary
 
-On the Studio Orders page, open **Export** → **Consumer sales without invoice (WEW)**, choose a month, and select **Load month**. No month is selected or loaded by default. It groups stored order lines by 5%, 8%, 23%, and exempt VAT rates and shows distinct order counts, line counts, net, VAT, and gross in integer cents. Totals count a mixed-rate order once. As for invoice positions, the paid product amount is allocated using cumulative rounding over stored product gross totals minus recorded line discounts, never below zero, with shipping kept at its original gross amount; without line discounts the original proportional allocation is unchanged. Each allocated gross amount is split into net and VAT at its stored rate. This includes partial and 100% coupon discounts and reconciles gross to the amount paid; current prices and tax settings are never used.
+On the Studio Orders page, open **Export** → **Consumer sales without invoice (WEW)**, choose the previous month, the current month or a custom inclusive range in `Europe/Warsaw`, and select **Load month** (**Load range** for a custom range). No period is selected or loaded by default. It groups stored order lines by 5%, 8%, 23%, and exempt VAT rates and shows distinct order counts, line counts, net, VAT, and gross in integer cents. Totals count a mixed-rate order once. As for invoice positions, the paid product amount is allocated using the existing cumulative rounding behavior over stored product gross totals minus recorded line discounts, never below zero, with shipping kept at its original gross amount; without line discounts the original proportional allocation is unchanged. Each allocated gross amount is split into net and VAT at its stored rate. This includes partial and 100% coupon discounts; current prices and tax settings are never used. An order whose allocated lines do not add up to the amount paid, such as a shipping line above the payment, is kept out of the totals and listed for manual handling. See [Uninvoiced consumer sales](consumer-sales.md) for the complete output and refund rules.
 
-Selection is scoped to the workspace: live paid orders only, with neither full nor partial refunds, no NIP in the immutable billing snapshot (an absent snapshot also qualifies), and no issued, in-flight, accepted, or ambiguous invoice. Invoice rows in `requested`, `queued`, `submitting`, `processing`, `issued`, `delivered`, or `conflict` status exclude the order, including accepted KSeF invoices awaiting UPO and KSeF 440 conflicts. A failed invoice also excludes the order if it has `provider_create_uncertain`, a stored issue timestamp, an iFirma provider invoice ID, or a KSeF number (including the original number). A skipped invoice event, an absent invoice, or a definitive failure without that evidence does not exclude the order. The inclusive calendar-day range uses the order's `createdAt` date in the workspace timezone. There is no configurable workspace timezone; this summary uses `Europe/Warsaw`, the existing Studio sales-link timezone constant. Test-mode orders are excluded, as in the orders export.
+Selection is scoped to the workspace: live paid, partially refunded, or refunded orders, with no NIP in the immutable billing snapshot (an absent snapshot also qualifies), no explicit invoice request, no issued or otherwise excluded invoice, no zero-value order, and no test-mode order. Invoice rows in `requested`, `queued`, `submitting`, `processing`, `issued`, `delivered`, or `conflict` status exclude the order, including accepted KSeF invoices awaiting UPO and KSeF 440 conflicts. A failed invoice also excludes the order if it has `provider_create_uncertain`, a stored issue timestamp, an iFirma provider invoice ID, or a KSeF number (including the original number). A skipped invoice event, an absent invoice, or a definitive failure without that evidence does not exclude the order. The sale period uses the order's sale time as a `Europe/Warsaw` calendar date: its payment time (`paidAt`), falling back to its creation time (`createdAt`), exposed as the date source, for an order paid before payment times were recorded. A sale whose payment failed in one month and succeeded in a later month therefore appears once, in the month of payment. Refunds reduce the period containing the refund ledger record's `createdAt`. An order with a stored [cross-border VAT decision](cross-border-vat.md#how-together-applies-the-rules) that is not entirely domestic, including a `manual` or `pending` one, or that establishes a business buyer through VIES (row B3, taxed in Poland), is listed separately as a cross-border order in every refund state, because it is not a domestic consumer sale. Otherwise, orders in a foreign currency or with a stored billing country outside Poland are listed separately and never converted into PLN totals. Each selected order is in the totals or in exactly one of these separate lists, never both. The orders and their cross-border flag are read in one database statement, so a decision stored while the summary runs moves an order from one place to the other but never drops it from both or lists it twice. Refunds made at the payment provider without a platform refund record cannot be dated; their orders are listed for reconciliation with the payment provider.
+
+Before using the totals, check the [failed iFirma invoices from earlier versions](#failed-ifirma-invoices-from-earlier-versions).
 
 The summary is input for the accountant's collective **internal document (WEW)** and is not itself a tax document. It is computed live. An invoice issued later on request removes that order from subsequent summary runs, including a re-run of the original sales month; it does not move the sale into the invoice month. A tax ID restored by the [repair of older checkout billing](#repair-older-checkout-billing) has the same effect: the order leaves every later run, including a re-run of a month that was already exported. Export once per month after the applicable on-request window, or keep the exported file as the record used for bookkeeping. Invoices handled directly outside Together must be reconciled by the accountant because this summary sees only invoice rows recorded in Together.
 
-**Download CSV** exports one row per rate and a `TOTAL` row, then a second section with included order numbers (order IDs), Warsaw calendar dates, allocated paid gross amounts, and JSON rate breakdowns. The file records the range, timezone, currency, counts, and integer-cent amounts. JSON also includes the list of included order IDs. If eligible orders have missing lines or unresolved stored VAT rates, the summary returns a validation error identifying the orders; it does not guess a rate or omit them. A period containing multiple currencies also returns a validation error rather than summing different currencies. A positive payment with zero stored line gross cannot be allocated and is also rejected.
+**Download CSV** exports seven labelled sections: summary rows per VAT rate and a `TOTAL` row with order IDs; detail rows for each sale or refund line; refunds needing manual allocation; orders in a foreign currency or billed outside Poland; orders with a cross-border VAT decision, with the gross paid in the period less refunds recorded in it; refunds to reconcile with the payment provider; and orders needing manual handling. The file records the range, timezone, currency, generated timestamp, counts, and integer-cent amounts. JSON contains the same sections. If eligible orders have missing lines or unresolved stored VAT rates, invalid refund records, or a positive payment with zero stored line gross, the summary returns a validation error whose details carry the reason and the order IDs, and Studio shows both; it does not guess a rate or omit the orders.
 
 **Known historical VAT gap:** single-product checkouts that inherit workspace VAT can store a null line rate. Although the subscription lifecycle supplies no lines, migration 0136's insert trigger captures a single product line; that migration also backfills older orders. Both copy the product VAT rate, which can be null when it inherits the workspace default. Explicit product rates therefore work for subscriptions, but unresolved rates or missing lines on any eligible order block the entire period: the Studio card and CSV cannot provide that month’s summary. Orders contain no historical workspace VAT-setting snapshot, and backfilled product rates reflect migration time rather than a verified payment-time snapshot. Current settings and product VAT can differ from those at payment, and an uninvoiced order need not have a frozen invoice treatment. No fallback has been selected: reliable historical VAT data or an explicit owner decision about fallback treatment is required before blocked periods can be summarized.
 
-The endpoint is `GET /api/orders/consumer-sales-summary?from=YYYY-MM-DD&to=YYYY-MM-DD`; `format=csv` returns a downloadable CSV. Both formats require `order:export`. CLI parity:
+The endpoint is `GET /api/orders/consumer-sales-summary?from=YYYY-MM-DD&to=YYYY-MM-DD`; `format=csv` returns a downloadable CSV. Both formats require `order:export`.
+
+Add `reportVersion=3` to every direct request for the current report, which adds the separate `crossBorderOrders` exclusion list. The Studio and the CLI send `3` and require `x-consumer-sales-version` of at least `3` for both JSON and CSV. This server accepts whole-number versions from `2` through `1000`. For `2` it returns the version 2 JSON shape and CSV sections, omitting the cross-border list and section and naming version `2` in the header, only when that list is empty; otherwise it refuses with `503` and reason `report_version_unavailable`, so a release 2 client cannot silently lose exclusions. For `3` or later it returns its own version `3`. The version header is present on successful reports only. A request without the parameter keeps the previous compatibility rule: plain sales alone are allowed, but refunds, foreign-currency orders, orders excluded because of the billing country, cross-border exclusions, manual handling or negative amounts cause the same refusal because an old client cannot show them. Direct callers must add the version parameter to resolve that refusal. Release 2 accepts later requested version numbers up to `1000` but answers with version `2`; a version `3` client therefore refuses both its JSON and CSV until the server update finishes, even for an empty period. A server predating negotiation ignores the parameter and sends no header. Update guidance appears only when the header is missing or too low, or when the server refuses with `report_version_unavailable`; malformed data under a sufficient version remains an ordinary contract error.
+
+During a rollout or rollback, servers with report version 2 and report version 3 answer side by side. A version 2 server does not read stored cross-border VAT decisions and can include those orders in domestic totals. After a rollout, once every server answers with version 3, repeat any report generated during that window. After a rollback to version 2, repeating does not correct the totals: do not use reports for periods with cross-border orders until version 3 serves again, or reconcile those orders separately.
+
+CLI parity:
 
 ```bash
 pnpm --silent run cli --json --tenant acme orders consumer-sales-summary --from 2026-09-01 --to 2026-09-30
@@ -76,6 +121,8 @@ pnpm --silent run cli --tenant acme orders consumer-sales-summary --from 2026-09
 In **Sales**, open the paid order and select **Complete invoice data** if the business buyer's billing details are incomplete. An owner or admin with `invoice:write` can save a complete name and Polish address through `POST /api/orders/:orderId/billing-details`. The order must already have a NIP, and that NIP cannot change. Use a postal code in `NN-NNN` format. Saving is allowed before any invoice record exists, while the sole record is a held KSeF invoice with no number or frozen XML, or when the sole record is a failed iFirma invoice with `billing_details_incomplete`, no provider invoice ID, and no invoice number.
 
 Only Together's billing check before contacting iFirma records `billing_details_incomplete`. A failed invoice with `validation` remains ineligible, since iFirma itself can return that error. If billing is still incomplete and the only invoice record is an older iFirma `validation` failure without a provider invoice ID or invoice number, select **Issue invoice** to recheck billing without contacting iFirma while the workspace still uses iFirma; if Together can determine the order's current VAT treatment, it must match the treatment saved on the last invoice request. A VAT conflict leaves the record ineligible for correction; after a switch to KSeF, the retry returns the failed iFirma record unchanged if KSeF submission is available.
+
+An unfinished cross-border VAT reservation (pending with no cause and a zero threshold amount) does not by itself refuse an otherwise eligible correction. The order lock serializes the correction with completion of the VAT decision, and a lookup based on the earlier billing must retry. A final VAT decision or a pending outcome with a known cause still refuses correction.
 
 The correction is stored separately without changing what the buyer supplied at payment. Use **Correct invoice data** to replace a saved correction while it is still eligible. Saving does not issue the invoice; the normal issue or send action uses the corrected data. Each save, including replacements, records the actor, time, order, changed fields and redacted before/after field state in the invoice audit trail. The audit event does not copy names, addresses or the NIP. The correction and audit event commit together, and frozen XML is never regenerated.
 

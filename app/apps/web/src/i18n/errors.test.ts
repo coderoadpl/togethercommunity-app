@@ -28,6 +28,19 @@ describe.each([['en', en], ['pl', pl]] as const)('DNS messages in %s', (_languag
 });
 
 describe('localizeError', () => {
+  it.each([en, pl])('names an unavailable coupon product in the panel language', (t) => {
+    expect(localizePanelError({ appError: { code: 'not_found', message: 'Product not found' } }, t)).toBe(t.student.productNotFound);
+  });
+
+  it.each([en, pl])('explains checkout consent refusals in the panel language', (t) => {
+    expect(localizePanelError({ appError: { code: 'validation', details: { reason: 'checkout_consent_not_found' } } }, t)).toBe(t.errors.checkoutConsentNotFound);
+  });
+
+  it.each([en, pl])('explains key name refusals in the panel language', (t) => {
+    expect(localizePanelError({ appError: { code: 'validation', details: { reason: 'api_key_name_reserved' } } }, t)).toBe(t.errors.apiKeyNameReserved);
+    expect(localizePanelError({ appError: { code: 'validation', details: { reason: 'api_key_name_in_use' } } }, t)).toBe(t.errors.apiKeyNameInUse);
+  });
+
   it('keeps the generic panel message for draft refusal reasons and error codes', () => {
     const otherReason = { appError: { code: 'validation', details: { productDraftRefusal: 'orders' } } };
     const otherCode = { appError: { code: 'internal', details: { productDraftRefusal: 'orders' } } };
@@ -140,6 +153,12 @@ describe('localizeError', () => {
     expect(localizeInvoiceError(refused, en)).toBe(en.sales.invoiceOrderCancelledOutOfStock);
     expect(localizeInvoiceError(refused, pl)).toBe(pl.sales.invoiceOrderCancelledOutOfStock);
     expect(localizeInvoiceError({ appError: { code: 'conflict' } }, en)).toBe(localizePanelError({ appError: { code: 'conflict' } }, en));
+  });
+
+  it.each(['integration_unavailable', 'validation'])('directs staff to iFirma when a %s error leaves the invoice creation unknown', (code) => {
+    const refused = { appError: { code, message: 'raw backend string', details: { invoiceRefusal: 'provider_create_uncertain' } } };
+    expect(localizeInvoiceError(refused, en)).toBe(en.sales.invoiceProviderCreateUncertain);
+    expect(localizeInvoiceError(refused, pl)).toBe(pl.sales.invoiceProviderCreateUncertain);
   });
 
   it('leaves codes without a panel hint identical to the base message', () => {

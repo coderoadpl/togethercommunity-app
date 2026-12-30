@@ -39,6 +39,13 @@ describe('error taxonomy mappings', () => {
     expect(EXIT_CODE_BY_ERROR_CODE.feed_cursor_reset).toBe(30);
   });
 
+  it('maps the cross-border VAT failures to their status and exit codes', () => {
+    expect(HTTP_STATUS_BY_ERROR_CODE.exchange_rate_unavailable).toBe(503);
+    expect(EXIT_CODE_BY_ERROR_CODE.exchange_rate_unavailable).toBe(43);
+    expect(HTTP_STATUS_BY_ERROR_CODE.cross_border_manual_handling).toBe(422);
+    expect(EXIT_CODE_BY_ERROR_CODE.cross_border_manual_handling).toBe(44);
+  });
+
   it('maps a mismatched erasure key to 412 and exit 41', () => {
     expect(HTTP_STATUS_BY_ERROR_CODE.erasure_key_mismatch).toBe(412);
     expect(EXIT_CODE_BY_ERROR_CODE.erasure_key_mismatch).toBe(41);

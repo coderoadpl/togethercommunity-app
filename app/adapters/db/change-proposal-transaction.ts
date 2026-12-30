@@ -12,6 +12,7 @@ import { boundedAdvisoryLock, lockWaitMs } from './bounded-advisory-lock.js';
 import {
   boundStatementTime,
   changeProposalBounds,
+  changeProposalTransactionLock,
   ranOutOfTime,
   type ChangeProposalBoundOptions,
   type ChangeProposalBounds,
@@ -129,7 +130,7 @@ const rollingBackErrors = async <T>(
         tx.rollback();
       }
       return result;
-    });
+    }, { isolationLevel: 'read committed' });
   } catch (cause) {
     if (settled !== null) return settled;
     throw cause;
@@ -182,7 +183,7 @@ export const createChangeProposalTransaction = (
         if (groupId !== null && !await boundedAdvisoryLock(tx, `change-proposal-group-dry-run:${tenantId}:${groupId}`, waits)) {
           return err(changeProposalsBusy());
         }
-        if (!await boundedAdvisoryLock(tx, `change-proposal-transaction:${tenantId}`, waits)) return err(changeProposalsBusy());
+        if (!await boundedAdvisoryLock(tx, changeProposalTransactionLock(tenantId), waits)) return err(changeProposalsBusy());
         await boundStatementTime(tx, rollBackAlways ? bounds.dryRunStatementMs : bounds.approvalStatementMs);
         return operation(scopeOver(tx, scopedBounds, secretResolverOver, effects, () => open));
       }, rollBackAlways).finally(() => { open = false; });

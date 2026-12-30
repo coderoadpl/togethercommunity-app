@@ -13,7 +13,8 @@ export type FurgonetkaTrackingJob = {
   binding: FurgonetkaTrackingBinding;
 };
 
-type FurgonetkaWebhookRecord = FurgonetkaTrackingBinding & { nonce: string | null; hash: string | null };
+export type FurgonetkaWebhookVersion = FurgonetkaTrackingBinding & { nonce: string | null };
+type FurgonetkaWebhookRecord = FurgonetkaWebhookVersion & { hash: string | null };
 type FurgonetkaWebhookReadResult = 'inherited' | FurgonetkaWebhookRecord | null;
 type FurgonetkaWebhookRotateResult = 'rotated' | 'conflict' | 'inherited';
 
@@ -21,11 +22,11 @@ type FurgonetkaNotification = { providerEventId: string; rawStatus: string; occu
 
 export interface FurgonetkaTrackingRepository {
   readWebhook(tenantId: string, slot: FurgonetkaSlot): Promise<FurgonetkaWebhookReadResult>;
-  rotateWebhook(tenantId: string, binding: FurgonetkaTrackingBinding, nonce: string, hash: string): Promise<FurgonetkaWebhookRotateResult>;
+  rotateWebhook(tenantId: string, current: FurgonetkaWebhookVersion, nonce: string, hash: string): Promise<FurgonetkaWebhookRotateResult>;
   readOrganizationWebhook?(organizationId: string, slot: FurgonetkaSlot): Promise<FurgonetkaWebhookRecord | null>;
   rotateOrganizationWebhook?(
     organizationId: string,
-    binding: FurgonetkaTrackingBinding,
+    current: FurgonetkaWebhookVersion,
     nonce: string,
     hash: string,
     audit?: Omit<OrganizationAuditEvent, 'organizationId'>,

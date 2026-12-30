@@ -196,12 +196,16 @@ const courseStructure: CourseStructureWithAccess = {
       name: 'Basics',
       accessStatus: 'fully-accessible',
       completionStatus: 'partially-completed',
+      lessonCount: 1,
+      previewLessonCount: 0,
       chapters: [
         {
           id: 'ch1',
           name: 'Start',
           accessStatus: 'fully-accessible',
           completionStatus: 'partially-completed',
+          lessonCount: 1,
+          previewLessonCount: 0,
           lessons: [
             {
               contentId: 'ct1',

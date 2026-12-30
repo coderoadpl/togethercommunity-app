@@ -27,7 +27,7 @@ export const createOrderDeliveryRepository = (db: Db): OrderDeliveryRepository =
       await tx.update(orders).set({ shipping: corrected.value }).where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId)));
       const updated = await createOrderRepository(tx).findById(tenantId, orderId);
       return updated === null ? err(notFound('Order was not found')) : ok({ order: updated });
-    });
+    }, { isolationLevel: 'read committed' });
     return result;
   },
 });

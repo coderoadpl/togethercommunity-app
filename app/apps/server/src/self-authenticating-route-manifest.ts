@@ -1,5 +1,7 @@
 import type { RouterRoute } from 'hono/types';
 
+import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
+
 import { API_PATHS, PURCHASE_SMOKE_ROUTES, SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_PROPOSAL_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
 import type { Capability } from '#core/domain/index.js';
 
@@ -11,6 +13,10 @@ type SelfAuthenticatingRouteManifestEntry = {
 };
 
 export const SELF_AUTHENTICATING_ROUTE_MANIFEST: readonly SelfAuthenticatingRouteManifestEntry[] = [
+  { path: OAUTH2_ROUTES.token.path, methods: ['POST'], mechanism: 'OAuth client credential' },
+  { path: OAUTH2_ROUTES.userinfo.path, methods: ['GET', 'POST'], mechanism: 'OAuth access token' },
+  { path: OAUTH2_ROUTES.consentRequest.path, methods: ['GET'], mechanism: 'OAuth consent cookie session' },
+  { path: OAUTH2_ROUTES.consentDecision.path, methods: ['POST'], mechanism: 'OAuth consent cookie session' },
   { path: API_PATHS.operatorTenantProvision, methods: ['POST'], mechanism: 'Operator secret', capability: 'tenant:provision' },
   { path: API_PATHS.operatorErasureBackfill, methods: ['POST'], mechanism: 'Operator secret', capability: 'erasure:backfill' },
   { path: API_PATHS.operatorTenantReadiness, methods: ['GET'], mechanism: 'Operator secret', capability: 'tenant:readiness' },

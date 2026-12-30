@@ -10,6 +10,7 @@ import { actions } from '../../api.js';
 import { SectionCard, StatusView } from '../../components/layout/index.js';
 import { RichTextContent } from '../../components/ui/RichTextContent.js';
 import { localizeError, useLanguage, useTranslations, type Messages } from '../../i18n/index.js';
+import { useCheckoutLink } from './checkout-link.js';
 import { formatDate } from '../../lib/format.js';
 import { useRedirectToLogin } from './use-login-redirect.js';
 import { CourseRow } from './CourseCards.js';
@@ -55,6 +56,7 @@ const InactiveAccess = ({ product }: {
 }) => {
   const t = useTranslations();
   const { language } = useLanguage();
+  const renewal = useCheckoutLink()(product.id);
   if (product.grantStatus === 'upcoming') {
     return (
       <StatusView
@@ -69,14 +71,14 @@ const InactiveAccess = ({ product }: {
       state={{
         kind: 'empty',
         title: t.student.productAccessExpired({ date: formatDate(product.grantExpiresAt ?? product.grantStartsAt, language) }),
-        ...(product.purchasable
+        ...(product.purchasable && renewal !== null
           ? {
             action: (
               <Button
                 variant="contained"
                 size="small"
                 component={Link}
-                to={`/checkout/${encodeURIComponent(product.id)}`}
+                to={renewal}
                 data-testid={`renew-${product.id}`}
               >
                 {t.student.renewAccess}

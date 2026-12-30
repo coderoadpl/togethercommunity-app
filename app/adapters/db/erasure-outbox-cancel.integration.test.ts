@@ -250,8 +250,8 @@ it('cancels a send whose dispatch fails after erasure instead of scheduling a re
   const { tenantId, memberId, row } = await setup('failed-after-erasure');
   const { db } = database;
   await db.insert(emailOutbox).values([
-    { ...row, status: 'sending', attempts: 1, nextAttemptAt: deletedAt },
-    { ...row, id: 'ownerless-after-erasure', ownerMemberId: null, status: 'sending', attempts: 1, nextAttemptAt: deletedAt },
+    { ...row, status: 'sending', attempts: 0, nextAttemptAt: deletedAt },
+    { ...row, id: 'ownerless-after-erasure', ownerMemberId: null, status: 'sending', attempts: 0, nextAttemptAt: deletedAt },
   ]);
   await erase(tenantId, memberId);
   await markFailed(row.id, 1, `Mailbox ${row.to} rejected the message`);
@@ -270,7 +270,7 @@ it('cancels a send whose dispatch fails after erasure instead of scheduling a re
 
 it('keeps scheduling retries for a failed send whose owner is not erased', async () => {
   const { row } = await setup('failed-live-owner');
-  await database.db.insert(emailOutbox).values({ ...row, status: 'sending', attempts: 1, nextAttemptAt: deletedAt });
+  await database.db.insert(emailOutbox).values({ ...row, status: 'sending', attempts: 0, nextAttemptAt: deletedAt });
   expect(await markFailed(row.id, 1)).toBe(false);
 
   expect(await send(row.id)).toMatchObject({ status: 'failed', attempts: 1, lastErrorCode: 'unavailable' });
@@ -309,7 +309,7 @@ it('applies the erasure exclusions when the dispatcher recovers interrupted send
 
 it('keeps an exempt send of an erased owner retryable without storing the provider error text', async () => {
   const { tenantId, memberId, row } = await setup('failed-exempt-marked');
-  await database.db.insert(emailOutbox).values({ ...row, to: supportEmail, status: 'sending', attempts: 1, nextAttemptAt: deletedAt });
+  await database.db.insert(emailOutbox).values({ ...row, to: supportEmail, status: 'sending', attempts: 0, nextAttemptAt: deletedAt });
   await erase(tenantId, memberId);
   expect(await markFailed(row.id, 1, `Mailbox ${row.to} rejected the message`)).toBe(true);
 
@@ -330,9 +330,23 @@ it('keeps the cancellation when a recovered send settles late with a failure', a
   expect(await markFailed(row.id, 2, `Mailbox ${row.to} rejected the message`)).toBe(true);
 
   expect(await send(row.id)).toMatchObject({ ...terminal, transport: null, payload: { ...payload, subject: payload.kind } });
-  const [failed] = await database.db.select().from(emailEvents).where(eq(emailEvents.id, `${row.id}:failed:2`));
-  expect(failed?.meta).toMatchObject({ error: '[erased]' });
-  expect(JSON.stringify(failed?.meta)).not.toContain(row.to);
+  expect((await database.db.select().from(emailEvents).where(eq(emailEvents.refId, row.id))).map((event) => event.type)).toEqual(['skipped']);
   expect(await skippedEvents(tenantId, row.id)).toHaveLength(1);
   expect(await claim(5)).not.toContain(row.id);
+});
+
+it('cancels a provider-deferred queued send above the attempt cap without restoring it', async () => {
+  const { tenantId, memberId, row } = await setup('provider-deferred');
+  await database.db.insert(emailOutbox).values({ ...row, attempts: 8, cleanThroughAttempt: 8 });
+  const repo = createEmailOutboxRepository(database.db);
+  expect(await repo.claimBatch({ now: queuedAt, limit: 100, attemptsCap: 5, runId: 'provider-worker' }))
+    .toMatchObject({ ok: true, value: expect.arrayContaining([expect.objectContaining({ id: row.id, attempts: 8 })]) });
+  expect((await repo.markFailed({ id: row.id, attempts: 9, nextAttemptAt: '2026-11-28T02:00:00.000Z', failedAt: queuedAt,
+    error: 'Daily message quota exceeded.', errorCode: 'rate_limited', transport: 'tenant-ses', runId: 'provider-worker', retryable: true, cleanThroughAttempt: 9 })).ok).toBe(true);
+  expect(await send(row.id)).toMatchObject({ status: 'queued', attempts: 9, cleanThroughAttempt: 9 });
+  expect(await erase(tenantId, memberId)).toMatchObject({ alreadyDeleted: false });
+  expect(await send(row.id)).toMatchObject(terminal);
+  expect(await repo.hasPendingForTenant?.(tenantId)).toBe(false);
+  expect(await claim(20)).not.toContain(row.id);
+  expect(await skippedEvents(tenantId, row.id)).toHaveLength(1);
 });

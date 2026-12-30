@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { tenantSettingsSchema, updateProductInputSchema } from '#core/domain/index.js';
+import { ok, tenantSettingsSchema, updateProductInputSchema } from '#core/domain/index.js';
 import { diffManifestProduct, productMetadata, productVatConvergenceError, shopManifestProductSchema } from '#core/domain/shop-manifest.js';
 
 import type {
@@ -17,7 +17,7 @@ import type {
 
 import type { EntityVersionRecord, ProductMetadataRepository, ProductRepository } from '../ports.js';
 import { PRODUCT_ACCESS_KEY_REFUSAL } from './product-access-items.js';
-import { createProduct, listProducts, publishProduct, unpublishProduct, updateProduct } from './products.js';
+import { createProduct, listProducts, publishProduct, unpublishProduct, updateProduct, type ProductPublicationDeps } from './products.js';
 
 const identity = (tenantId: string | null, staffRole: StaffRole | null): Identity => ({
   userId: 'u1',
@@ -55,20 +55,23 @@ const fakeRepo = (initial: Product[] = []) => {
       store.push(product);
       return 'created';
     },
-    update: async (tenantId, product, version) => {
-      const index = store.findIndex((candidate) => candidate.tenantId === tenantId && candidate.id === product.id);
+    update: async (tenantId, id, decide) => {
+      const index = store.findIndex((candidate) => candidate.tenantId === tenantId && candidate.id === id);
       const current = store[index];
       if (current === undefined) return null;
-      const saved = { ...current, ...product };
+      const decided = decide(current);
+      if (!decided.ok) return decided;
+      const saved = { ...current, ...decided.value.product };
       store[index] = saved;
-      entityVersions.push(version);
-      return saved;
+      entityVersions.push(decided.value.version);
+      return ok(saved);
     },
     updateAccessItems: async (tenantId, id, accessItems) => {
       const product = store.find((p) => p.tenantId === tenantId && p.id === id);
       if (!product) return null;
-      if (accessItems !== null) product.accessItems = accessItems;
-      return product;
+      const decided = typeof accessItems === 'function' ? accessItems(product) : accessItems;
+      if (decided !== null) product.accessItems = decided;
+      return ok(product);
     },
     setPublished: async (tenantId, id, published) => {
       const product = store.find((p) => p.tenantId === tenantId && p.id === id);
@@ -172,24 +175,29 @@ const gatedSpace = (productId: string): Space => ({
 });
 
 const publicationDeps = (
-  repo: ProductRepository,
-  activePrices: ProductPrice[] = [price('p1')],
-  readyDownloads: ProductDownloadAsset[] = [],
+  { repo, store }: Pick<ReturnType<typeof fakeRepo>, 'repo' | 'store'>,
+  prices: ProductPrice[] = [price('p1')],
+  downloads: ProductDownloadAsset[] = [],
   spaces: Space[] = [],
-) => ({
-  products: repo,
-  prices: {
-    listActiveByProducts: async (tenantId: string, productIds: string[]) =>
-      activePrices.filter((candidate) =>
-        candidate.tenantId === tenantId && productIds.includes(candidate.productId) && candidate.active),
-  },
-  downloadAssets: {
-    listReadyByProduct: async (tenantId: string, productId: string) =>
-      readyDownloads.filter((candidate) =>
-        candidate.tenantId === tenantId && candidate.productId === productId && candidate.status === 'ready'),
-  },
-  spaces: {
-    list: async (tenantId: string) => spaces.filter((candidate) => candidate.tenantId === tenantId),
+): ProductPublicationDeps => ({
+  products: {
+    bumpContentVersion: repo.bumpContentVersion,
+    publish: async (tenantId, id, decide) => {
+      const index = store.findIndex((candidate) => candidate.tenantId === tenantId && candidate.id === id);
+      const current = store[index];
+      if (current === undefined) return null;
+      const decided = decide({
+        product: current,
+        activePrices: prices.filter((candidate) => candidate.tenantId === tenantId && candidate.productId === id && candidate.active && candidate.imported !== true),
+        readyDownloads: downloads.filter((candidate) => candidate.tenantId === tenantId && candidate.productId === id && candidate.status === 'ready'),
+        spaces: spaces.filter((candidate) => candidate.tenantId === tenantId && candidate.archivedAt === null),
+      });
+      if (!decided.ok) return decided;
+      if (decided.value === 'keep') return ok({ product: current, changed: false });
+      const saved = { ...current, published: true };
+      store[index] = saved;
+      return ok({ product: saved, changed: true });
+    },
   },
 });
 
@@ -352,8 +360,8 @@ describe('products use-cases', () => {
   });
 
   it('publishes a physical product with an active price and no access delivery', async () => {
-    const { repo } = fakeRepo([{ ...draft('p1', 't-acme'), type: 'physical', vatRate: 5 }]);
-    expect(await publishProduct({ identity: identity('t-acme', 'owner') }, { id: 'p1' }, publicationDeps(repo))).toMatchObject({ ok: true, value: { published: true } });
+    const { repo, store } = fakeRepo([{ ...draft('p1', 't-acme'), type: 'physical', vatRate: 5 }]);
+    expect(await publishProduct({ identity: identity('t-acme', 'owner') }, { id: 'p1' }, publicationDeps({ repo, store }))).toMatchObject({ ok: true, value: { published: true } });
   });
 
   it('lists only the tenant in ctx for staff', async () => {
@@ -475,7 +483,7 @@ describe('products use-cases', () => {
     const result = await publishProduct(
       { identity: identity('t-acme', 'owner') },
       { id: 'p1' },
-      publicationDeps(repo),
+      publicationDeps({ repo, store }),
     );
     expect(result).toMatchObject({ ok: true, value: { id: 'p1', published: true } });
     expect(store[0]?.published).toBe(true);
@@ -483,22 +491,22 @@ describe('products use-cases', () => {
   });
 
   it('treats publishing an already-published product as a no-op success', async () => {
-    const { repo, versions } = fakeRepo([draft('p1', 't-acme', true)]);
+    const { repo, store, versions } = fakeRepo([draft('p1', 't-acme', true)]);
     const result = await publishProduct(
       { identity: identity('t-acme', 'owner') },
       { id: 'p1' },
-      publicationDeps(repo, []),
+      publicationDeps({ repo, store }, []),
     );
     expect(result).toMatchObject({ ok: true, value: { id: 'p1', published: true } });
     expect(versions.has('t-acme')).toBe(false);
   });
 
   it('returns not_found when publishing an unknown product', async () => {
-    const { repo } = fakeRepo();
+    const { repo, store } = fakeRepo();
     const result = await publishProduct(
       { identity: identity('t-acme', 'owner') },
       { id: 'ghost' },
-      publicationDeps(repo),
+      publicationDeps({ repo, store }),
     );
     expect(result).toMatchObject({ ok: false, error: { code: 'not_found' } });
   });
@@ -508,7 +516,7 @@ describe('products use-cases', () => {
     expect(await publishProduct(
       { identity: identity('t-acme', 'owner') },
       { id: 'p1' },
-      publicationDeps(noDelivery.repo),
+      publicationDeps(noDelivery),
     )).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining('delivery mechanism') } });
 
     const withAccess: Product = {
@@ -519,18 +527,18 @@ describe('products use-cases', () => {
     expect(await publishProduct(
       { identity: identity('t-acme', 'owner') },
       { id: 'p1' },
-      publicationDeps(noPrice.repo, []),
+      publicationDeps(noPrice, []),
     )).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining('active price') } });
   });
 
   it('publishes a digital product with a ready download and no course access items', async () => {
     const product: Product = { ...draft('p1', 't-acme'), type: 'digital_download' };
-    const { repo } = fakeRepo([product]);
+    const { repo, store } = fakeRepo([product]);
 
     expect(await publishProduct(
       { identity: identity('t-acme', 'owner') },
       { id: 'p1' },
-      publicationDeps(repo, [price('p1')], [download('p1')]),
+      publicationDeps({ repo, store }, [price('p1')], [download('p1')]),
     )).toMatchObject({ ok: true, value: { id: 'p1', published: true } });
   });
 
@@ -541,12 +549,12 @@ describe('products use-cases', () => {
       kind: 'recurring',
       interval: 'month',
     };
-    const { repo } = fakeRepo([product]);
+    const { repo, store } = fakeRepo([product]);
 
     expect(await publishProduct(
       { identity: identity('t-acme', 'owner') },
       { id: 'p1' },
-      publicationDeps(repo, [recurringPrice], [], [gatedSpace('p1')]),
+      publicationDeps({ repo, store }, [recurringPrice], [], [gatedSpace('p1')]),
     )).toMatchObject({ ok: true, value: { id: 'p1', published: true } });
   });
 

@@ -119,6 +119,7 @@ const seedPurchaseFixtures = async (
     })
     .onConflictDoNothing();
 
+  options.nextIso();
   await db
     .insert(productPrices)
     .values({
@@ -130,7 +131,7 @@ const seedPurchaseFixtures = async (
       amountCents: SMOKE_PURCHASE_PRODUCT.priceCents,
       currency: SMOKE_PURCHASE_PRODUCT.currency,
       active: true,
-      createdAt: options.nextIso(),
+      createdAt: options.relativeIso(0),
     })
     .onConflictDoNothing();
 
@@ -307,6 +308,7 @@ export const applySmokeTenantSeed = async (
       set: { published: sql`excluded.published`, accessItems: sql`excluded.access_items` },
     });
 
+  options.nextIso();
   await db
     .insert(productPrices)
     .values({
@@ -318,7 +320,7 @@ export const applySmokeTenantSeed = async (
       amountCents: 9900,
       currency: 'PLN',
       active: true,
-      createdAt: options.nextIso(),
+      createdAt: options.relativeIso(0),
     })
     .onConflictDoNothing();
 

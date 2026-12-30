@@ -12,6 +12,7 @@ import { z } from 'zod';
 import {
   AUTH_POLICY,
   BETTER_AUTH_MAGIC_LINK_PATH,
+  BETTER_AUTH_SESSION_PATH,
   BETTER_AUTH_SIGN_OUT_PATH,
   BETTER_AUTH_TWO_FACTOR_TOTP_PATH,
 } from '#adapters/auth/create-auth.js';
@@ -24,8 +25,9 @@ import {
   AUTH_PASSKEY_REGISTRATION_PATH,
 } from '#adapters/auth/e2e-http.js';
 import { uniqueTestDatabaseName } from '#adapters/db/test-database-name.js';
-import { API_PATHS } from '#core/contract/index.js';
-import { SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_MEMBER_EMAIL } from '#core/domain/index.js';
+import { API_PATHS, API_ROUTES } from '#core/contract/index.js';
+import { CART_MAX_LINES, CART_MAX_UNITS, DEMO_SEED_PASSWORD, SMOKE_TENANT_COURSE_PRODUCT_ID, SMOKE_TENANT_COURSE_TITLE, SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_MEMBER_EMAIL } from '#core/domain/index.js';
+import { storedStorefrontCart, STOREFRONT_CART_HANDOFF_STORAGE_KEY, STOREFRONT_CART_STORAGE_KEY } from '#core/domain/storefront-cart-lines.js';
 
 import {
   bootServer,
@@ -36,9 +38,12 @@ import {
   run,
   tsxBin,
 } from './server-harness.js';
+import { openFakeCheckout, runBuyerJourney } from './buyer-journey-e2e.js';
+import { withCheckoutPage } from './checkout-e2e-helpers.js';
 import { assertSafeE2eDatabaseReset, resolveE2eDatabaseUrl } from './e2e-config.js';
 import { GOOGLE_FAKE_SERVER_ENTRY, createGoogleSigner, googleFakeEnv } from './google-fake.js';
 import { requestMagicLink, signInWithPassword } from './login-flow.js';
+import { webhookSignatureHeader } from './purchase-e2e-provider.js';
 import { prepareWelcomePurchases, restrictBrowserToLocalRequests, runWelcomePurchases } from './purchase-welcome-e2e.js';
 
 const viteBin = join(rootDir, 'node_modules/.bin/vite');
@@ -83,6 +88,11 @@ const devMagicLinkSchema = z.object({
 });
 
 const authErrorSchema = z.object({ code: z.string() });
+
+const originRefusalSchema = z.object({
+  ok: z.literal(false),
+  error: z.object({ code: z.literal('forbidden'), message: z.literal('Request origin is not allowed') }),
+});
 
 const devEmailSchema = z.object({
   ok: z.literal(true),
@@ -138,22 +148,42 @@ const dropDatabase = async (adminUrl: string): Promise<void> => {
   }
 };
 
+const approveManualDomain = async (client: pg.Client, domain: string): Promise<void> => {
+  await client.query(
+    `WITH approved AS (
+       UPDATE tenant_domains SET verified = true, verified_at = date_trunc('milliseconds', now())
+       WHERE domain = $1 AND kind = 'custom' AND provider = 'manual' AND verified = false
+       RETURNING id, tenant_id, verified_at
+     ), assigned AS (
+       INSERT INTO surface_assignments (tenant_id, role, domain_id, updated_at)
+       SELECT tenant_id, 'main', id, verified_at FROM approved
+       WHERE NOT EXISTS (
+         SELECT 1 FROM tenant_domains other
+         WHERE other.tenant_id = approved.tenant_id AND other.kind = 'custom' AND other.verified AND other.id <> approved.id
+       )
+       ON CONFLICT (tenant_id, role) DO NOTHING
+       RETURNING tenant_id, domain_id, updated_at
+     )
+     INSERT INTO surface_assignment_events (id, tenant_id, role, previous_domain_id, new_domain_id, actor_user_id, at)
+     SELECT 'manual-approval:' || domain_id || ':main', tenant_id, 'main', NULL, domain_id, NULL, updated_at FROM assigned`,
+    [domain],
+  );
+};
+
 const attachCustomDomain = async (databaseUrl: string): Promise<void> => {
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
   try {
-    await client.query(
-      `INSERT INTO tenant_domains (id, tenant_id, domain, kind, verified)
-       VALUES ($1, $2, $3, 'custom', true)
-       ON CONFLICT (domain) DO UPDATE SET verified = true`,
+    for (const [id, tenantId, domain] of [
       ['domain-acme-custom', 'tenant-acme', CUSTOM_HOST],
-    );
-    await client.query(
-      `INSERT INTO tenant_domains (id, tenant_id, domain, kind, verified)
-       VALUES ($1, $2, $3, 'custom', true)
-       ON CONFLICT (domain) DO UPDATE SET verified = true`,
       ['domain-studio-custom', 'tenant-studio', STUDIO_CUSTOM_HOST],
-    );
+    ] as const) {
+      await client.query(
+        `INSERT INTO tenant_domains (id, tenant_id, domain, kind) VALUES ($1, $2, $3, 'custom') ON CONFLICT (domain) DO NOTHING`,
+        [id, tenantId, domain],
+      );
+      await approveManualDomain(client, domain);
+    }
   } finally {
     await client.end();
   }
@@ -319,6 +349,32 @@ const runCustomHostSignIn = async (customBaseUrl: string, tenantBaseUrl: string)
   }
 };
 
+const runMemberLessonVisit = async (browser: Browser, tenantBaseUrl: string, foreignOrigin: URL): Promise<void> => {
+  const context = await browser.newContext();
+  await restrictBrowserToLocalRequests(context);
+  const page = await context.newPage();
+  await page.goto(`${tenantBaseUrl}/login`, { waitUntil: 'networkidle' });
+  await signInWithPassword(page, SMOKE_TENANT_MEMBER_EMAIL, DEMO_SEED_PASSWORD);
+  await page.waitForURL(`${tenantBaseUrl}/start`);
+  const home = meSchema.parse(parseJson((await fetchInPage(page, API_PATHS.me)).body)).data;
+  assert(home.email === SMOKE_TENANT_MEMBER_EMAIL && home.tenant?.memberId === 'member-acme-smoke', 'Expected the enrolled Acme member');
+  const lesson = (id: string) => fetchInPage(page, API_PATHS.studentLesson.replace(':lessonId', id));
+  const own = await lesson('lesson-acme-intro');
+  assert(own.status === 200, 'The enrolled member could not open the Acme lesson');
+  z.object({ data: z.object({ authenticated: z.literal(true), lesson: z.object({ id: z.literal('lesson-acme-intro') }) }) }).parse(parseJson(own.body));
+
+  await page.goto(foreignOrigin.href, { waitUntil: 'networkidle' });
+  await page.getByTestId('foreign-tenant-notice').waitFor({ state: 'visible' });
+  assert(new URL(page.url()).origin === foreignOrigin.origin, 'Expected the Studio community host');
+  const foreign = await lesson('lesson-js-functions-1');
+  const visitor = await fetchInPage(page, API_PATHS.me);
+  assert(visitor.status === 200, 'The visiting member was signed out during the lesson request');
+  z.object({ data: z.object({ email: z.literal(home.email), tenantAccess: z.literal('none'), tenant: z.null() }) }).parse(parseJson(visitor.body));
+  assert(foreign.status === 401, `Expected a locked Studio lesson for the signed-in Acme member, got HTTP ${foreign.status}`);
+  console.log('custom-domain-e2e: signed-in Acme member reads the Acme lesson but not the Studio lesson OK');
+  await context.close();
+};
+
 const runCrossTenantVisitor = async (tenantBaseUrl: string): Promise<void> => {
   const browser = await launchBrowser();
   try {
@@ -359,6 +415,7 @@ const runCrossTenantVisitor = async (tenantBaseUrl: string): Promise<void> => {
     assert(signedOutMe.status() === 401, `header sign-out left foreign-host /api/me answering HTTP ${signedOutMe.status()}`);
     console.log('custom-domain-e2e: shared session falls back to a foreign-tenant visitor OK');
     await context.close();
+    await runMemberLessonVisit(browser, tenantBaseUrl, foreignOrigin);
   } finally {
     await browser.close();
   }
@@ -814,10 +871,7 @@ const verifyDomainRow = async (databaseUrl: string, domain: string): Promise<voi
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
   try {
-    await client.query(
-      'UPDATE tenant_domains SET verified = true, verified_at = now() WHERE domain = $1',
-      [domain],
-    );
+    await approveManualDomain(client, domain);
   } finally {
     await client.end();
   }
@@ -983,6 +1037,853 @@ const runActiveDomainRemoval = async (customBaseUrl: string, tenantBaseUrl: stri
   }
 };
 
+const SURFACE_HOSTS = {
+  studio: `team.acme.${PLATFORM_BASE_DOMAIN}`,
+  storefront: `store.acme.${PLATFORM_BASE_DOMAIN}`,
+  checkout: `pay.acme.${PLATFORM_BASE_DOMAIN}`,
+} as const;
+
+const RECOVERY_HOSTS = {
+  studio: `team.acme.${PLATFORM_BASE_DOMAIN}`,
+  member: 'learn.acme-academy.localhost',
+} as const;
+
+const writeSurfaceDomains = async (databaseUrl: string, hosts: Readonly<Record<string, string>>, present: boolean): Promise<void> => {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  await client.connect();
+  try {
+    for (const [surface, domain] of Object.entries(hosts)) {
+      await client.query(
+        present
+          ? `INSERT INTO tenant_domains (id, tenant_id, domain, kind, verified, verified_at)
+             VALUES ($1, 'tenant-acme', $2, 'custom', true, now())`
+          : 'DELETE FROM tenant_domains WHERE id = $1 AND domain = $2',
+        [`domain-acme-surface-${surface}`, domain],
+      );
+    }
+  } finally {
+    await client.end();
+  }
+};
+
+const fetchInPage = (page: Page, path: string, body?: unknown) =>
+  page.evaluate(async ({ path: target, body: payload }) => {
+    const response = await fetch(target, payload === undefined
+      ? { credentials: 'same-origin' }
+      : {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+    return { status: response.status, body: await response.text() };
+  }, { path, body });
+
+const assertAnonymousOnPublicHost = async (
+  connectUrl: string,
+  host: string,
+  cookiePair: string,
+): Promise<void> => {
+  const unknownGet = await requestWithHost(connectUrl, '/api/zz-unregistered', host);
+  const unknownPost = await requestWithHost(connectUrl, '/api/zz-unregistered', host, { method: 'POST' });
+  assert(unknownGet.status === 404 && unknownPost.status === 404, `an unknown API path did not answer 404 on ${host}`);
+  const origin = `http://${host}`;
+  const probes = [
+    { path: BETTER_AUTH_SESSION_PATH, method: 'GET', unknown: unknownGet },
+    { path: API_PATHS.me, method: 'GET', unknown: unknownGet },
+    { path: AUTH_EMAIL_SIGN_IN_PATH, method: 'POST', unknown: unknownPost },
+  ] as const;
+  for (const probe of probes) {
+    const response = await requestWithHost(connectUrl, probe.path, host, {
+      method: probe.method,
+      headers: probe.method === 'POST'
+        ? { cookie: cookiePair, origin, 'content-type': 'application/json' }
+        : { cookie: cookiePair },
+      ...(probe.method === 'POST'
+        ? { body: JSON.stringify({ email: SMOKE_TENANT_CREATOR_EMAIL, password: CREATOR_PASSWORD }) }
+        : {}),
+    });
+    assert(
+      response.status === 404 && response.body === probe.unknown.body,
+      `${probe.method} ${probe.path} on ${host} did not answer like an unknown route: HTTP ${response.status} ${response.body}`,
+    );
+    assert(setCookieValues(response.headers).length === 0, `${probe.path} on ${host} set a cookie`);
+  }
+  const withSession = await requestWithHost(connectUrl, API_PATHS.publicSurfaces, host, { headers: { cookie: cookiePair } });
+  const anonymous = await requestWithHost(connectUrl, API_PATHS.publicSurfaces, host);
+  assert(
+    withSession.status === 200 && withSession.body === anonymous.body,
+    `the public surface map on ${host} changed with a Studio session: HTTP ${withSession.status} ${withSession.body}`,
+  );
+  assert(setCookieValues(withSession.headers).length === 0, `the public surface map on ${host} set a cookie`);
+};
+
+const assertStorefrontShell = async (
+  connectUrl: string,
+  input: { host: string; storefrontOrigin: string; checkoutOrigin: string; cookiePair: string },
+): Promise<void> => {
+  const origin = `http://${input.host}`;
+  const shell = await requestWithHost(connectUrl, '/', input.host, { headers: { cookie: input.cookiePair } });
+  assert(shell.status === 200, `the Storefront host did not serve the shop shell at / (HTTP ${shell.status}): ${shell.body}`);
+  assert(String(shell.headers['content-type']).startsWith('text/html'), `the shop shell was not HTML: ${String(shell.headers['content-type'])}`);
+  assert(shell.body.includes('data-testid="storefront-catalogue-list"'), `the shop shell did not render the catalogue page: ${shell.body}`);
+  assert(shell.body.includes(`">${SMOKE_TENANT_COURSE_TITLE}</a></h2>`), `the catalogue did not list the fixture product: ${shell.body}`);
+  const shopPath = await requestWithHost(connectUrl, '/shop?utm_source=e2e', input.host);
+  assert(shopPath.status === 302 && shopPath.headers.location === `${input.storefrontOrigin}/?utm_source=e2e`, `/shop did not redirect to the catalogue at / (HTTP ${shopPath.status}, ${String(shopPath.headers.location)})`);
+  assert(!/<script/i.test(shell.body), 'the shop shell contained a script');
+  assert(setCookieValues(shell.headers).length === 0, 'the shop shell set a cookie');
+  const policy = String(shell.headers['content-security-policy']).replace(/'nonce-[^']+'/g, "'nonce'");
+  const expectedPolicy = [
+    "default-src 'self'",
+    "script-src 'self' 'nonce'",
+    "style-src 'self' 'nonce'",
+    "img-src 'self'",
+    "font-src 'self'",
+    "connect-src 'self'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    `form-action 'self' ${input.checkoutOrigin}`,
+    "frame-ancestors 'none'",
+  ].join('; ');
+  assert(policy === expectedPolicy, `the shop shell policy was not the storefront policy: ${policy}`);
+  const canonicalLink = `<link rel="canonical" href="${input.storefrontOrigin}/">`;
+  assert(shell.body.includes(canonicalLink), `the shop shell did not name its canonical address: ${shell.body}`);
+  const loadedAddresses = [...shell.body.replace(canonicalLink, '').matchAll(/<(?!a\s)[a-z]+\s[^>]*?\b(?:src|srcset|href|action)="([^"]*)"/g)]
+    .map((match) => match[1] ?? '');
+  assert(loadedAddresses.includes('/brand.css'), 'the shop shell did not link its stylesheet');
+  for (const address of loadedAddresses) {
+    assert(new URL(address, origin).origin === origin, `the shop shell loads ${address} from outside ${origin}`);
+  }
+  const stylesheet = await requestWithHost(connectUrl, '/brand.css', input.host);
+  assert(stylesheet.status === 200 && String(stylesheet.headers['content-type']).startsWith('text/css'), `/brand.css did not answer with a stylesheet (HTTP ${stylesheet.status})`);
+  assert(stylesheet.body.includes('--brand-accent'), `/brand.css had no accent: ${stylesheet.body}`);
+  assert(setCookieValues(stylesheet.headers).length === 0, '/brand.css set a cookie');
+  const sitemap = await requestWithHost(connectUrl, '/sitemap.xml', input.host);
+  assert(sitemap.status === 200 && sitemap.body.includes(`<loc>${input.storefrontOrigin}/</loc>`), `the sitemap did not list the catalogue (HTTP ${sitemap.status}): ${sitemap.body}`);
+  assert(sitemap.body.includes(`<loc>${input.storefrontOrigin}/p/`), `the sitemap listed no product page: ${sitemap.body}`);
+  const robots = await requestWithHost(connectUrl, '/robots.txt', input.host);
+  assert(robots.body.includes(`Sitemap: ${input.storefrontOrigin}/sitemap.xml\n`), `the Storefront host did not point crawlers at its sitemap: ${robots.body}`);
+  const missing = await requestWithHost(connectUrl, '/p/zz-unknown', input.host);
+  assert(missing.status === 404 && missing.body.includes('data-testid="storefront-not-found"'), `an unknown shop path did not answer with the shop not-found page (HTTP ${missing.status})`);
+  assert(setCookieValues(missing.headers).length === 0, 'the shop not-found page set a cookie');
+};
+
+const VARIANT_PRODUCTS = [
+  { id: '5d8f1c52-7a34-4c0e-9b61-2f4a6d3e8c10', slug: 'e2e-print', title: 'E2E print A3', label: 'A3', amountCents: 4900, onHand: 5 },
+  { id: '6e9a2d63-8b45-4d1f-8c72-3a5b7e4f9d21', slug: 'e2e-print-large', title: 'E2E print A2', label: 'A2', amountCents: 5900, onHand: 4 },
+  { id: '7fab3e74-9c56-4e2a-9d83-4b6c8f5aae32', slug: 'e2e-print-framed', title: 'E2E print framed', label: 'Framed', amountCents: 9900, onHand: 0 },
+] as const;
+
+const writeVariantProducts = async (databaseUrl: string, present: boolean): Promise<void> => {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  await client.connect();
+  try {
+    for (const { id, slug, title, label, amountCents, onHand } of VARIANT_PRODUCTS) {
+      await client.query(`DELETE FROM products WHERE tenant_id = 'tenant-acme' AND id = $1`, [id]);
+      if (!present) continue;
+      await client.query(
+        `INSERT INTO products (id, tenant_id, type, slug, title, description, price_cents, currency, published, variant_group, variant_label, vat_rate, created_at)
+         VALUES ($1, 'tenant-acme', 'physical', $2, $3, '', $4, 'PLN', true, 'e2e-print', $5, '23', '2026-01-01T00:00:00.000Z')`,
+        [id, slug, title, amountCents, label],
+      );
+      await client.query(
+        `INSERT INTO product_prices (id, tenant_id, product_id, kind, amount_cents, currency, active, created_at)
+         VALUES ($1, 'tenant-acme', $2, 'one_time', $3, 'PLN', true, '2026-01-01T00:00:00.000Z')`,
+        [`price-${id}`, id, amountCents],
+      );
+      await client.query(`INSERT INTO product_stock (tenant_id, product_id, on_hand, updated_at) VALUES ('tenant-acme', $1, $2, now())`, [id, onHand]);
+    }
+  } finally {
+    await client.end();
+  }
+};
+
+const assertShownVariant = async (page: Page, expected: { slug: string; label: string; price: string; quantity: string | null }): Promise<void> => {
+  const { slug, label, price, quantity } = expected;
+  await page.locator('a[data-variant][aria-current="page"]').filter({ hasText: label }).waitFor({ state: 'visible', timeout: 20000 });
+  assert(new URL(page.url()).pathname === `/p/${slug}`, `the ${label} variant is shown at ${page.url()}`);
+  const shownPrice = (await page.getByTestId('storefront-product-price').innerText()).replace(/\s/gu, ' ');
+  assert(shownPrice === price, `the ${label} variant shows the price ${shownPrice}`);
+  const soldOut = await page.getByTestId('storefront-product-sold-out').isVisible();
+  const controls = await page.locator('main :is(form, input, button)').count();
+  assert(soldOut === (quantity === null) && (controls > 0) === (quantity !== null), `the ${label} variant shows the wrong purchase state`);
+  if (quantity === null) return;
+  const shownQuantity = await page.locator('input[name="quantity"]').inputValue();
+  assert(shownQuantity === quantity, `the ${label} variant shows the quantity ${shownQuantity}`);
+};
+
+const failOlderVariantRequest = async (page: Page, input: { olderPath: string; chooseOlder: () => Promise<void>; chooseNewer: () => Promise<void> }): Promise<void> => {
+  const isOlder = (url: URL) => url.pathname === input.olderPath;
+  let fail: () => void = () => undefined;
+  const newerShown = new Promise<void>((resolve) => { fail = resolve; });
+  let olderFailed = false;
+  await page.route(isOlder, async (route) => {
+    if (olderFailed) {
+      await route.fallback();
+      return;
+    }
+    await newerShown;
+    olderFailed = true;
+    await route.abort('aborted');
+  });
+  const [older] = await Promise.all([page.waitForRequest((request) => isOlder(new URL(request.url()))), input.chooseOlder()]);
+  await input.chooseNewer();
+  const failed = page.waitForEvent('requestfailed', (request) => request === older);
+  fail();
+  await failed;
+  await page.waitForLoadState('networkidle');
+};
+
+const STOREFRONT_ORIGIN = `https://${SURFACE_HOSTS.storefront}`;
+
+// The shop's pages belong to https on the default port, while this server listens over http on its own port.
+// Never call page.unroute() in such a context: Playwright then sends the page's requests in flight to the network and rejects the answer given here.
+const serveStorefrontOverHttps = async (context: BrowserContext, port: number): Promise<void> => {
+  await context.route(`${STOREFRONT_ORIGIN}/**`, async (route) => {
+    const { pathname, search } = new URL(route.request().url());
+    const response = await route.fetch({
+      url: `http://127.0.0.1:${port}${pathname}${search}`,
+      headers: { ...route.request().headers(), host: SURFACE_HOSTS.storefront },
+      maxRedirects: 0,
+    });
+    await route.fulfill({ response });
+  });
+};
+
+const runStorefrontVariantChoice = async (browser: Browser, input: { port: number; javaScriptEnabled: boolean }): Promise<void> => {
+  const { port, javaScriptEnabled } = input;
+  const context = await browser.newContext({ javaScriptEnabled });
+  await restrictBrowserToLocalRequests(context);
+  await serveStorefrontOverHttps(context, port);
+  const page = await context.newPage();
+  const problems: string[] = [];
+  page.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });
+  page.on('pageerror', (error) => problems.push(error.message));
+  let documentLoads = 0;
+  page.on('request', (request) => { if (request.isNavigationRequest()) documentLoads += 1; });
+  const variant = (label: string) => page.locator('a[data-variant]').filter({ hasText: label });
+
+  await page.goto(`${STOREFRONT_ORIGIN}/`, { waitUntil: 'networkidle' });
+  await page.getByRole('link', { name: 'E2E print A3' }).click();
+  await assertShownVariant(page, { slug: 'e2e-print', label: 'A3', price: 'PLN 49', quantity: '1' });
+  const loadsBefore = documentLoads;
+  if (javaScriptEnabled) await page.locator('input[name="quantity"]').fill('2');
+  else await page.goto(`${STOREFRONT_ORIGIN}/p/e2e-print?quantity=2`, { waitUntil: 'networkidle' });
+  const chooseLarge = async () => {
+    await variant('A2').click();
+    await assertShownVariant(page, { slug: 'e2e-print-large', label: 'A2', price: 'PLN 59', quantity: '2' });
+  };
+  if (javaScriptEnabled) {
+    await failOlderVariantRequest(page, { olderPath: '/p/e2e-print-framed', chooseOlder: () => variant('Framed').click(), chooseNewer: chooseLarge });
+    await assertShownVariant(page, { slug: 'e2e-print-large', label: 'A2', price: 'PLN 59', quantity: '2' });
+    assert(documentLoads === loadsBefore, 'a failed request for an earlier variant opened its page');
+  } else await chooseLarge();
+  assert(await page.title() === 'E2E print A2 · Acme Courses', `the variant left the title ${await page.title()}`);
+  await variant('Framed').click();
+  await assertShownVariant(page, { slug: 'e2e-print-framed', label: 'Framed', price: 'PLN 99', quantity: null });
+  await page.goBack();
+  await assertShownVariant(page, { slug: 'e2e-print-large', label: 'A2', price: 'PLN 59', quantity: '2' });
+  assert((documentLoads === loadsBefore) === javaScriptEnabled, `choosing variants loaded ${String(documentLoads - loadsBefore)} documents with scripts ${javaScriptEnabled ? 'on' : 'off'}`);
+  assert(problems.length === 0, `the product page reported: ${problems.join('; ')}`);
+
+  const handoff = page.waitForRequest((request) => new URL(request.url()).hostname === SURFACE_HOSTS.checkout, { timeout: 20000 });
+  await page.getByRole('button', { name: 'Buy now' }).click();
+  const checkout = new URL((await handoff).url());
+  assert(checkout.origin === `https://${SURFACE_HOSTS.checkout}`, `Buy now opened ${checkout.origin}`);
+  if (javaScriptEnabled) {
+    // The handoff names https on the default port; this server listens over http on its own port.
+    const checkoutPage = await context.newPage();
+    await checkoutPage.goto(`http://${SURFACE_HOSTS.checkout}:${port}${checkout.pathname}${checkout.search}`, { waitUntil: 'networkidle' });
+    const line = checkoutPage.getByTestId(`cart-line-${VARIANT_PRODUCTS[1].id}`);
+    await line.waitFor({ state: 'visible', timeout: 20000 });
+    const lineText = (await line.innerText()).replace(/\s+/gu, ' ');
+    assert(lineText.includes('E2E print A2'), `the checkout opened another product: ${lineText}`);
+    const total = (await checkoutPage.getByTestId('cart-summary-products').innerText()).replace(/\s+/gu, ' ');
+    assert(total.includes('118'), `the checkout did not take two pieces: ${total}`);
+    const back = await checkoutPage.getByRole('link', { name: en.checkout.backToShop }).first().getAttribute('href');
+    assert(back === `https://${SURFACE_HOSTS.storefront}/p/e2e-print-large`, `the checkout returns to ${String(back)}`);
+  }
+  await context.close();
+  console.log(`custom-domain-e2e: a variant is chosen and handed to the checkout with scripts ${javaScriptEnabled ? 'on' : 'off'} OK`);
+};
+
+const storedCartLines = (page: Page) => page.evaluate((key) => localStorage.getItem(key), STOREFRONT_CART_STORAGE_KEY);
+
+const runStorefrontCart = async (browser: Browser, port: number): Promise<void> => {
+  const shop = STOREFRONT_ORIGIN;
+  const [small, large] = VARIANT_PRODUCTS;
+  const context = await browser.newContext();
+  await restrictBrowserToLocalRequests(context);
+  await serveStorefrontOverHttps(context, port);
+  const page = await context.newPage();
+  const problems: string[] = [];
+  const elsewhere: string[] = [];
+  page.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });
+  page.on('pageerror', (error) => problems.push(error.message));
+  page.on('dialog', (dialog) => { problems.push(dialog.message()); void dialog.dismiss(); });
+  page.on('request', (request) => { if (new URL(request.url()).origin !== shop) elsewhere.push(request.url()); });
+  const notice = page.getByTestId('storefront-cart-notice');
+  const lines = page.getByTestId('storefront-cart-line');
+  const line = (title: string) => lines.filter({ hasText: title });
+  const checkout = page.getByTestId('storefront-cart-checkout');
+  const openCart = async (query = '') => {
+    await page.goto(`${shop}/cart${query}`, { waitUntil: 'networkidle' });
+    await page.getByTestId('storefront-cart').waitFor({ state: 'visible', timeout: 20000 });
+  };
+  const storedMarker = () => page.evaluate((key) => localStorage.getItem(key), STOREFRONT_CART_HANDOFF_STORAGE_KEY);
+  const storeMarker = (value: string) => page.evaluate(([key, stored]) => localStorage.setItem(key, stored), [STOREFRONT_CART_HANDOFF_STORAGE_KEY, value] as const);
+  const checkoutAddress = `https://${SURFACE_HOSTS.checkout}/**`;
+  await page.route(checkoutAddress, (route) => route.fulfill({ contentType: 'text/html', body: '<title>Checkout handoff</title>' }));
+  const goToCheckout = async (): Promise<URL> => {
+    await Promise.all([page.waitForURL(checkoutAddress, { timeout: 20000 }), checkout.click()]);
+    return new URL(page.url());
+  };
+  const assertCartKept = async (after: string) => {
+    await line(large.title).waitFor({ state: 'visible', timeout: 20000 });
+    assert(await lines.count() === 2, `${after} changed the cart`);
+    assert(await storedMarker() === null, `${after} left the checkout marker`);
+  };
+  const storeCart = (value: string) => page.evaluate(([key, stored]) => localStorage.setItem(key, stored), [STOREFRONT_CART_STORAGE_KEY, value] as const);
+  const addToCart = async (slug: string, quantity: number, answer: string) => {
+    await page.goto(`${shop}/p/${slug}`, { waitUntil: 'networkidle' });
+    await page.locator('input[name="quantity"]').fill(String(quantity));
+    await page.getByTestId('storefront-add-to-cart').click();
+    await notice.filter({ hasText: answer }).waitFor({ state: 'visible', timeout: 20000 });
+  };
+
+  await openCart();
+  await page.getByTestId('storefront-cart-empty').waitFor({ state: 'visible', timeout: 20000 });
+  await addToCart(small.slug, 2, 'Added to the cart.');
+  await addToCart(large.slug, 1, 'Added to the cart.');
+  await addToCart(small.slug, 4, 'You can have at most 5 of this product in the cart.');
+  await page.getByRole('link', { name: 'View cart' }).click();
+  await line(small.title).waitFor({ state: 'visible', timeout: 20000 });
+  assert(await lines.count() === 2, `the cart shows ${String(await lines.count())} products instead of 2`);
+  await line(small.title).locator('input').fill('3');
+  await line(small.title).locator('input').press('Enter');
+  await page.getByTestId('storefront-cart-total').filter({ hasText: /206/u }).waitFor({ state: 'visible', timeout: 20000 });
+  await page.reload({ waitUntil: 'networkidle' });
+  assert(await line(small.title).locator('input').inputValue() === '3', 'the changed quantity was not kept');
+
+  let answerRefresh = (): void => undefined;
+  const answerAllowed = new Promise<void>((resolve) => { answerRefresh = resolve; });
+  const isCartRefresh = (url: URL) => url.pathname === '/cart' && url.searchParams.has('lines');
+  await page.route(isCartRefresh, async (route) => {
+    await answerAllowed;
+    await route.fallback();
+  });
+  const quantityOf = (title: string) => line(title).locator('input');
+  await quantityOf(small.title).fill('2');
+  await quantityOf(large.title).click();
+  await quantityOf(large.title).press('ControlOrMeta+a');
+  await quantityOf(large.title).pressSequentially('2');
+  const refreshed = page.waitForResponse((response) => isCartRefresh(new URL(response.url())), { timeout: 20000 });
+  answerRefresh();
+  await (await refreshed).finished();
+  await page.waitForTimeout(300);
+  assert(await quantityOf(large.title).inputValue() === '2', 'the refreshed cart replaced a quantity the buyer was still typing');
+  await quantityOf(large.title).press('Tab');
+  await page.getByTestId('storefront-cart-total').filter({ hasText: /216/u }).waitFor({ state: 'visible', timeout: 20000 });
+  assert(await storedCartLines(page) === storedStorefrontCart([{ productId: small.id, quantity: 2 }, { productId: large.id, quantity: 2 }]), 'the cart lost one of two quick quantity changes');
+  await quantityOf(small.title).fill('3');
+  await quantityOf(small.title).press('Enter');
+  await quantityOf(large.title).fill('1');
+  await quantityOf(large.title).press('Enter');
+  await page.getByTestId('storefront-cart-total').filter({ hasText: /206/u }).waitFor({ state: 'visible', timeout: 20000 });
+  assert(problems.length === 0 && elsewhere.length === 0, `the cart reported: ${[...problems, ...elsewhere].join('; ')}`);
+
+  const opened = await goToCheckout();
+  const handoffIdOf = (address: URL) => new URL(address.searchParams.get('return') ?? '').searchParams.get('handoff') ?? '';
+  const returnAddress = `${shop}/cart?handoff=${handoffIdOf(opened)}`;
+  const expected = `https://${SURFACE_HOSTS.checkout}/checkout/cart/pay?${new URLSearchParams({ lines: `${small.id}.3~${large.id}.1`, return: returnAddress }).toString()}`;
+  assert(opened.toString() === expected, `the cart opened ${opened.toString()} instead of ${expected}`);
+  // The handoff names https on the default port; this server listens over http on its own port.
+  const checkoutPage = await context.newPage();
+  await checkoutPage.goto(`http://${SURFACE_HOSTS.checkout}:${port}${opened.pathname}${opened.search}`, { waitUntil: 'networkidle' });
+  for (const { id } of [small, large]) await checkoutPage.getByTestId(`cart-line-${id}`).waitFor({ state: 'visible', timeout: 20000 });
+  const back = await checkoutPage.getByRole('link', { name: en.checkout.backToShop }).first().getAttribute('href');
+  assert(back === returnAddress, `the checkout returns to ${String(back)}`);
+  await checkoutPage.close();
+  console.log('custom-domain-e2e: a cart of two products is changed, kept and handed to the checkout OK');
+
+  for (const query of ['', '?status=cancelled', '?status=pending']) {
+    await openCart(query);
+    await assertCartKept(`returning with "${query}"`);
+    await goToCheckout();
+  }
+  await openCart();
+  await checkout.dispatchEvent('auxclick', { button: 1 });
+  assert(await storedMarker() === await checkout.getAttribute('data-cart-handoff'), 'opening the checkout in a new tab stored no marker of it');
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await assertCartKept('returning through the browser history');
+  const earlierHandoffId = handoffIdOf(opened);
+  const laterHandoffId = handoffIdOf(await goToCheckout());
+  await openCart();
+  for (const marker of [null, 'true', JSON.stringify(earlierHandoffId), laterHandoffId]) {
+    if (marker !== null) await storeMarker(marker);
+    await openCart(`?handoff=${earlierHandoffId}&checkout_ref=e2e&status=paid`);
+    await assertCartKept(`a paid link with the stored marker ${String(marker)}`);
+    assert((await notice.innerText()).startsWith('If you have already paid'), `a paid link without a checkout says: ${await notice.innerText()}`);
+  }
+  await openCart(`?handoff=${handoffIdOf(await goToCheckout())}&checkout_ref=e2e&status=paid`);
+  await page.getByTestId('storefront-cart-empty').waitFor({ state: 'visible', timeout: 20000 });
+  assert((await notice.innerText()).startsWith('Thank you.'), `the paid return says: ${await notice.innerText()}`);
+  assert(page.url() === `${shop}/cart`, `the paid return left the address ${page.url()}`);
+  assert(await storedCartLines(page) === null, 'the paid cart was kept');
+  assert(await storedMarker() === null, 'the paid return left the checkout marker');
+  console.log('custom-domain-e2e: a paid return from the checkout empties the cart; a paid link alone and any other return keep it OK');
+
+  const otherOrigin = `http://${SURFACE_HOSTS.storefront}:${port}`;
+  await page.goto(`${otherOrigin}/p/${small.slug}?quantity=2`);
+  await page.waitForURL(`${shop}/p/${small.slug}?quantity=2`, { timeout: 20000 });
+  await page.getByTestId('storefront-add-to-cart').click();
+  await notice.filter({ hasText: 'Added to the cart.' }).waitFor({ state: 'visible', timeout: 20000 });
+  const { origins } = await context.storageState();
+  assert(origins.every(({ origin }) => origin === shop), `the shop stored a cart on ${origins.map(({ origin }) => origin).join(', ')}`);
+  console.log('custom-domain-e2e: a buyer at another address of the shop is moved to its stored address before a cart is kept OK');
+
+  const unknownLines = Array.from({ length: CART_MAX_LINES }, (_, index) => ({ productId: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`, quantity: 1 }));
+  await storeCart(storedStorefrontCart(unknownLines));
+  await addToCart(small.slug, 1, `A cart holds at most ${String(CART_MAX_LINES)} different products.`);
+  await storeCart(storedStorefrontCart([unknownLines[0], unknownLines[1]].flatMap((stored) => stored === undefined ? [] : [{ ...stored, quantity: 99 }])));
+  await addToCart(small.slug, 3, `A cart holds at most ${String(CART_MAX_UNITS)} items in total.`);
+  await storeCart(storedStorefrontCart([{ productId: small.id, quantity: 1 }, { productId: VARIANT_PRODUCTS[2].id, quantity: 1 }]));
+  await openCart();
+  await page.getByTestId('storefront-cart-blocked').waitFor({ state: 'visible', timeout: 20000 });
+  assert(await checkout.count() === 0, 'a cart with a sold-out product can be handed to the checkout');
+  await line(VARIANT_PRODUCTS[2].title).getByRole('button').click();
+  await checkout.waitFor({ state: 'visible', timeout: 20000 });
+  console.log('custom-domain-e2e: the cart limits hold and an unavailable product blocks the checkout until it is removed OK');
+
+  const markup = '"><img src=x onerror=alert(1)><script>alert(1)</script>';
+  await storeCart(JSON.stringify({ version: 1, return: 'https://example.com/', checkoutOrigin: 'https://example.com', lines: [
+    { productId: markup, quantity: 1 }, { productId: 'https://example.com/', quantity: 1 },
+    { productId: small.id, quantity: 1, title: markup, slug: '//example.com' },
+  ] }));
+  await openCart('?return=https://example.com/&lines=javascript:alert(1)');
+  await line(small.title).waitFor({ state: 'visible', timeout: 20000 });
+  assert(await lines.count() === 1, 'a hostile stored value reached the cart');
+  const addresses = await page.locator('main a').evaluateAll((links) => links.map((link) => link instanceof HTMLAnchorElement ? link.origin : ''));
+  assert(addresses.every((origin) => origin === shop || origin === `https://${SURFACE_HOSTS.checkout}`), `the cart links ${addresses.join(', ')}`);
+  assert(await page.locator('main :is(img, script)').count() === 0, 'a hostile stored value became markup');
+  await storeCart('{"version":1,"lines":[{"prod');
+  await openCart();
+  await page.getByTestId('storefront-cart-empty').waitFor({ state: 'visible', timeout: 20000 });
+  assert(problems.length === 0, `the cart reported: ${problems.join('; ')}`);
+  assert((await context.cookies()).length === 0, 'the cart set a cookie');
+  await context.close();
+
+  const withoutScripts = await browser.newContext({ javaScriptEnabled: false });
+  await restrictBrowserToLocalRequests(withoutScripts);
+  await serveStorefrontOverHttps(withoutScripts, port);
+  const plainPage = await withoutScripts.newPage();
+  await plainPage.goto(`${shop}/cart`, { waitUntil: 'networkidle' });
+  await plainPage.getByTestId('storefront-cart-needs-scripts').waitFor({ state: 'visible', timeout: 20000 });
+  assert(!await plainPage.getByTestId('storefront-cart').isVisible(), 'the cart shows a state it cannot know without scripts');
+  await plainPage.goto(`${shop}/p/${small.slug}`, { waitUntil: 'networkidle' });
+  assert(!await plainPage.getByTestId('storefront-add-to-cart').isVisible(), 'the product page offers a cart that needs scripts');
+  assert(await plainPage.getByRole('button', { name: 'Buy now' }).isVisible(), 'the product page has no purchase without scripts');
+  await withoutScripts.close();
+  console.log('custom-domain-e2e: hostile stored carts stay text and the cart says that it needs scripts OK');
+};
+
+const TEST_PURCHASE_WEBHOOK_SECRET = 'whsec_custom_domain_e2e_test_purchase';
+const CHECKOUT_TEST_MARKER = 'together_checkout_test';
+const testPurchaseMintSchema = z.object({ ok: z.literal(true), data: z.object({ url: z.string().url(), expiresAt: z.string() }) });
+const paymentConfigSchema = z.object({ ok: z.literal(true), data: z.object({ testEnabled: z.boolean(), testBuyerEmail: z.string().nullable() }) });
+const testOrdersSchema = z.object({ ok: z.literal(true), data: z.object({ orders: z.array(z.object({ mode: z.string(), status: z.string(), memberEmail: z.string(), providerObjectIds: z.record(z.string()) })) }) });
+const webhookResultSchema = z.object({ ok: z.literal(true), data: z.object({ processed: z.boolean() }) });
+
+const markerCookies = async (context: BrowserContext, baseUrl: string) =>
+  (await context.cookies(baseUrl)).filter((cookie) => cookie.name === CHECKOUT_TEST_MARKER);
+
+const deliverTestCheckoutCompleted = async (connectUrl: string, sessionId: string): Promise<void> => {
+  const payload = JSON.stringify({
+    id: `evt_${sessionId}`,
+    livemode: false,
+    type: 'checkout.session.completed',
+    data: { object: {
+      id: sessionId, payment_intent: `pi_${sessionId}`, payment_status: 'paid', amount_total: 9900,
+      customer_email: SMOKE_TENANT_CREATOR_EMAIL, currency: 'pln',
+      metadata: { tenantId: 'tenant-acme', productId: SMOKE_TENANT_COURSE_PRODUCT_ID, priceId: `price-${SMOKE_TENANT_COURSE_PRODUCT_ID}`, language: 'en' },
+    } },
+  });
+  const path = API_PATHS.stripeWebhook.replace(':tenantId', 'tenant-acme');
+  const response = await requestWithHost(connectUrl, `${path}?mode=test`, TENANT_HOST, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'stripe-signature': webhookSignatureHeader(payload, TEST_PURCHASE_WEBHOOK_SECRET, Math.floor(Date.now() / 1000)) },
+    body: payload,
+  });
+  assert(response.status === 200, `the sandbox webhook answered HTTP ${response.status}: ${response.body}`);
+  assert(webhookResultSchema.parse(parseJson(response.body)).data.processed, `the sandbox webhook did not fulfil the test purchase: ${response.body}`);
+};
+
+const runSeparateHostTestPurchase = async (input: { context: BrowserContext; page: Page; connectUrl: string; port: number }): Promise<void> => {
+  const { context, page, connectUrl, port } = input;
+  const studioBaseUrl = `http://${SURFACE_HOSTS.studio}:${port}`;
+  const checkoutBaseUrl = `http://${SURFACE_HOSTS.checkout}:${port}`;
+  const storefrontBaseUrl = `http://${SURFACE_HOSTS.storefront}:${port}`;
+  for (const [key, value] of [['stripe.testRestrictedKey', 'rk_test_custom_domain_e2e'], ['stripe.testWebhookSecret', TEST_PURCHASE_WEBHOOK_SECRET]] as const) {
+    const saved = await fetchInPage(page, API_ROUTES.tenantSecretSet.path, { key, value });
+    assert(saved.status === 200, `saving ${key} failed (HTTP ${saved.status}): ${saved.body}`);
+  }
+  // Studio mints an https link on the default port; this server listens over http on its own port, and the redirect keeps the fragment.
+  await context.route(`https://${SURFACE_HOSTS.checkout}/**`, async (route) => {
+    const target = new URL(route.request().url());
+    await route.fulfill({ status: 302, headers: { location: `${checkoutBaseUrl}${target.pathname}${target.search}` } });
+  });
+
+  await page.goto(`${studioBaseUrl}/panel/products/${SMOKE_TENANT_COURSE_PRODUCT_ID}`, { waitUntil: 'networkidle' });
+  const mintedInStudio = page.waitForResponse((response) => new URL(response.url()).pathname === API_PATHS.checkoutTestTokenMint);
+  const [tab] = await Promise.all([context.waitForEvent('page'), page.getByTestId('studio-test-purchase').click()]);
+  const studioMint = await mintedInStudio;
+  assert(studioMint.status() === 200, `Studio could not mint a test purchase link (HTTP ${studioMint.status()}): ${await studioMint.text()}`);
+  const exchanged = tab.waitForResponse((response) => new URL(response.url()).pathname === API_PATHS.checkoutTestTokenRedeem);
+  await tab.waitForURL(`${checkoutBaseUrl}/checkout/**`, { timeout: 20000 });
+  const exchange = await exchanged;
+  assert(exchange.status() === 200, `the Checkout host refused the Studio test purchase link (HTTP ${exchange.status()})`);
+  await tab.getByTestId('checkout-test-purchase-link').waitFor({ state: 'visible', timeout: 20000 });
+  assert(!tab.url().includes('test_purchase_token'), 'the test purchase token stayed in the Checkout address');
+  const [marker, ...extraMarkers] = await markerCookies(context, checkoutBaseUrl);
+  assert(
+    marker !== undefined && extraMarkers.length === 0 && marker.domain === SURFACE_HOSTS.checkout && marker.httpOnly && marker.sameSite === 'Strict' && marker.path === '/',
+    `the test-mode marker was not a host-only, HttpOnly, SameSite=Strict cookie: ${JSON.stringify(marker)}`,
+  );
+  assert((await markerCookies(context, storefrontBaseUrl)).length === 0, 'the test-mode marker reached the Storefront host');
+  await tab.getByText(SMOKE_TENANT_CREATOR_EMAIL).first().waitFor({ state: 'visible', timeout: 10000 });
+  console.log('custom-domain-e2e: a Studio test purchase link becomes a host-only test-mode marker on the Checkout host OK');
+
+  const terms = tab.getByTestId('terms-consent');
+  if (await terms.count() > 0) await terms.click();
+  const sessionId = await openFakeCheckout(tab);
+  assert((await markerCookies(context, checkoutBaseUrl)).length === 0, 'the test-mode marker outlived the test checkout session');
+  await deliverTestCheckoutCompleted(connectUrl, sessionId);
+  const orders = await fetchInPage(page, `${API_PATHS.orders}?mode=test&productId=${encodeURIComponent(SMOKE_TENANT_COURSE_PRODUCT_ID)}`);
+  assert(orders.status === 200, `the Studio sales ledger failed (HTTP ${orders.status}): ${orders.body}`);
+  const order = testOrdersSchema.parse(parseJson(orders.body)).data.orders.find((candidate) => Object.values(candidate.providerObjectIds).includes(sessionId));
+  assert(order?.mode === 'test' && order.status === 'paid' && order.memberEmail === SMOKE_TENANT_CREATOR_EMAIL, `the Studio test purchase was not recorded as a paid test order: ${JSON.stringify(order)}`);
+  console.log('custom-domain-e2e: the test purchase started in Studio completes in test mode on the Checkout host OK');
+
+  const minted = await fetchInPage(page, API_PATHS.checkoutTestTokenMint, { productId: SMOKE_TENANT_COURSE_PRODUCT_ID });
+  assert(minted.status === 200, `minting a second test purchase link failed (HTTP ${minted.status}): ${minted.body}`);
+  const link = new URL(testPurchaseMintSchema.parse(parseJson(minted.body)).data.url);
+  assert(link.origin === `https://${SURFACE_HOSTS.checkout}` && link.search === '', `the test purchase link did not target the Checkout origin: ${link.origin}${link.search}`);
+  const token = new URLSearchParams(link.hash.slice(1)).get('test_purchase_token') ?? '';
+  const redeem = (host: string, origin: string) => requestWithHost(connectUrl, API_PATHS.checkoutTestTokenRedeem, host, {
+    method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify({ token }),
+  });
+  const onStorefront = await redeem(`${SURFACE_HOSTS.storefront}:${port}`, storefrontBaseUrl);
+  const first = await redeem(`${SURFACE_HOSTS.checkout}:${port}`, checkoutBaseUrl);
+  const second = await redeem(`${SURFACE_HOSTS.checkout}:${port}`, checkoutBaseUrl);
+  const unknown = await requestWithHost(connectUrl, API_PATHS.checkoutTestTokenRedeem, `${SURFACE_HOSTS.checkout}:${port}`, {
+    method: 'POST', headers: { 'content-type': 'application/json', origin: checkoutBaseUrl }, body: JSON.stringify({ token: `ctt_${'A'.repeat(43)}` }),
+  });
+  assert(onStorefront.status === 404, `the Storefront host accepted a test purchase link (HTTP ${onStorefront.status})`);
+  assert(first.status === 200 && setCookieValues(first.headers).some((cookie) => cookie.startsWith(`${CHECKOUT_TEST_MARKER}=`)), `the Checkout host refused a fresh link (HTTP ${first.status}): ${first.body}`);
+  assert(second.status === 404 && second.body === unknown.body, `a second redemption was not refused like an unknown link (HTTP ${second.status}): ${second.body}`);
+  assert(!first.body.includes(token) && !second.body.includes(token), 'a redemption answer echoed the token');
+  console.log('custom-domain-e2e: a test purchase link is redeemed once, only on the Checkout host OK');
+
+  const live = await requestWithHost(connectUrl, API_PATHS.publicPaymentConfig, `${SURFACE_HOSTS.checkout}:${port}`);
+  const liveConfig = paymentConfigSchema.parse(parseJson(live.body)).data;
+  assert(!liveConfig.testEnabled && liveConfig.testBuyerEmail === null, `the Checkout host ran test mode without a marker: ${live.body}`);
+  console.log('custom-domain-e2e: the Checkout host runs live mode without a marker OK');
+  await tab.close();
+};
+
+const signedInPage = async (
+  browser: Browser,
+  baseUrl: string,
+  landing: '**/start' | '**/panel',
+): Promise<{ context: BrowserContext; page: Page }> => {
+  const context = await browser.newContext();
+  await restrictBrowserToLocalRequests(context);
+  const page = await context.newPage();
+  await page.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' });
+  await signInWithPassword(page, SMOKE_TENANT_CREATOR_EMAIL, CREATOR_PASSWORD);
+  await page.waitForURL(landing, { timeout: 20000 });
+  return { context, page };
+};
+
+const assignSurfaceHosts = async (browser: Browser, tenantBaseUrl: string): Promise<void> => {
+  const { context, page } = await signedInPage(browser, tenantBaseUrl, '**/start');
+  for (const [role, domain] of Object.entries(SURFACE_HOSTS)) {
+    const assigned = await fetchInPage(page, API_PATHS.surfaceAssignmentSet, { role, domain });
+    assert(assigned.status === 200, `assigning ${role} failed (HTTP ${assigned.status}): ${assigned.body}`);
+  }
+  await context.close();
+};
+
+const adjustStock = async (studioPage: Page, change: { productId: string; delta: number; reason: string }): Promise<void> => {
+  const adjusted = await fetchInPage(studioPage, API_ROUTES.productStockAdjust.path, change);
+  assert(adjusted.status === 200, `the stock change was refused (HTTP ${adjusted.status}): ${adjusted.body}`);
+};
+
+const runStorefrontLiveStock = async (browser: Browser, input: { port: number; connectUrl: string; studioPage: Page }): Promise<void> => {
+  const { port, connectUrl, studioPage } = input;
+  const [{ id: productId, slug, onHand }] = VARIANT_PRODUCTS;
+  const host = `${SURFACE_HOSTS.storefront}:${port}`;
+  const path = `/p/${slug}`;
+  const held = await requestWithHost(connectUrl, path, host);
+  const etag = held.headers.etag ?? '';
+  const whileHeld = () => requestWithHost(connectUrl, path, host, { headers: { 'if-none-match': etag } });
+  assert((await whileHeld()).status === 304, 'the unchanged product page was not confirmed by its entity tag');
+
+  const context = await browser.newContext();
+  await restrictBrowserToLocalRequests(context);
+  await serveStorefrontOverHttps(context, port);
+  const page = await context.newPage();
+  const problems: string[] = [];
+  const checkoutRequests: string[] = [];
+  page.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });
+  page.on('pageerror', (error) => problems.push(error.message));
+  page.on('request', (request) => { if (new URL(request.url()).hostname === SURFACE_HOSTS.checkout) checkoutRequests.push(request.url()); });
+  await page.goto(`${STOREFRONT_ORIGIN}${path}`, { waitUntil: 'networkidle' });
+  await assertShownVariant(page, { slug, label: 'A3', price: 'PLN 49', quantity: '1' });
+
+  await adjustStock(studioPage, { productId, delta: -onHand, reason: 'damaged' });
+  const soldOut = page.getByTestId('storefront-product-sold-out');
+  assert(!await soldOut.isVisible(), 'the open product page changed before it read the stock again');
+  await page.getByRole('button', { name: 'Buy now' }).click();
+  await soldOut.waitFor({ state: 'visible', timeout: 20000 });
+  await page.waitForLoadState('networkidle');
+  await assertShownVariant(page, { slug, label: 'A3', price: 'PLN 49', quantity: null });
+  assert(checkoutRequests.length === 0, `a sold-out product was handed to ${checkoutRequests.join(', ')}`);
+
+  const changed = await whileHeld();
+  assert(changed.status === 200 && changed.body.includes('data-testid="storefront-product-sold-out"'), `the server confirmed the page from before the stock change (HTTP ${changed.status})`);
+  const reloaded = await page.reload({ waitUntil: 'networkidle' });
+  assert((await reloaded?.text())?.includes('data-testid="storefront-product-sold-out"') === true, 'the reloaded product page did not come sold out from the server');
+  await assertShownVariant(page, { slug, label: 'A3', price: 'PLN 49', quantity: null });
+
+  await adjustStock(studioPage, { productId, delta: onHand, reason: 'returned' });
+  assert(problems.length === 0, `the product page reported: ${problems.join('; ')}`);
+  await context.close();
+  console.log('custom-domain-e2e: a stock change blocks the handoff of an open product page and shows after a reload OK');
+};
+
+const runStorefrontCartLiveStock = async (browser: Browser, input: { port: number; studioPage: Page }): Promise<void> => {
+  const { port, studioPage } = input;
+  const [soldOutLater, other] = VARIANT_PRODUCTS;
+  const context = await browser.newContext();
+  await restrictBrowserToLocalRequests(context);
+  await serveStorefrontOverHttps(context, port);
+  const page = await context.newPage();
+  const problems: string[] = [];
+  const requested: URL[] = [];
+  page.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });
+  page.on('pageerror', (error) => problems.push(error.message));
+  page.on('request', (request) => { requested.push(new URL(request.url())); });
+  const checkout = page.getByTestId('storefront-cart-checkout');
+  const blocked = page.getByTestId('storefront-cart-blocked');
+  const openCart = async (query = '') => {
+    await page.goto(`${STOREFRONT_ORIGIN}/cart${query}`, { waitUntil: 'networkidle' });
+    await page.getByTestId('storefront-cart').waitFor({ state: 'visible', timeout: 20000 });
+  };
+  await openCart();
+  await page.evaluate(([key, stored]) => localStorage.setItem(key, stored), [
+    STOREFRONT_CART_STORAGE_KEY,
+    storedStorefrontCart([soldOutLater, other].map(({ id }) => ({ productId: id, quantity: 1 }))),
+  ] as const);
+
+  requested.length = 0;
+  await openCart();
+  await checkout.waitFor({ state: 'visible', timeout: 20000 });
+  const sections = requested.filter(({ pathname, search }) => pathname === '/cart' && search !== '');
+  const offers = requested.filter(({ pathname }) => pathname === '/api/public/offer');
+  assert(sections.length === 1 && offers.length === 2, `an unchanged cart of two products asked for ${String(sections.length)} sections and ${String(offers.length)} offers`);
+
+  await adjustStock(studioPage, { productId: soldOutLater.id, delta: -soldOutLater.onHand, reason: 'damaged' });
+  assert(await checkout.isVisible(), 'the open cart changed before it read the stock again');
+  await checkout.click();
+  await blocked.waitFor({ state: 'visible', timeout: 20000 });
+  await page.waitForLoadState('networkidle');
+  assert(await checkout.count() === 0, 'a cart with a product that sold out still links to the checkout');
+  assert(!requested.some(({ hostname }) => hostname === SURFACE_HOSTS.checkout), 'a cart with a product that sold out was handed to the checkout');
+
+  await openCart(`?status=sold_out&product=${soldOutLater.id}`);
+  const told = await page.getByTestId('storefront-cart-notice').innerText();
+  assert(told === `Not enough of “${soldOutLater.title}” is left for this order. The cart now shows the current stock.`, `the return after a stock refusal says: ${told}`);
+  assert(page.url() === `${STOREFRONT_ORIGIN}/cart`, `the return after a stock refusal left the address ${page.url()}`);
+  assert(await page.getByTestId('storefront-cart-line').count() === 2, 'the return after a stock refusal changed the cart');
+
+  await adjustStock(studioPage, { productId: soldOutLater.id, delta: soldOutLater.onHand, reason: 'returned' });
+  await openCart();
+  await checkout.waitFor({ state: 'visible', timeout: 20000 });
+  assert(problems.length === 0, `the cart reported: ${problems.join('; ')}`);
+  await context.close();
+  console.log('custom-domain-e2e: a stock change blocks the handoff of an open cart and a stock refusal names the product in the kept cart OK');
+};
+
+const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; databaseUrl: string; tenantBaseUrl: string }): Promise<void> => {
+  await writeSurfaceDomains(input.databaseUrl, SURFACE_HOSTS, true);
+  const studioBaseUrl = `http://${SURFACE_HOSTS.studio}:${input.port}`;
+  const browser = await launchBrowser();
+  try {
+    await assignSurfaceHosts(browser, input.tenantBaseUrl);
+    const { context, page } = await signedInPage(browser, studioBaseUrl, '**/panel');
+
+    const me = await fetchInPage(page, API_PATHS.me);
+    assert(me.status === 200, `the Studio host refused an account request (HTTP ${me.status}): ${me.body}`);
+    assert(meSchema.parse(parseJson(me.body)).data.email === SMOKE_TENANT_CREATOR_EMAIL, 'the Studio host returned another account');
+    console.log('custom-domain-e2e: sign-in and an account request on the Studio host OK');
+
+    const reassign = (origin: string) => page.request.post(`${studioBaseUrl}${API_PATHS.surfaceAssignmentSet}`, {
+      headers: { origin },
+      data: { role: 'studio', domain: SURFACE_HOSTS.studio },
+    });
+    const accepted = await reassign(studioBaseUrl);
+    assert(accepted.status() === 200, `the Studio host refused its own origin (HTTP ${accepted.status()}): ${await accepted.text()}`);
+    const rejected = await reassign(`http://${SURFACE_HOSTS.storefront}:${input.port}`);
+    const rejectedBody = await rejected.text();
+    assert(rejected.status() === 403, `the Studio host accepted the Storefront origin (HTTP ${rejected.status()}): ${rejectedBody}`);
+    assert(originRefusalSchema.safeParse(parseJson(rejectedBody)).success, `the Storefront origin was refused by something other than the request-origin check: ${rejectedBody}`);
+    console.log('custom-domain-e2e: a signed-in account request accepts the Studio origin and refuses the Storefront origin OK');
+
+    const [cookie, ...others] = await sessionCookies(context);
+    assert(cookie !== undefined && others.length === 0 && cookie.domain === SURFACE_HOSTS.studio, 'the Studio host session cookie was not host-only');
+    const cookiePair = `${cookie.name}=${cookie.value}`;
+    for (const host of [SURFACE_HOSTS.storefront, SURFACE_HOSTS.checkout]) {
+      await assertAnonymousOnPublicHost(input.connectUrl, `${host}:${input.port}`, cookiePair);
+    }
+    console.log('custom-domain-e2e: a Studio session is anonymous and account routes answer 404 on the Storefront and Checkout hosts OK');
+    await assertStorefrontShell(input.connectUrl, {
+      host: `${SURFACE_HOSTS.storefront}:${input.port}`,
+      storefrontOrigin: `https://${SURFACE_HOSTS.storefront}`,
+      checkoutOrigin: `https://${SURFACE_HOSTS.checkout}`,
+      cookiePair,
+    });
+    console.log('custom-domain-e2e: the Storefront host serves the shop shell, its stylesheet and its not-found page without scripts or cookies OK');
+    await writeVariantProducts(input.databaseUrl, true);
+    for (const javaScriptEnabled of [true, false]) await runStorefrontVariantChoice(browser, { port: input.port, javaScriptEnabled });
+    await runStorefrontLiveStock(browser, { port: input.port, connectUrl: input.connectUrl, studioPage: page });
+    await runStorefrontCartLiveStock(browser, { port: input.port, studioPage: page });
+    await runStorefrontCart(browser, input.port);
+    await writeVariantProducts(input.databaseUrl, false);
+
+    const studioRobots = await requestWithHost(input.connectUrl, '/robots.txt', `${SURFACE_HOSTS.studio}:${input.port}`);
+    assert(studioRobots.body === 'User-agent: *\nDisallow: /\n', `the Studio host did not close itself to crawlers: ${studioRobots.body}`);
+    console.log('custom-domain-e2e: the sitemap and robots answers of the Storefront and Studio hosts OK');
+
+    await runSeparateHostTestPurchase({ context, page, connectUrl: input.connectUrl, port: input.port });
+    const secret = `whsec_${crypto.randomUUID()}`;
+    for (const [key, value] of [['stripe.restrictedKey', 'rk_live_smoke_restricted'], ['stripe.webhookSecret', secret]] as const) {
+      const saved = await fetchInPage(page, API_ROUTES.tenantSecretSet.path, { key, value });
+      assert(saved.status === 200, `Could not configure fake ${key} (HTTP ${saved.status})`);
+    }
+    await withCheckoutPage(browser, async (buyer) => {
+      const checkout = `http://${SURFACE_HOSTS.checkout}:${input.port}`;
+      await serveStorefrontOverHttps(buyer.context(), input.port);
+      const link = await runBuyerJourney(buyer, { ...input, storefront: STOREFRONT_ORIGIN, checkout, secret });
+      assert(link.origin === CUSTOM_ORIGIN, `Receipt does not point to the custom member host: ${link.origin}`);
+      assert(link.searchParams.get('callbackURL') === `${CUSTOM_ORIGIN}/start`, 'Receipt does not return to Start');
+      const verified = await followMagicLinkWithHost(input.connectUrl, link.href);
+      assert(verified.status === 302 && verified.headers.location === link.searchParams.get('callbackURL'), 'Receipt sign-in failed');
+      const member = `http://${CUSTOM_HOST}:${input.port}`;
+      await addSessionCookie(buyer.context(), member, sessionCookiePair(verified.headers));
+      await buyer.goto(`${member}${PROTECTED_LESSON_PATH}`);
+      await buyer.getByTestId('lesson-html').getByText('A sample lesson from the Acme course.').waitFor({ state: 'visible' });
+      console.log('buyer-journey-e2e: receipt sign-in opens the purchased lesson OK');
+    });
+
+    for (const role of Object.keys(SURFACE_HOSTS)) {
+      const cleared = await fetchInPage(page, API_PATHS.surfaceAssignmentClear, { role });
+      assert(cleared.status === 200, `clearing ${role} failed (HTTP ${cleared.status}): ${cleared.body}`);
+    }
+    const restored = await requestWithHost(input.connectUrl, BETTER_AUTH_SESSION_PATH, `${SURFACE_HOSTS.storefront}:${input.port}`);
+    assert(restored.status === 200, `a cleared Storefront host did not answer like an account host (HTTP ${restored.status}): ${restored.body}`);
+    console.log('custom-domain-e2e: clearing the assignments makes the hosts account hosts again OK');
+    await context.close();
+  } finally {
+    await browser.close();
+    await writeSurfaceDomains(input.databaseUrl, SURFACE_HOSTS, false);
+  }
+};
+
+const storeFailingStudioResult = async (databaseUrl: string): Promise<void> => {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  await client.connect();
+  try {
+    const stored = await client.query(
+      `UPDATE surface_assignments SET reachable = false, reachability_checked_at = now()
+       WHERE tenant_id = 'tenant-acme' AND role = 'studio'`,
+    );
+    assert(stored.rowCount === 1, 'the Studio assignment that should hold the failing result is missing');
+  } finally {
+    await client.end();
+  }
+};
+
+const runMemberMagicLinkDuringRecovery = async (browser: Browser, input: { connectUrl: string; tenantBaseUrl: string }): Promise<void> => {
+  const { host: platformHost, port } = new URL(input.tenantBaseUrl);
+  const context = await browser.newContext();
+  await restrictBrowserToLocalRequests(context);
+  const page = await context.newPage();
+  await page.goto(`${input.tenantBaseUrl}/login`, { waitUntil: 'networkidle' });
+  await requestMagicLink(page, SMOKE_TENANT_MEMBER_EMAIL);
+  await page.getByTestId('open-magic-link').waitFor({ state: 'visible', timeout: 20000 });
+  const link = await readMagicLink(input.connectUrl, platformHost, SMOKE_TENANT_MEMBER_EMAIL);
+  assert(new URL(link).origin === input.tenantBaseUrl, `the magic link left the platform subdomain during the recovery: ${new URL(link).origin}`);
+  await page.goto(link, { waitUntil: 'networkidle' });
+  const signedIn = await fetchInPage(page, API_PATHS.me);
+  assert(signedIn.status === 200, `the magic link did not sign the member in on the platform subdomain (HTTP ${signedIn.status}): ${signedIn.body}`);
+
+  const memberArea = await requestWithHost(input.connectUrl, '/start', platformHost);
+  assert(
+    memberArea.headers.location === `https://${RECOVERY_HOSTS.member}/start`,
+    `the platform subdomain did not send the Member area to its own domain: HTTP ${memberArea.status} ${String(memberArea.headers.location)}`,
+  );
+  await page.goto(`http://${RECOVERY_HOSTS.member}:${port}/start`, { waitUntil: 'networkidle' });
+  const onMemberHost = await fetchInPage(page, API_PATHS.me);
+  assert(onMemberHost.status === 401, `the platform session reached the Member host (HTTP ${onMemberHost.status}): ${onMemberHost.body}`);
+  await context.close();
+  console.log('custom-domain-e2e: a magic link requested during the Studio recovery signs in on the platform subdomain only OK');
+};
+
+const runStudioRecoverySignIn = async (input: { connectUrl: string; databaseUrl: string; tenantBaseUrl: string }): Promise<void> => {
+  await writeSurfaceDomains(input.databaseUrl, RECOVERY_HOSTS, true);
+  const browser = await launchBrowser();
+  try {
+    const setup = await signedInPage(browser, input.tenantBaseUrl, '**/start');
+    const assign = async (role: keyof typeof RECOVERY_HOSTS) => {
+      const assigned = await fetchInPage(setup.page, API_PATHS.surfaceAssignmentSet, { role, domain: RECOVERY_HOSTS[role] });
+      assert(assigned.status === 200, `assigning ${role} failed (HTTP ${assigned.status}): ${assigned.body}`);
+    };
+    await assign('studio');
+    await storeFailingStudioResult(input.databaseUrl);
+    // The server caches assignments, so the result written past it takes effect with the next assignment.
+    await assign('member');
+    await setup.context.close();
+
+    const context = await browser.newContext();
+    await restrictBrowserToLocalRequests(context);
+    const page = await context.newPage();
+    await page.goto(`${input.tenantBaseUrl}/login`, { waitUntil: 'networkidle' });
+    assert(page.url() === `${input.tenantBaseUrl}/login`, `sign-in left the platform subdomain during the recovery: ${page.url()}`);
+    await signInWithPassword(page, SMOKE_TENANT_CREATOR_EMAIL, CREATOR_PASSWORD);
+    await page.waitForURL((url) => url.origin === input.tenantBaseUrl && url.pathname !== '/login', { timeout: 20000 });
+    await page.goto(`${input.tenantBaseUrl}/panel`, { waitUntil: 'networkidle' });
+    const banner = page.getByTestId('studio-recovery-banner');
+    await banner.waitFor({ state: 'visible', timeout: 20000 });
+    assert(page.url() === `${input.tenantBaseUrl}/panel`, `the panel left the platform subdomain during the recovery: ${page.url()}`);
+    const explanation = await banner.innerText();
+    assert(explanation.includes(`https://${RECOVERY_HOSTS.studio}`), `the recovery banner does not name the failing address: ${explanation}`);
+    console.log('custom-domain-e2e: the owner signs in on the platform subdomain and sees the Studio recovery banner OK');
+
+    await runMemberMagicLinkDuringRecovery(browser, input);
+
+    for (const role of ['member', 'studio']) {
+      const cleared = await fetchInPage(page, API_PATHS.surfaceAssignmentClear, { role });
+      assert(cleared.status === 200, `clearing ${role} failed (HTTP ${cleared.status}): ${cleared.body}`);
+    }
+    await context.close();
+  } finally {
+    await browser.close();
+    await writeSurfaceDomains(input.databaseUrl, RECOVERY_HOSTS, false);
+  }
+};
+
 const runGoogleAccountLinking = async (databaseUrl: string): Promise<void> => {
   const port = await ephemeralPort();
   const connectUrl = `http://127.0.0.1:${port}`;
@@ -1108,8 +2009,12 @@ try {
       AUTH_DEV_EXPOSE_MAGIC_LINKS: 'true',
       EMAIL_PROVIDER: 'dev',
       SIMULATED_PAYMENTS: 'true',
+      PAYMENT_PROVIDER: 'fake',
+      BUILTIN_STOREFRONT: 'enabled',
     },
   });
+  await runSurfaceHostClasses({ connectUrl, port, databaseUrl: e2eDatabaseUrl, tenantBaseUrl });
+  await runStudioRecoverySignIn({ connectUrl, databaseUrl: e2eDatabaseUrl, tenantBaseUrl });
   await runCrossTenantVisitor(tenantBaseUrl);
   await runCustomHostSignIn(customBaseUrl, tenantBaseUrl);
   await runCustomHostPasskey(customBaseUrl);

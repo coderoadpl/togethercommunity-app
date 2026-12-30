@@ -2,7 +2,7 @@ import { OfferLines } from '../../../components/ui/OfferLines.js';
 import { DownloadCopies } from '../downloads/DownloadCopies.js';
 import { Alert, AlertTitle, Box, Button, Chip, Link, Stack, Typography, useMediaQuery, useTheme } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   INVOICE_BILLING_DETAILS_INCOMPLETE,
   SALES_LINK_TIME_ZONE,
@@ -48,7 +48,10 @@ import { OrderShipmentTracking } from './OrderShipmentTracking.js';
 import { OrderPersonalization } from './OrderPersonalization.js';
 import { OffPackingListNote, OrderPaymentCard, OrderStaffRefundHistory, type RefundActionState } from './OrderStaffRefunds.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
+import { LazySection } from '../../../components/ui/LazySection.js';
 import { StaffRefundDialog, newRefundRequestKey } from './StaffRefundDialog.js';
+
+const OrderVatDecisionSummary = lazy(() => import('./OrderVatDecision.js').then((module) => ({ default: module.OrderVatDecisionSummary })));
 
 const OrderSurface = ({ title, inspector, children, action, backTo, state }: { title: string; inspector: boolean; children?: ReactNode; action?: ReactNode; backTo?: ReactNode; state?: Parameters<typeof PanelPage>[0]['state'] }) => {
   if (!inspector) return <PanelPage title={title} width="detail" action={action} backTo={backTo} {...(state === undefined ? {} : { state })}>{children}</PanelPage>;
@@ -444,6 +447,7 @@ export const OrderDetailPage = ({ orderId, inspector = false, onQueueActionCompl
                   {canCheckKsef && invoiceSettings.data?.settings.invoicingProvider === 'ksef' ? (
                     <OrderKsefInvoicePreview orderId={order.id} />
                   ) : null}
+                  <LazySection><OrderVatDecisionSummary orderId={order.id} /></LazySection>
                   {canWriteInvoice && !billingIncomplete && detail.data.invoice?.ksef?.state === 'held' ? (
                     <Button variant="contained" disabled={sendInvoice.isPending}
                       onClick={() => setInvoiceConfirmation('send')}>

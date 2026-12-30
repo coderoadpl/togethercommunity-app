@@ -42,7 +42,7 @@ const harness = (sources: Array<PaymentSource['source']>) => {
   const hasForeignOwner = vi.fn(async () => false);
   const adoption: StripeSubscriptionAdoptionDeps = {
     payment: { retrieveStripeSubscription }, paymentSource, stripeWebhookOwnership: { hasForeignOwner },
-    subscriptionAdoptionTransaction, clock: { nowIso: () => '2026-11-25T12:00:00.000Z' }, ids: { nextId: () => 'id-1' },
+    subscriptions: { findByProviderSubscriptionId: async () => null }, subscriptionAdoptionTransaction, clock: { nowIso: () => '2026-11-25T12:00:00.000Z' }, ids: { nextId: () => 'id-1' },
   };
   const listing = {
     payment: { listStripeSubscriptions: listAccount }, paymentSource, stripeWebhookOwnership: { hasForeignOwner },

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import type { CourseStructureWithAccess } from '#core/domain/index.js';
 
+import { previewLessonCounts } from '#core/domain/index.js';
+
 import { lessonNeighbours, lessonPath, linearizeCourse } from './lesson-nav.js';
 
 const lesson = (lessonId: string, accessible = true, unlockProductId?: string) => ({
@@ -25,11 +27,13 @@ const course = (
     name: `Module ${index + 1}`,
     accessStatus: 'fully-accessible',
     completionStatus: 'not-completed',
+    ...previewLessonCounts(moduleChapters.flatMap((chapter) => chapter.lessons)),
     chapters: moduleChapters.map((chapter) => ({
       ...chapter,
       name: `Chapter ${chapter.id}`,
       accessStatus: 'fully-accessible' as const,
       completionStatus: 'not-completed' as const,
+      ...previewLessonCounts(chapter.lessons),
     })),
   })),
 });

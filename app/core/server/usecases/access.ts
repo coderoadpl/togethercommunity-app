@@ -1,5 +1,6 @@
 import {
   isCatalogueListed,
+  previewLessonCounts,
   type AccessItem,
   type AccessStatus,
   type CompletionStatus,
@@ -280,6 +281,7 @@ export const buildCourseStructure = (
           ? ('fully-accessible' as const)
           : rollUpAccess(lessons.map((lesson) => lesson.accessStatus)),
         completionStatus: rollUpCompletion(lessons.map((lesson) => lesson.completionStatus)),
+        ...previewLessonCounts(lessons),
         lessons,
       };
     });
@@ -292,6 +294,7 @@ export const buildCourseStructure = (
         ? ('fully-accessible' as const)
         : rollUpAccess(moduleLessons.map((lesson) => lesson.accessStatus)),
       completionStatus: rollUpCompletion(moduleLessons.map((lesson) => lesson.completionStatus)),
+      ...previewLessonCounts(moduleLessons),
       chapters: structureChapters,
     };
   });

@@ -77,7 +77,7 @@ export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRe
     if (row === undefined) return false;
     await event(tx, row, type, claim, claim.token, details);
     return true;
-  });
+  }, { isolationLevel: 'read committed' });
   const sameGeneration = (
     tenantId: string,
     generation: string,
@@ -147,7 +147,7 @@ export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRe
       if (taken === undefined) return { kind: 'lease_held' };
       await event(tx, taken, current.operationToken === null ? 'attempt_claimed' : 'lease_taken_over', input, input.token);
       return { kind: 'acquired', shipment: toShipment(taken) };
-    }),
+    }, { isolationLevel: 'read committed' }),
     beginStage: (tenantId, claim, intent) => step(tenantId, claim, beforeStage,
       { furgonetkaStage: furgonetkaStageIntentSchema.parse(intent), createAttemptedAt: claim.now, status: 'unconfirmed' }, 'attempt_marked'),
     recordPackage: (tenantId, claim, packageId, adopted) => step(tenantId, claim, and(isNotNull(rows.furgonetkaStage), isNull(rows.providerShipmentId)),
@@ -179,6 +179,6 @@ export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRe
       const [order] = await tx.select({ id: orders.id }).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId))).for('update');
       if (order === undefined) return false;
       return await discardUnattemptedFurgonetkaShipment(tx, tenantId, orderId, audit) === 'discarded';
-    }),
+    }, { isolationLevel: 'read committed' }),
   };
 };

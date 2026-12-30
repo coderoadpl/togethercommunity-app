@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useState, type FormEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useContext, useLayoutEffect, useEffect, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   Alert,
   Box,
@@ -15,7 +15,7 @@ import {
   SvgIcon,
   Typography,
 } from '@mui/material';
-import { useMutation, useQuery, type UseQueryResult } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import DOMPurify from 'dompurify';
 import { z } from 'zod';
@@ -39,10 +39,12 @@ import {
   resolveHostedCheckoutReturnUrl,
   type CartLine,
 } from '#core/domain/index.js';
+import { storefrontCartStockReturn } from '#core/domain/storefront-cart-lines.js';
 import { ApiError } from '#core/client/index.js';
 import type { PublicOfferOutput } from '#core/contract/index.js';
 
 import { actions } from '../../api.js';
+import { HostStorefrontContext, HostSurfaceOriginsContext, useHostSession } from '../../host-surfaces.js';
 import { BrandMark, TenantSocialLinks } from '../../branding.js';
 import { FocusCard } from '../../components/layout/FocusCard.js';
 import { StatusView } from '../../components/layout/StatusView.js';
@@ -51,21 +53,31 @@ import { Cover } from '../../components/ui/Cover.js';
 import { hasGalleryImages, ProductGalleryThumb } from '../../components/ui/ProductGallery.js';
 import { TermsConsentField } from '../../components/ui/TermsConsentField.js';
 import { localizeError, useLanguage, useTranslations } from '../../i18n/index.js';
+import { useSurfaceLink } from '../../host-surfaces.js';
 import { formatPrice } from '../../lib/format.js';
 import { CardTitle, CartStockNote, CheckoutAddOn, CheckoutLineTitle, CheckoutThumb, CheckoutTitle, DataValue, FinePrint } from '../../theme.js';
 import { useSuppressGlobalChrome } from '../../components/ui/app-chrome.js';
 import { CheckoutLayout } from './CheckoutLayout.js';
 import { CheckoutPage } from './CheckoutPage.js';
-import { checkoutRefusal, checkoutSessionError, completeEmail, deliverySummary, lockerRefusalError, CouponField, InvoiceFields, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
+import { checkoutModeChanged, checkoutRefusal, checkoutSessionError, completeEmail, deliverySummary, lockerRefusalError, CouponField, InvoiceFields, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
 import { DeliveryStep } from './DeliveryStep.js';
 import { useCouponShipping } from './use-coupon-shipping.js';
 import { ProductSafetyInfo } from './ProductSafetyInfo.js';
 import { chosenShippingRate, createCheckoutState, geowidgetAccess, lockerRefusal, reduceCheckoutState, selectDelivery } from './index.web.js';
 import { useLockerCheck, useLockerHold } from './use-locker-check.js';
+import { useInlineCheckoutAttempt } from './use-inline-checkout-attempt.js';
+import { usePaymentRedirect } from './use-payment-redirect.js';
+import { CheckoutSubmissionNotice } from './CheckoutSubmissionNotice.js';
+const LazyInlineStripePayment = lazy(() => import('./InlineStripePayment.js').then(({ InlineStripePayment }) => ({ default: InlineStripePayment })));
 
 type Translations = ReturnType<typeof useTranslations>;
 type OfferProduct = PublicOfferOutput['products'][number];
 type ProductOffer = { productId: string; offer: UseQueryResult<PublicOfferOutput> };
+type SessionStock = { version: number | undefined; cartKey: string; products: ReadonlyMap<string, OfferProduct> };
+const OFFER_REFRESH_TIMEOUT_MS = 10_000;
+const availableOfferData = (source: UseQueryResult<PublicOfferOutput>) => source.isError && source.error instanceof ApiError && source.error.appError.code === 'not_found' ? undefined : source.data;
+const newestOffer = (data: readonly PublicOfferOutput[]) => data.reduce<PublicOfferOutput | undefined>((latest, offer) =>
+  latest === undefined || offer.contentVersion > latest.contentVersion ? offer : latest, undefined);
 type CartItem =
   | { kind: 'missing'; productId: string }
   | { kind: 'unavailable'; productId: string; product: OfferProduct }
@@ -96,6 +108,17 @@ const cartItem = (line: CartLine, product: OfferProduct | undefined, requestedCu
 };
 
 const soldOutDetailsSchema = z.object({ productId: z.string() });
+
+const useStorefrontCartStockReturn = (returnUrl: string | null, handedOver: readonly CartLine[]) => {
+  const storefront = useContext(HostStorefrontContext);
+  const storefrontOrigin = useContext(HostSurfaceOriginsContext)?.storefront;
+  return (refusal: unknown): string | null => {
+    const refused = soldOutDetailsSchema.safeParse(refusal).data;
+    if (storefront?.mode !== 'builtin' || storefrontOrigin === undefined || refused === undefined) return null;
+    if (!handedOver.some((line) => line.productId === refused.productId)) return null;
+    return storefrontCartStockReturn({ returnUrl, storefrontOrigin, productId: refused.productId });
+  };
+};
 
 const cartLineNote = (item: Extract<CartItem, { kind: 'ready' }>, t: Translations): string | null => {
   if (item.quantityLowered) return t.checkout.cartStockLowered({ count: item.max });
@@ -137,6 +160,7 @@ const CartOfferQuery = ({ productId, rest, loaded, render }: {
 
 const CartNotice = ({ title, body }: { title: string; body: string }) => {
   const t = useTranslations();
+  const login = useSurfaceLink()('/login');
   return (
     <FocusCard brand={<BrandMark size="compact" />} eyebrow={t.checkout.checkoutEyebrow}>
       <StatusView surface={false} state={{
@@ -145,7 +169,7 @@ const CartNotice = ({ title, body }: { title: string; body: string }) => {
         heading: 'h1',
         align: 'start',
         body,
-        action: <Button component={Link} to="/login" variant="contained">{t.checkout.goToLogin}</Button>,
+        action: login === null ? null : <Button component={Link} to={login} variant="contained">{t.checkout.goToLogin}</Button>,
       }} />
     </FocusCard>
   );
@@ -256,13 +280,27 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const t = useTranslations();
   const { language } = useLanguage();
   useSuppressGlobalChrome();
+  const queryClient = useQueryClient();
   const catalogue = useQuery(actions.publicOffer);
+  const [latestOffer, setLatestOffer] = useState<PublicOfferOutput>();
   const [lines, setLines] = useState(initialLines);
+  const [sessionStock, setSessionStock] = useState<SessionStock | null>(null);
+  const sourceRefreshCount = useRef(0);
+  const sourceRefreshTimers = useRef(new Set<number>());
+  useLayoutEffect(() => {
+    const timers = sourceRefreshTimers.current;
+    return () => {
+      for (const timeout of timers) window.clearTimeout(timeout);
+      timers.clear();
+    };
+  }, []);
+  const [sourceRefreshPending, setSourceRefreshPending] = useState(false);
+  const [sourceRefreshError, setSourceRefreshError] = useState<unknown>(null);
   const paymentConfig = useQuery(actions.publicPaymentConfig);
-  const mapIdentity = useQuery({ ...actions.me, enabled: paymentConfig.data?.furgonetkaMap !== undefined });
+  const mapIdentity = useHostSession({ enabled: paymentConfig.data?.furgonetkaMap !== undefined });
   const testSession = useMutation({
     ...actions.stripeTestSession,
-    onSuccess: () => { void paymentConfig.refetch(); },
+    onSuccess: async () => { await paymentConfig.refetch(); },
   });
   const testEnabled = paymentConfig.data?.testEnabled === true;
   const stripeConfigured = testEnabled ? paymentConfig.data?.testConfigured === true : paymentConfig.data?.stripeConfigured === true;
@@ -271,19 +309,65 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const search = new URLSearchParams(window.location.search);
   const requestedCurrency = currencyParameterSchema.safeParse(search.getAll('currency')).data;
   const initialCouponCode = search.get('code') ?? '';
-  const returnUrl = resolveHostedCheckoutReturnUrl(search.get(CHECKOUT_RETURN_PARAM), paymentConfig.data?.checkoutReturnOrigins ?? []);
+  const requestedReturn = search.get(CHECKOUT_RETURN_PARAM);
+  const returnUrl = resolveHostedCheckoutReturnUrl(requestedReturn, paymentConfig.data?.checkoutReturnOrigins ?? []);
+  const stockReturn = useStorefrontCartStockReturn(returnUrl === null ? null : requestedReturn, initialLines);
   const [checkoutState, dispatchCheckout] = useReducer(reduceCheckoutState, initialCouponCode, createCheckoutState);
   const checkLocker = useLockerCheck(checkoutState, dispatchCheckout);
   const { couponVisible, couponCode } = checkoutState;
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [marketingConsentDefinitionIds, setMarketingConsentDefinitionIds] = useState<string[]>([]);
+  const [walletTarget, setWalletTarget] = useState<HTMLDivElement | null>(null);
+  const inlineConfirm = useRef<(() => Promise<void>) | null>(null);
+  const inlineSessionRequestKey = useRef<string | null>(null);
+  const [inlineError, setInlineError] = useState<string | null>(null);
+  const inline = useInlineCheckoutAttempt();
 
+  const sourceForProduct = (productId: string) => offers.find((entry) => entry.productId === productId)?.offer ?? catalogue;
+  const offerEntriesForLines = (lineList: readonly CartLine[]) => [...new Map(lineList.map(({ productId }) => {
+    const source = sourceForProduct(productId);
+    const descriptor = offers.some((entry) => entry.productId === productId) ? actions.checkoutOffer(productId) : actions.publicOffer;
+    return [source, { source, descriptor }] as const;
+  })).values()];
+  const cartOfferEntries = offerEntriesForLines(lines);
+  const cartSources = cartOfferEntries.map(({ source }) => source);
+  const offerSources = [...offers.map(({ offer }) => offer), catalogue];
+  const observedOffer = newestOffer([
+    ...[...cartSources, ...offerSources].flatMap((source) => source.isSuccess ? [source.data] : []),
+    ...(latestOffer === undefined ? [] : [latestOffer]),
+  ]);
+  useLayoutEffect(() => {
+    if (observedOffer !== undefined && observedOffer !== latestOffer) setLatestOffer(observedOffer);
+  }, [latestOffer, observedOffer]);
+  const offersAligned = cartSources.every((source) => source.data?.contentVersion === observedOffer?.contentVersion);
+  const offerSnapshot = JSON.stringify({ version: observedOffer?.contentVersion, tenant: observedOffer?.tenant });
+  const offersStillCurrent = () => {
+    if (sourceRefreshCount.current > 0) return false;
+    const sourceState = (productId?: string) => queryClient.getQueryState<PublicOfferOutput>(
+      (productId === undefined ? actions.publicOffer : actions.checkoutOffer(productId)).queryKey,
+    );
+    const allStates = [...offers.map(({ productId }) => sourceState(productId)), sourceState()];
+    const currentStates = lines.map(({ productId }) => sourceState(offers.some((entry) => entry.productId === productId) ? productId : undefined));
+    const currentOffer = newestOffer([
+      ...[...currentStates, ...allStates].flatMap((state) => state?.status === 'success' && state.data !== undefined ? [state.data] : []),
+      ...(latestOffer === undefined ? [] : [latestOffer]),
+    ]);
+    return currentStates.every((state) => state?.status === 'success' && state.fetchStatus === 'idle' && state.data?.contentVersion === currentOffer?.contentVersion) &&
+      offerSnapshot === JSON.stringify({ version: currentOffer?.contentVersion, tenant: currentOffer?.tenant });
+  };
+  const catalogueData = availableOfferData(catalogue);
   const productsById = new Map(offers.flatMap(({ productId, offer }) => {
-    const product = offer.data?.products.find((candidate) => candidate.id === productId);
+    const product = availableOfferData(offer)?.products.find((candidate) => candidate.id === productId);
     return product === undefined ? [] : [[productId, product] as const];
   }));
-  for (const product of catalogue.data?.products ?? []) {
+  for (const product of catalogueData?.products ?? []) {
     if (!initialLines.some((line) => line.productId === product.id)) productsById.set(product.id, product);
+  }
+  if (sessionStock !== null && sessionStock.version === observedOffer?.contentVersion && sessionStock.cartKey === formatCartLinesParam(lines)) {
+    for (const [productId, product] of productsById) {
+      const submitted = sessionStock.products.get(productId);
+      if (submitted !== undefined) productsById.set(productId, { ...product, stock: submitted.stock, maxQuantity: submitted.maxQuantity });
+    }
   }
   const productsInCart = lines.flatMap((line) => {
     const product = productsById.get(line.productId);
@@ -321,23 +405,56 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const shipping = delivery.status === 'ready' ? { shipping: delivery.shipping } : {};
   const marketingConsents = [...new Map(readyItems.flatMap((item) => item.product.marketingConsents)
     .map((definition) => [definition.definitionId, definition] as const)).values()];
-  const tenant = offers.find(({ offer }) => offer.data !== undefined)?.offer.data?.tenant;
+  const tenant = observedOffer?.tenant;
   const legal = tenant?.legal ?? null;
   const consentRequired = legal !== null && (legal.termsUrl !== null || legal.privacyUrl !== null);
   const consent = consentRequired ? { termsAccepted } : {};
 
+  const paymentRedirect = usePaymentRedirect(() => { inlineSessionRequestKey.current = null; setSessionStock(null); });
   const checkoutSession = useMutation({
     ...actions.createCartCheckoutSession,
-    onSuccess: (data) => window.location.assign(data.url),
+    onSuccess: (data) => {
+      if (data.clientSecret !== undefined) inline.markSessionHeld();
+    },
     onError: (error) => {
       if (!(error instanceof ApiError)) return;
+      if (checkoutModeChanged(error)) void paymentConfig.refetch();
       if (['Coupon cannot be applied', 'The selected delivery option is not available', 'An email is required to validate this coupon'].includes(error.appError.message)) couponValidation.reset();
       if (error.appError.code === 'sold_out') {
-        for (const { offer } of offers) void offer.refetch();
-        if (lines.some((line) => !initialLines.some((entry) => entry.productId === line.productId))) void catalogue.refetch();
+        const storefrontCartAddress = stockReturn(error.appError.details);
+        if (storefrontCartAddress !== null) {
+          window.location.assign(storefrontCartAddress);
+          return;
+        }
+        for (const source of new Set(cartSources)) void source.refetch();
       }
     },
   });
+  const refreshOfferEntries = (entries: ReturnType<typeof offerEntriesForLines>) => {
+    if (entries.length === 0) return;
+    sourceRefreshCount.current += 1;
+    setSourceRefreshPending(true);
+    setSourceRefreshError(null);
+    let timeout: number | undefined;
+    const request = Promise.all(entries.map(({ source }) => source.refetch()));
+    const deadline = new Promise<never>((_, reject) => {
+      timeout = window.setTimeout(() => {
+        for (const { descriptor } of entries) void queryClient.cancelQueries({ ...descriptor, exact: true });
+        reject(new Error('Offer refresh timed out'));
+      }, OFFER_REFRESH_TIMEOUT_MS);
+      sourceRefreshTimers.current.add(timeout);
+    });
+    void Promise.race([request, deadline]).catch((error: unknown) => {
+      setSourceRefreshError(error);
+    }).finally(() => {
+      if (timeout !== undefined) {
+        window.clearTimeout(timeout);
+        sourceRefreshTimers.current.delete(timeout);
+      }
+      sourceRefreshCount.current -= 1;
+      setSourceRefreshPending(sourceRefreshCount.current > 0);
+    });
+  };
   const [autoValidatedFor, setAutoValidatedFor] = useState<string | null>(null);
   const [autoCouponCode, setAutoCouponCode] = useState(initialCouponCode);
   const autoValidationKey = `${email}|${cartKey}|${currency ?? ''}|${String(subtotalCents)}`;
@@ -354,9 +471,21 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     return () => window.clearTimeout(timeout);
   }, [autoValidationDue, autoValidationKey, cartLines, checkoutCurrency, couponValidation, email, autoCouponCode]);
 
+  const productsPayableCents = appliedCoupon?.breakdown.finalCents ?? subtotalCents;
+  const deliveryCents = deliveryRate === undefined ? 0 : effectiveShippingCents(deliveryRate, subtotalCents, productsPayableCents);
+  const payableCents = productsPayableCents + deliveryCents;
+
+  const publishableKey = paymentConfig.data?.stripePublishableKey;
+  const expectedMode = testEnabled ? 'test' as const : 'live' as const;
+  const inlineOffered = payableCents > 0 && stripeConfigured && !shippingRequired && typeof publishableKey === 'string' &&
+    publishableKey.startsWith(`pk_${expectedMode}_`);
+  const inlineAvailable = inlineOffered && !inline.unavailable;
   const checkoutRequest = () => ({
     lines: cartLines,
     ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }),
+    ...(inlineAvailable ? { inline: true as const, inlinePublishableKey: publishableKey } : {}),
+    expectedMode,
+    ...inline.attemptFields(inlineAvailable, expectedMode),
     attribution: attributionFromSearchParams(search),
     ...(returnUrl === null ? {} : { returnUrl }),
     email,
@@ -368,9 +497,22 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     ...(appliedCoupon === undefined ? {} : { couponCode }),
   });
   const startCheckout = () => {
+    if (inlineSessionRequestKey.current !== null || !offersStillCurrent()) return;
     const code = checkoutState.pickupPointCode;
+    paymentRedirect.forget();
+    inlineSessionRequestKey.current = checkoutRequestKey;
+    setSessionStock({ version: observedOffer?.contentVersion, cartKey: formatCartLinesParam(lines), products: new Map(readyItems.map(({ productId, product }) => [productId, product])) });
     checkoutSession.mutate(checkoutRequest(), {
+      onSuccess: (data) => {
+        if (inlineSessionRequestKey.current !== checkoutRequestKey) return;
+        if (data.url !== undefined) paymentRedirect.leaveFor(data.url, { freeOrder: data.free === true });
+        else setInlineError(null);
+      },
       onError: (error) => {
+        if (inlineSessionRequestKey.current === checkoutRequestKey) {
+          inlineSessionRequestKey.current = null;
+          setSessionStock(null);
+        }
         if (error instanceof ApiError && error.appError.code === 'locker_phone_invalid') {
           dispatchCheckout({ type: 'lockerPhoneValidationFailed', phone: checkoutState.lockerPhone });
         }
@@ -379,30 +521,57 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
       },
     });
   };
-  const productsPayableCents = appliedCoupon?.breakdown.finalCents ?? subtotalCents;
-  const deliveryCents = deliveryRate === undefined ? 0 : effectiveShippingCents(deliveryRate, subtotalCents, productsPayableCents);
-  const payableCents = productsPayableCents + deliveryCents;
+  const checkoutRequestKey = JSON.stringify({ offerSnapshot, request: checkoutRequest(), currency, prices: readyItems.map(({ unitCents, product }) => [unitCents, product.prices]), payableCents, testEnabled, stripeConfigured, publishableKey, changingMode: testSession.isPending });
+  const inlineSessionMatches = checkoutSession.data?.clientSecret !== undefined && inlineSessionRequestKey.current === checkoutRequestKey;
+  const inlineClientSecret = inlineSessionMatches ? checkoutSession.data?.clientSecret : undefined;
+  const resumePaymentUrl = inlineSessionRequestKey.current === checkoutRequestKey ? paymentRedirect.hostedUrl : null;
+  useLayoutEffect(() => {
+    if (inline.confirming || inlineSessionRequestKey.current === null || inlineSessionRequestKey.current === checkoutRequestKey) return;
+    inlineSessionRequestKey.current = null;
+    inlineConfirm.current = null;
+    setSessionStock(null);
+    if (checkoutSession.data?.clientSecret !== undefined) {
+      inline.retire(checkoutSession.data.inlineGeneration);
+      checkoutSession.reset();
+    }
+    setInlineError(null);
+  }, [checkoutRequestKey, checkoutSession, inline]);
+  const refreshingOffers = sourceRefreshPending || cartSources.some((source) => source.fetchStatus !== 'idle');
+  const checkoutReady = offersAligned && !refreshingOffers && paymentConfig.isSuccess && cartSources.every((source) => source.isSuccess) &&
+    allReady && currency !== null && delivery.status !== 'incomplete' && !testSession.isPending &&
+    !checkoutSession.isPending && !inline.confirming && !couponResolving && !(testEnabled && payableCents === 0) &&
+    (payableCents === 0 || stripeConfigured);
   const lockerHold = useLockerHold({
     state: checkoutState,
     delivery,
     checkLocker,
-    ready: !couponResolving && delivery.status !== 'incomplete' && allReady && currency !== null,
-    requestKey: JSON.stringify({ payableCents, currency, testEnabled, stripeConfigured, request: checkoutRequest() }),
+    ready: checkoutReady,
+    requestKey: JSON.stringify({ offerSnapshot, payableCents, currency, testEnabled, stripeConfigured, request: checkoutRequest() }),
     proceed: startCheckout,
   });
 
   const changeLines = (next: readonly CartLine[]) => {
+    if (inline.confirming) return;
+    const nextEntries = offerEntriesForLines(next);
+    if (nextEntries.some(({ source }) => !cartSources.includes(source))) refreshOfferEntries(nextEntries);
     const remainingConsents = new Set(next.flatMap((line) => productsById.get(line.productId)?.marketingConsents.map((entry) => entry.definitionId) ?? []));
     setMarketingConsentDefinitionIds((ids) => ids.filter((id) => remainingConsents.has(id)));
     setLines(next);
+    setSessionStock(null);
     couponValidation.reset();
+    inlineSessionRequestKey.current = null;
+    inlineConfirm.current = null;
+    setInlineError(null);
+    inline.retire(checkoutSession.data?.inlineGeneration);
     checkoutSession.reset();
   };
 
-  const loading = offers.some(({ offer }) => offer.isPending) || paymentConfig.isPending;
-  const failedOffer = offers.find(({ offer }) => offer.isError && !(offer.error instanceof ApiError && offer.error.appError.code === 'not_found'));
+  const loading = cartSources.some((source) => source.isPending) || paymentConfig.isPending;
+  const failedOffer = cartSources.find((source) => source.isError && !(source.error instanceof ApiError && source.error.appError.code === 'not_found'));
   const socialLinks = tenant?.socialLinks ?? [];
   const socialFooter = socialLinks.length > 0 ? <TenantSocialLinks links={socialLinks} /> : undefined;
+
+  if (paymentRedirect.submittedUrl !== null) return <CheckoutSubmissionNotice url={paymentRedirect.submittedUrl} footer={socialFooter} />;
 
   if (loading) {
     return (
@@ -412,16 +581,17 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     );
   }
 
-  if (failedOffer !== undefined || paymentConfig.isError) {
+  if (sourceRefreshError !== null || failedOffer !== undefined || paymentConfig.isError) {
     return (
       <FocusCard brand={<BrandMark size="compact" />} eyebrow={t.checkout.checkoutEyebrow} footer={socialFooter} width="wide">
         <StatusView state={{
           kind: 'error',
-          message: localizeError(failedOffer?.offer.error ?? paymentConfig.error, t),
+          message: localizeError(sourceRefreshError ?? failedOffer?.error ?? paymentConfig.error, t),
           retry: {
             label: t.common.retry,
             onRetry: () => {
-              for (const { offer } of offers) void offer.refetch();
+              setSourceRefreshError(null);
+              refreshOfferEntries(cartOfferEntries);
               void paymentConfig.refetch();
             },
           },
@@ -432,7 +602,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
 
   if (items.length === 0) return <CartNotice title={t.checkout.cartEmptyTitle} body={t.checkout.cartEmptyBody} />;
 
-  const suggestions = !allReady || currency === null ? [] : (catalogue.data?.products ?? []).flatMap((product) => {
+  const suggestions = !allReady || currency === null ? [] : (catalogueData?.products ?? []).flatMap((product) => {
     if (product.personalization != null || product.vatRate == null || product.variants.length > 1 ||
       lines.some((line) => line.productId === product.id)) return [];
     const line = { productId: product.id, quantity: 1 };
@@ -464,7 +634,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     const product = details.success ? productsById.get(details.data.productId) : undefined;
     return product === undefined ? checkoutSessionError(error, t) : t.checkout.cartStockRefusal({ title: product.title });
   };
-  const pending = checkoutSession.isPending || lockerHold.holding;
+  const pending = sourceRefreshPending || checkoutSession.isPending || lockerHold.holding || inline.confirming;
 
   const payReason = blockedByLines ? t.checkout.cartPayBlockedLines
     : delivery.status !== 'incomplete' ? null
@@ -473,20 +643,32 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
           : delivery.missing === 'locker_phone' ? t.checkout.payBlockedLockerPhone
             : t.checkout.payBlockedLockerRejected;
 
-  const payDisabled = !allReady || currency === null || delivery.status === 'incomplete' || testSession.isPending || pending ||
-    couponResolving || (testEnabled && payableCents === 0) || (payableCents > 0 && !stripeConfigured);
+  const payDisabled = !checkoutReady || lockerHold.holding;
   const hosted = stripeConfigured && payableCents > 0 && allReady && currency !== null;
   const price = currency === null ? '—' : formatPrice(payableCents, currency, language);
-  const payLabel = currency === null ? t.checkout.cartPay : payableCents === 0
+  const payLabel = refreshingOffers ? t.checkout.loading : resumePaymentUrl !== null ? t.checkout.continuePayment : inlineSessionMatches ? inline.confirming ? t.checkout.payPending : t.checkout.payIdle({ price }) : inlineAvailable && checkoutSession.isPending ? t.checkout.inlineLoading : currency === null ? t.checkout.cartPay : payableCents === 0
     ? pending ? t.checkout.freePending : t.checkout.freeIdle({ price })
     : pending ? t.checkout.payPending : hosted ? t.checkout.goToPayment({ price }) : t.checkout.payIdle({ price });
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!payDisabled) lockerHold.submit();
+    if (payDisabled || !offersStillCurrent()) return;
+    if (resumePaymentUrl !== null) {
+      paymentRedirect.leaveFor(resumePaymentUrl);
+      return;
+    }
+    if (inlineSessionMatches) {
+      if (inlineConfirm.current === null) setInlineError(t.checkout.inlineLoading);
+      else void inlineConfirm.current();
+      return;
+    }
+    if (inlineSessionRequestKey.current === null) lockerHold.submit();
   };
   const summary = (
     <Stack useFlexGap spacing="1.125rem">
       <CheckoutTitle variant="h1">{t.checkout.cartTitle}</CheckoutTitle>
+      {offersAligned ? null : <Alert severity="warning" action={
+        <Button type="button" color="inherit" disabled={refreshingOffers} onClick={() => refreshOfferEntries(cartOfferEntries)}>{t.common.retry}</Button>
+      }>{t.checkout.cartOfferChanged}</Alert>}
       {currencyOptions.length > 1 ? (
         <FormControl>
           <FormLabel id="cart-currency-choice">{t.checkout.currencyChoiceLabel}</FormLabel>
@@ -595,6 +777,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
       payDisabled={payDisabled}
     >
       {returnUrl === null ? null : <MuiLink href={returnUrl} sx={{ alignSelf: 'flex-start' }}>{t.checkout.backToShop}</MuiLink>}
+      {inlineClientSecret === undefined ? null : <div ref={setWalletTarget} />}
       <Typography variant="h2">{t.checkout.contactTitle}</Typography>
       <FormControl fullWidth>
         <FormLabel htmlFor="checkout-email">{t.checkout.emailLabel}</FormLabel>
@@ -633,7 +816,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
             staffSession: paymentConfig.data.canTest,
             testMode: testEnabled,
           })}
-          furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !mapIdentity.isPending
+          furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !mapIdentity.pending
             && mapIdentity.data?.impersonation == null && mapIdentity.data?.tenant?.staffRole == null ? paymentConfig.data.furgonetkaMap : undefined}
           disabled={pending}
         />
@@ -642,20 +825,44 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
       {paymentConfig.data.canTest && (paymentConfig.data.testConfigured || testEnabled) ? <StripeTestModeControls
         testConfigured={paymentConfig.data.testConfigured}
         testEnabled={testEnabled}
-        disabled={testSession.isPending || checkoutSession.isPending}
+        disabled={testSession.isPending || checkoutSession.isPending || inline.confirming}
         onChange={(enabled) => testSession.mutate({ enabled })}
         error={testSession.error}
       /> : null}
       <InvoiceFields invoice={invoice} />
       {consentRequired ? <TermsConsentField legal={legal} checked={termsAccepted} onChange={setTermsAccepted} /> : null}
+      {inlineClientSecret !== undefined && typeof publishableKey === 'string' && walletTarget !== null ? (
+        <Suspense fallback={<Typography role="status">{t.checkout.inlineLoading}</Typography>}>
+          <LazyInlineStripePayment
+            key={inlineClientSecret}
+            clientSecret={inlineClientSecret}
+            publishableKey={publishableKey}
+            walletTarget={walletTarget}
+            payableCents={payableCents}
+            currency={currency ?? ''}
+            testEnabled={testEnabled}
+            verifyConfig={async () => {
+              const fresh = await paymentConfig.refetch();
+              return fresh.isSuccess && fresh.data.testEnabled === testEnabled && fresh.data.stripePublishableKey === publishableKey;
+            }}
+            lock={inline.lock}
+            onUnavailable={inline.fallBack}
+            onConfirmReady={(confirm) => { inlineConfirm.current = confirm; }}
+            onError={setInlineError}
+          />
+        </Suspense>
+      ) : null}
       <CheckoutPayBar
         testId="checkout-pay-cta"
         label={payLabel}
         disabled={payDisabled}
         reason={payReason === null ? null : <span data-testid="cart-pay-reason">{payReason}</span>}
-        note={payReason === null && hosted && !payDisabled ? t.checkout.nextStep({ email: false, address: shippingRequired, terms: false }) : null}
+        note={!inlineAvailable && payReason === null && hosted && !payDisabled ? t.checkout.nextStep({ email: false, address: shippingRequired, terms: false }) : null}
       />
       {currency !== null && payableCents > 0 && !stripeConfigured ? <Alert severity="error">{t.checkout.paymentUnavailable}</Alert> : null}
+      {inline.unavailable && inlineOffered ? <Alert severity="info">{t.checkout.inlineUnavailable}</Alert> : null}
+      {inlineError === null ? null : <Alert severity="error">{inlineError}</Alert>}
+      {lockerHold.failed ? <Alert severity="error">{t.errors.messageUnknown}</Alert> : null}
       {checkoutSession.isError && !lockerRefusalError(checkoutSession.error) ? <Alert severity="error">{sessionError(checkoutSession.error)}</Alert> : null}
     </CheckoutLayout>
   );

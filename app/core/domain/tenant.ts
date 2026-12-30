@@ -5,6 +5,7 @@ import { analyticsTagIdSchema, analyticsMetaPixelIdSchema, analyticsConsentCooki
 
 import { checkoutAppearanceSchema } from './checkout-appearance.js';
 import { checkoutReturnOriginsSchema } from './checkout-return.js';
+import { crossBorderVatSettingsInputSchema, crossBorderVatSettingsSchema } from './cross-border-settings.js';
 
 import {
   domainDnsRecordStatusSchema,
@@ -15,8 +16,10 @@ import {
 } from './custom-domain.js';
 import { staffGrantSourceSchema, staffRoleSchema } from './identity.js';
 import { languageSchema } from './language.js';
+import { settingsStartedFromSchema } from './settings-started-from.js';
 import { inpostGeowidgetTokenSchema, shippingRatesSchema, storedShippingRatesSchema } from './shipping.js';
 import { storageCorsStatusSchema } from './storage.js';
+import { storefrontSettingInputSchema, storefrontSettingSchema } from './storefront-setting.js';
 
 export const TENANT_NAME_MAX_LENGTH = 100;
 const tenantStatusSchema = z.enum(['active', 'suspended']);
@@ -130,7 +133,7 @@ const exemptionBasisKindSchema = z.enum([
 const EXEMPTION_BASIS_MAX_LENGTH = 256;
 
 export type ExemptionBasisKind = z.infer<typeof exemptionBasisKindSchema>;
-const invoiceVatTreatmentSchema = z.discriminatedUnion('kind', [
+export const invoiceVatTreatmentSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('rate'),
     percent: z.union([z.literal(5), z.literal(8), z.literal(23)]),
@@ -149,6 +152,21 @@ export type InvoiceVatResolution =
 export const signInNoticeSchema = z.object({
   enabled: z.boolean(),
   text: z.string().trim().max(600),
+});
+export type SignInNotice = z.infer<typeof signInNoticeSchema>;
+
+const INVALID_SIGN_IN_NOTICE_EDIT = { message: `Send at least one valid field of: ${Object.keys(signInNoticeSchema.shape).join(', ')}` };
+
+export const signInNoticeInputSchema = z.union([
+  signInNoticeSchema,
+  signInNoticeSchema.partial().strict()
+    .refine((edit) => Object.values(edit).some((value) => value !== undefined), INVALID_SIGN_IN_NOTICE_EDIT),
+], { errorMap: () => INVALID_SIGN_IN_NOTICE_EDIT });
+export type SignInNoticeInput = z.infer<typeof signInNoticeInputSchema>;
+
+export const mergeSignInNotice = (stored: SignInNotice, edit: SignInNoticeInput): SignInNotice => ({
+  enabled: edit.enabled ?? stored.enabled,
+  text: edit.text ?? stored.text,
 });
 
 export const tenantSettingsSchema = z.object({
@@ -190,9 +208,11 @@ export const tenantSettingsSchema = z.object({
   invoicingProvider: z.enum(['ifirma', 'ksef']).nullable().optional(),
   invoiceSellerName: z.string().nullable().optional(),
   invoiceSellerAddress: z.string().nullable().optional(),
+  crossBorderVat: crossBorderVatSettingsSchema.nullable().optional(),
   shippingRates: storedShippingRatesSchema.optional(),
   inpostGeowidgetToken: inpostGeowidgetTokenSchema.nullable().optional(),
   checkoutReturnOrigins: checkoutReturnOriginsSchema.optional(),
+  storefront: storefrontSettingSchema.optional(),
 }).extend(tenantSocialSchema.shape);
 
 export type TenantSettings = z.output<typeof tenantSettingsSchema>;
@@ -230,7 +250,7 @@ export const updateTenantSettingsInputSchema = z.object({
   analyticsLoadWithoutConsent: z.boolean().optional(),
   ...metaCapiSettingsShape,
   checkoutAppearance: checkoutAppearanceSchema.nullable().optional(),
-  signInNotice: signInNoticeSchema.optional(),
+  signInNotice: signInNoticeInputSchema.optional(),
   name: tenantSchema.shape.name.optional(),
   defaultLanguage: languageSchema.optional(),
   socialLinks: z.array(tenantSocialLinkSchema).max(SOCIAL_LINKS_MAX_COUNT).optional(),
@@ -290,9 +310,12 @@ export const updateTenantSettingsInputSchema = z.object({
   invoicingProvider: z.enum(['ifirma', 'ksef']).optional(),
   invoiceSellerName: z.string().trim().min(1).nullable().optional(),
   invoiceSellerAddress: z.string().trim().min(1).nullable().optional(),
+  crossBorderVat: crossBorderVatSettingsInputSchema.nullable().optional(),
   shippingRates: shippingRatesSchema.optional(),
   inpostGeowidgetToken: inpostGeowidgetTokenSchema.or(z.literal('')).nullable().transform((value) => value === '' ? null : value).optional(),
   checkoutReturnOrigins: checkoutReturnOriginsSchema.optional(),
+  storefront: storefrontSettingInputSchema.optional(),
+  startedFrom: settingsStartedFromSchema.optional(),
 });
 
 export type UpdateTenantSettingsInput = z.input<typeof updateTenantSettingsInputSchema>;
@@ -484,7 +507,9 @@ export const tenantRoutingSchema = z.object({
     lastCheckedAt: z.string().datetime().nullable(),
     lastError: z.string().nullable(),
     storageCorsStatus: storageCorsStatusSchema,
+    heldUntil: z.string().datetime().nullable().optional(),
   })),
+  expiredCustomDomains: z.array(z.string()).optional(),
   /** Value a creator points the custom domain at with a CNAME record. */
   customDomainTarget: z.string(),
   apexDomainsSupported: z.boolean(),

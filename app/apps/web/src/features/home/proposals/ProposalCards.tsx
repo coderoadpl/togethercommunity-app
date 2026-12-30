@@ -475,7 +475,7 @@ const groupStatusLabel = (t: Translations, status: ChangeProposalGroupOwnerView[
   status === 'open' ? t.status.pending : t.status[status];
 
 const orderedItems = (group: ChangeProposalGroupOwnerView) =>
-  group.items.toSorted((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0));
+  [...group.items].sort((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0));
 
 const GroupItem = ({
   item,

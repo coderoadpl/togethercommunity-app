@@ -51,7 +51,7 @@ export const createPurchaseSmokeTransaction = (
           tx.rollback();
         }
         return result;
-      });
+      }, { isolationLevel: 'read committed' });
     } catch (cause) {
       if (rejected !== null) return rejected;
       throw cause;

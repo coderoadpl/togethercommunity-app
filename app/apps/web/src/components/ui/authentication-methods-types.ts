@@ -10,6 +10,7 @@ interface PasskeyRow {
   id: string;
   name: string;
   createdAt: string;
+  usable: boolean;
 }
 
 export interface AuthenticationMethodsProps {

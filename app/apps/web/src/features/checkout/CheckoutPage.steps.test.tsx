@@ -17,7 +17,7 @@ const legal = { termsUrl: 'https://acme.test/terms', privacyUrl: 'https://acme.t
 
 const product = (change: Record<string, unknown> = {}) => ({
   id: 'course-1', type: 'course', deliveryMethod: 'pickup', slug: 'intro-course', title: 'Intro Course', description: 'Start here.',
-  coverUrl: null, priceCents: 4900, currency: 'PLN', prices: [], ...change,
+  coverUrl: null, priceCents: 4900, currency: 'PLN', prices: [{ id: 'price-configured', kind: 'one_time', interval: null, amountCents: typeof change['priceCents'] === 'number' ? change['priceCents'] : 4900, currency: 'PLN' }], ...change,
 });
 
 const shippingRates = [
@@ -228,7 +228,7 @@ describe('checkout step one', () => {
     renderCheckout();
 
     const email = await screen.findByLabelText(en.checkout.emailLabel);
-    expect(couponBodies).toEqual([{ productId: 'course-1', couponCode: 'SAVE' }]);
+    expect(couponBodies).toEqual([{ productId: 'course-1', priceId: 'price-configured', couponCode: 'SAVE' }]);
     expect(email).not.toBeRequired();
     expect(email).toHaveAccessibleDescription(en.checkout.couponEmailHint);
     expect(screen.getByTestId('checkout-coupon-error')).toHaveTextContent(en.checkout.couponEmailRequiredFullPrice);
@@ -238,7 +238,7 @@ describe('checkout step one', () => {
 
     await userEvent.type(email, 'buyer@example.org');
     expect(await screen.findByTestId('checkout-coupon-final')).toHaveTextContent(exact(en.checkout.couponAfterDiscount({ price: pln(3920) })));
-    expect(couponBodies.at(-1)).toEqual({ productId: 'course-1', couponCode: 'SAVE', email: 'buyer@example.org' });
+    expect(couponBodies.at(-1)).toEqual({ productId: 'course-1', priceId: 'price-configured', couponCode: 'SAVE', email: 'buyer@example.org' });
     const pay = screen.getByTestId('checkout-pay-cta');
     await waitFor(() => expect(pay).toBeEnabled());
     expect(pay).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(3920) })));
@@ -273,7 +273,7 @@ describe('checkout step one', () => {
 
     await userEvent.type(email, 'buyer@example.org');
     await waitFor(() => expect(pay).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(3920) }))));
-    expect(couponBodies.at(-1)).toEqual({ productId: 'course-1', couponCode: 'SAVE', email: 'buyer@example.org' });
+    expect(couponBodies.at(-1)).toEqual({ productId: 'course-1', priceId: 'price-configured', couponCode: 'SAVE', email: 'buyer@example.org' });
     await waitFor(() => expect(pay).toBeEnabled());
     await userEvent.click(pay);
     await waitFor(() => expect(sessions).toHaveLength(2));
@@ -326,7 +326,7 @@ describe('checkout step one', () => {
     await userEvent.type(email, 'buyer@example.org{Enter}');
 
     await waitFor(() => expect(couponBodies).toHaveLength(2));
-    expect(couponBodies.at(-1)).toEqual({ productId: 'course-1', couponCode: 'SAVE', email: 'buyer@example.org' });
+    expect(couponBodies.at(-1)).toEqual({ productId: 'course-1', priceId: 'price-configured', couponCode: 'SAVE', email: 'buyer@example.org' });
     const remove = await screen.findByRole('button', { name: en.checkout.couponRemoveLabel({ code: 'SAVE' }) });
     await waitFor(() => expect(remove).toHaveFocus());
     expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(3920) })));
@@ -407,7 +407,7 @@ describe('checkout step one', () => {
     expect(await screen.findByTestId('checkout-coupon-final')).toHaveTextContent(exact(en.checkout.couponAfterDiscount({ price: pln(3920) })));
     expect(screen.getByText(exact(en.checkout.omnibusLowest({ price: pln(4500) })))).toBeVisible();
     expect(screen.queryByLabelText(en.checkout.emailLabel)).not.toBeInTheDocument();
-    expect(couponBodies).toEqual([{ productId: 'course-1', couponCode: 'SAVE' }]);
+    expect(couponBodies).toEqual([{ productId: 'course-1', priceId: 'price-configured', couponCode: 'SAVE' }]);
     expect(screen.getByTestId('checkout-summary-total')).toHaveTextContent(exact(pln(3920)));
     await userEvent.click(screen.getByTestId('checkout-pay-cta'));
     await waitFor(() => expect(sessions).toHaveLength(1));
@@ -434,7 +434,7 @@ describe('checkout step one', () => {
     await userEvent.click(pay);
     await waitFor(() => expect(sessions).toHaveLength(1));
     expect(sessions[0]).toMatchObject({ email: 'buyer@example.org', termsAccepted: true, couponCode: 'SAVE' });
-    expect(couponBodies).toEqual([{ productId: 'course-1', couponCode: 'SAVE' }]);
+    expect(couponBodies).toEqual([{ productId: 'course-1', priceId: 'price-configured', couponCode: 'SAVE' }]);
   });
 
   it('opens the invoice and the code rows as buttons that control their panels', async () => {

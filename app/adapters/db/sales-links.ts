@@ -35,7 +35,7 @@ export const createSalesLinkRepository = (db: Db): SalesLinkRepository => ({
     if (row === undefined) return err(appError('conflict', 'Sales-link id or revision already exists'));
     await tx.insert(salesLinkEvents).values({ tenantId, salesLinkId: link.id, revision: link.revision, type: expectedRevision === null ? 'created' : 'updated', snapshot: link, occurredAt: link.updatedAt });
     return ok(parseRow(row));
-  }),
+  }, { isolationLevel: 'read committed' }),
   delete: async (tenantId, id, occurredAt, expectedRevision) => db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`sales-links:${tenantId}`}, 0))`);
     const [existing] = await tx.select().from(salesLinks).where(and(eq(salesLinks.tenantId, tenantId), eq(salesLinks.id, id), isNull(salesLinks.deletedAt))).for('update');
@@ -47,5 +47,5 @@ export const createSalesLinkRepository = (db: Db): SalesLinkRepository => ({
     await tx.update(salesLinks).set({ deletedAt: occurredAt, active: false, revision, updatedAt: occurredAt }).where(and(eq(salesLinks.tenantId, tenantId), eq(salesLinks.id, id)));
     await tx.insert(salesLinkEvents).values({ tenantId, salesLinkId: id, revision, type: 'deleted', snapshot: { ...parseRow(existing), revision, active: false, updatedAt: occurredAt }, occurredAt });
     return ok(undefined);
-  }),
+  }, { isolationLevel: 'read committed' }),
 });

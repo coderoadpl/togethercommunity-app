@@ -34,7 +34,7 @@ describe('transactional e-mail transport resolvers', () => {
     const send = vi.fn(async () => ok({ messageId: 'platform-message' }));
     const port = { send, healthcheck: async () => ok({ healthy: true as const }), test: async () => ok({ code: 'email.available' as const, message: 'Available' }) };
     const emailFor = vi.fn(() => port);
-    const repository = { findByTenant: async () => settings, findByWebhookToken: async () => settings, upsert: async () => settings };
+    const repository = { findByTenant: async () => settings, findByWebhookToken: async () => settings, upsert: async () => settings, updateQuotaIfSesStateMatches: async () => false };
     const transports = createEmailIntegrationTransportResolver({
       ses: createTenantSesTransactionalResolver(repository, transport, infrastructure, emailFor),
       smtp: createSmtpTransactionalResolver(transport, emailFor),
@@ -92,6 +92,7 @@ describe('transactional e-mail transport resolvers', () => {
       findByTenant: async () => tenantSettings,
       findByWebhookToken: async () => tenantSettings,
       upsert: async () => tenantSettings,
+      updateQuotaIfSesStateMatches: async () => false,
     };
     const emailFor = vi.fn(() => ({
       healthcheck: async () => ok({ healthy: true as const }),
@@ -157,6 +158,7 @@ describe('transactional e-mail transport resolvers', () => {
         findByTenant: async () => tenantSettings,
         findByWebhookToken: async () => tenantSettings,
         upsert: async () => tenantSettings,
+        updateQuotaIfSesStateMatches: async () => false,
       },
       workspaceEmailTransport({ settings: { findByTenant: async () => tenantSettings }, credentials: {
         resolve: async () =>
@@ -221,6 +223,7 @@ describe('transactional e-mail transport resolvers', () => {
           findByTenant: async () => tenantSettings,
           findByWebhookToken: async () => tenantSettings,
           upsert: async (_tenantId, next) => next,
+          updateQuotaIfSesStateMatches: async () => false,
         },
         workspaceEmailTransport({ settings: { findByTenant: async () => tenantSettings }, credentials: {
           resolve: async () => credentialsResolve
@@ -332,7 +335,7 @@ describe('transactional e-mail transport resolvers', () => {
     const ses = vi.fn(() => email);
     const smtp = vi.fn(() => email);
     const resend = vi.fn(() => email);
-    const repository = { findByTenant: async () => settings, findByWebhookToken: async () => settings, upsert: async () => settings };
+    const repository = { findByTenant: async () => settings, findByWebhookToken: async () => settings, upsert: async () => settings, updateQuotaIfSesStateMatches: async () => false };
     const resolver = createEmailIntegrationTransportResolver({
       ses: createTenantSesTransactionalResolver(repository, transport, infrastructure, ses),
       smtp: createSmtpTransactionalResolver(transport, smtp), resend: createResendTransactionalResolver(transport, resend),
@@ -362,7 +365,7 @@ describe('transactional e-mail transport resolvers', () => {
     const ses = vi.fn(() => email);
     const smtp = vi.fn(() => email);
     const resend = vi.fn(() => email);
-    const repository = { findByTenant: async () => settings, findByWebhookToken: async () => settings, upsert: async () => settings };
+    const repository = { findByTenant: async () => settings, findByWebhookToken: async () => settings, upsert: async () => settings, updateQuotaIfSesStateMatches: async () => false };
     const resolver = createEmailIntegrationTransportResolver({
       ses: createTenantSesTransactionalResolver(repository, transport, infrastructure, ses),
       smtp: createSmtpTransactionalResolver(transport, smtp), resend: createResendTransactionalResolver(transport, resend),
@@ -405,7 +408,7 @@ describe('transactional e-mail transport resolvers', () => {
       const ses = vi.fn(() => email);
       const smtp = vi.fn(() => email);
       const resend = vi.fn(() => email);
-      const repository = { findByTenant: async () => bundle.settings, findByWebhookToken: async () => bundle.settings, upsert: async () => bundle.settings };
+      const repository = { findByTenant: async () => bundle.settings, findByWebhookToken: async () => bundle.settings, upsert: async () => bundle.settings, updateQuotaIfSesStateMatches: async () => false };
       const resolver = createEmailIntegrationTransportResolver({
         ses: createTenantSesTransactionalResolver(repository, transport, infrastructure, ses),
         smtp: createSmtpTransactionalResolver(transport, smtp), resend: createResendTransactionalResolver(transport, resend),
@@ -434,6 +437,7 @@ describe('transactional e-mail transport resolvers', () => {
       findByTenant: async () => persisted,
       findByWebhookToken: async () => persisted,
       upsert: async (_tenantId: string, next: TenantSesSettings) => { persisted = next; return next; },
+      updateQuotaIfSesStateMatches: async () => false,
     };
     const transport = workspaceEmailTransport({
       settings: repository,

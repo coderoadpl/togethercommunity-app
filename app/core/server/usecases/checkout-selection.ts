@@ -1,7 +1,9 @@
-import { CART_CURRENCY_MISMATCH_MESSAGE, CART_PRICE_REQUIRED_MESSAGE, cartCurrencies, checkoutShippingInputSchema, err, isSellableOneTimePrice, notFound, ok, resolveCheckoutPersonalizations, resolveCheckoutReturnUrl, resolveCheckoutShipping, resolveProductVat, resolveSellableOneTimePrice, validation, type CheckoutPersonalizationRequest, type OrderLinePersonalization, type AppError, type CartLine, type CheckoutSessionInput, type CheckoutShippingSelection, type Product, type ProductPrice, type Result, type SalesLinkVariantSelection, type SupportedCurrency, type TenantSettings } from '#core/domain/index.js';
+import { CART_CURRENCY_MISMATCH_MESSAGE, CART_PRICE_REQUIRED_MESSAGE, cartCurrencies, checkoutShippingInputSchema, distinctProductChoiceExists, err, isSellableOneTimePrice, notFound, ok, resolveCheckoutPersonalizations, resolveCheckoutReturnUrl, resolveCheckoutShipping, resolveProductVat, resolveSellableOneTimePrice, validation, type CheckoutPersonalizationRequest, type OrderLinePersonalization, type AppError, type CartLine, type CheckoutSessionInput, type CheckoutShippingSelection, type Product, type ProductPrice, type Result, type SalesLinkVariantSelection, type SupportedCurrency, type TenantSettings } from '#core/domain/index.js';
 import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import type { Clock, CouponRepository, CouponRedemptionRepository, ProductPriceHistoryRepository, TenantRepository } from '../ports.js';
+import { acceptedCheckoutReturnOrigins, type WorkspaceReturnOriginDeps } from '../checkout-return-origins.js';
+import type { SurfaceOriginDeps } from '../surface-origin.js';
 import { shippingRateAvailable, shippingRateTermsFrom, shippingRateTermsMatch, type ShippingRateTerms } from '#core/domain/shipping.js';
 import { evaluateCouponForCheckout } from './coupon-checkout.js';
 import { verifyCheckoutPickupPoint, verifyFurgonetkaPickupPoint } from './pickup-points.js';
@@ -28,16 +30,16 @@ export type CheckoutReturnAddresses = Pick<CheckoutSelection, 'returnUrl' | 'can
 export const resolveCheckoutReturnAddresses = async (
   tenantId: string,
   input: { returnUrl?: string | undefined; cancelUrl?: string | undefined },
-  deps: { tenants?: Pick<TenantRepository, 'findSettings'> | undefined },
+  deps: { tenants?: (Pick<TenantRepository, 'findSettings'> & Partial<Pick<TenantRepository, 'findById'>>) | undefined; surfaceOrigins?: SurfaceOriginDeps | undefined; tenantDomains?: WorkspaceReturnOriginDeps['tenantDomains'] },
 ): Promise<Result<CheckoutReturnAddresses, AppError>> => {
   if (input.returnUrl === undefined && input.cancelUrl === undefined) return ok({});
-  const origins = (await deps.tenants?.findSettings(tenantId))?.checkoutReturnOrigins ?? [];
+  const origins = await acceptedCheckoutReturnOrigins(tenantId, await deps.tenants?.findSettings(tenantId) ?? null, deps);
   const resolved: CheckoutReturnAddresses = {};
   for (const field of ['returnUrl', 'cancelUrl'] as const) {
     const requested = input[field];
     if (requested === undefined) continue;
     const allowed = resolveCheckoutReturnUrl(requested, origins);
-    if (allowed === null) return err(validation(`${field} must be an https address on an origin allowed in the workspace checkout return origins`));
+    if (allowed === null) return err(validation(`${field} must be an https address on an origin this workspace accepts as a checkout return origin`));
     resolved[field] = allowed;
   }
   return ok(resolved);
@@ -189,7 +191,11 @@ export const checkoutProductPricing = (selection: CheckoutSelection): Result<{
   totalCents: number;
 }, AppError> => {
   if (selection.products === undefined) {
-    return ok({ productPrices: undefined, totalCents: selection.price?.amountCents ?? selection.product.priceCents });
+    if (selection.price === null || !selection.price.active || selection.price.imported === true ||
+      selection.price.tenantId !== selection.product.tenantId || selection.price.productId !== selection.product.id) {
+      return err(validation('Checkout requires an active configured price'));
+    }
+    return ok({ productPrices: undefined, totalCents: selection.price.amountCents });
   }
   const prices = resolveSalesLinkPrices(selection.products, selection.productPrices ?? []);
   if (!prices.ok) return prices;
@@ -250,12 +256,17 @@ export const salesLinkVariantEligible = (
   return resolved.ok && resolved.value[0]?.currency === currency && resolveProductVat(candidate, settings) !== null;
 };
 
+interface SelectedSalesLinkVariants {
+  products: Product[];
+  appliedSelections: SalesLinkVariantSelection[];
+}
+
 export const selectSalesLinkVariants = (
   bases: Product[],
   selections: readonly SalesLinkVariantSelection[],
   eligible: (base: Product, chosenId: string) => Product | undefined,
   strict: boolean,
-): Result<Product[], AppError> => {
+): Result<SelectedSalesLinkVariants, AppError> => {
   const chosen = new Map<string, Product>();
   const seen = new Set<string>();
   for (const selection of selections) {
@@ -269,8 +280,12 @@ export const selectSalesLinkVariants = (
     } else chosen.set(selection.productId, product);
   }
   const products = bases.map((base) => chosen.get(base.id) ?? base);
-  if (new Set(products.map((product) => product.id)).size !== products.length) {
-    return strict ? err(validation('Invalid sales link selection')) : ok(bases);
+  if (!distinctProductChoiceExists(products.map((product) => [product.id]))) {
+    return strict ? err(validation('Invalid sales link selection')) : ok({ products: bases, appliedSelections: [] });
   }
-  return ok(products);
+  const appliedSelections = bases.flatMap((base) => {
+    const product = chosen.get(base.id);
+    return product === undefined ? [] : [{ productId: base.id, variantProductId: product.id }];
+  });
+  return ok({ products, appliedSelections });
 };

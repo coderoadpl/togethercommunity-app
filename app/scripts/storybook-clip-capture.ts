@@ -25,6 +25,7 @@ interface CaptureOptions {
   path: string;
   fullPage: boolean;
   mask: Locator[];
+  beforeShot?: () => Promise<void>;
 }
 
 export const clipBounds = (width: number, height: number, viewportHeight: number): Clip[] => {
@@ -167,6 +168,7 @@ export const captureScreenshot = async (page: CapturePage, options: CaptureOptio
   const size = options.fullPage ? await measurePage(page) : undefined;
   const viewport = page.viewportSize();
   if (size === undefined || (viewport !== null && size.height <= viewport.height)) {
+    await options.beforeShot?.();
     await page.screenshot({ path: options.path, fullPage: options.fullPage, animations: 'disabled', caret: 'hide', scale: 'css', mask: options.mask });
     return;
   }
@@ -182,18 +184,16 @@ export const captureScreenshot = async (page: CapturePage, options: CaptureOptio
   if (first === undefined) throw new Error('Missing first capture band');
   await page.evaluate(() => { window.scrollTo({ left: 0, top: 0, behavior: 'instant' }); });
   await waitForPaint(page);
-  // The document path settles layout into the geometry used by the committed goldens.
-  const firstPng = await page.screenshot({ fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: first.height }, animations: 'allow', caret: 'initial', scale: 'css', mask: options.mask });
-  const firstDecoded = await sharp(firstPng, { ignoreIcc: true }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-  validateClip(firstDecoded, { ...first, width: viewport.width });
-  clips.push(firstDecoded);
-  const afterFirst = await measurePage(page);
-  if (size.width !== afterFirst.width || size.height !== afterFirst.height) {
-    throw new Error(`Page size changed during clip capture: ${size.width}x${size.height} to ${afterFirst.width}x${afterFirst.height}`);
+  // Chrome can drop an embedded frame from a document screenshot, so this one only settles layout into the geometry used by the committed goldens.
+  await page.screenshot({ fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: first.height }, animations: 'allow', caret: 'initial', scale: 'css', mask: options.mask });
+  const settled = await measurePage(page);
+  if (size.width !== settled.width || size.height !== settled.height) {
+    throw new Error(`Page size changed during clip capture: ${size.width}x${size.height} to ${settled.width}x${settled.height}`);
   }
+  await options.beforeShot?.();
   const restore = await freezePositionedElements(page);
   try {
-    for (const clip of bounds.slice(1)) {
+    for (const clip of bounds) {
       await page.evaluate((y) => { window.scrollTo({ left: 0, top: y, behavior: 'instant' }); }, clip.y);
       await restore.evaluate((update) => update(false));
       await waitForPaint(page);

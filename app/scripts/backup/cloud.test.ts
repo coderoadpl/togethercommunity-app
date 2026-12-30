@@ -61,6 +61,33 @@ describe('S3 permissions by interface', () => {
   });
 });
 
+it.each(['upload', 'listing', 'download'] as const)('preserves the SDK diagnostic for an S3 403 during %s', async (action) => {
+  const received = vi.fn();
+  const stub = createServer((request, response) => {
+    received(request.method);
+    request.resume();
+    response.writeHead(403, { 'content-type': 'application/xml' });
+    response.end('<Error><Code>AccessDenied</Code><Message>Access Denied for backup objects</Message></Error>');
+  });
+  stub.listen(0, '127.0.0.1');
+  await once(stub, 'listening');
+  const address = stub.address();
+  if (!address || typeof address === 'string') throw new Error('test expected a TCP endpoint');
+  const client = s3Client({ ...settings, endpoint: `http://127.0.0.1:${address.port}` });
+  try {
+    const reader = s3Reader(settings, client, signal);
+    const result = action === 'upload' ? s3Writer(settings, client, signal).put(key, { text: 'sample' }, 'sha256-base64')
+      : action === 'listing' ? collect(reader.list()) : reader.get(key);
+    await expect(result).rejects.toMatchObject({ message: `S3 ${action} failed`, diagnostics: {
+      cause: 's3-access-denied', tool: 's3', errorName: 'AccessDenied', httpStatus: 403,
+    } });
+    expect(received).toHaveBeenCalledTimes(1);
+  } finally {
+    client.destroy();
+    await new Promise<void>((resolve) => { stub.close(() => resolve()); });
+  }
+});
+
 it('disables shared AWS config files and ambient S3 endpoints', () => {
   const env = { AWS_CONFIG_FILE: '/test/example-config', AWS_SHARED_CREDENTIALS_FILE: '/test/example-credentials' };
   disableSharedAwsConfig(env);

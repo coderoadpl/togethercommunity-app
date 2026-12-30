@@ -21,10 +21,10 @@ Allow the product identity, public project/package metadata, legal license and
 copyright information, public vendor documentation, synthetic product fixtures,
 and reusable product code, container builds and fully generic self-host templates.
 Examples must use reserved example names (example.com, example.org, example.net,
-localhost, or angle-bracket placeholders) and documentation address ranges
-(192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32). Public resolver
-addresses are allowed only as clearly identified public resolver services, not
-operator endpoints. Allow detector implementation code and synthetic negative tests
+any name under .test or .example, localhost, or angle-bracket placeholders) and
+documentation address ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24,
+2001:db8::/32). Public resolver addresses are allowed only as clearly identified
+public resolver services, not operator endpoints. Allow detector implementation code and synthetic negative tests
 that construct shape samples without identifying a real operator. Do not flag
 removed content or unchanged context unless the change newly couples the product
 to it. Policy exceptions require a narrow exact value/pattern, path and real reason;
@@ -40,7 +40,14 @@ needs human review. Encoded data and archives require human review. Never infer 
 pass from a partial read or from a filename alone.
 
 Return exactly one JSON object through StructuredOutput, with no prose outside it:
-{"verdict":"pass"|"block","findings":[{"path":"repository path or <commit-messages> or <pull-request>","line":1,"kind":"short category","reason":"One sentence explaining the violation without repeating private data."}]}
+{"verdict":"pass"|"block","findings":[{"path":"repository path or <commit-messages> or <pull-request>","line":1,"kind":"listed category","reason":"One sentence explaining the violation without repeating private data."}]}
 A pass requires an empty findings array. A block requires at least one finding.
-Use line 1 for metadata without source line numbers. Never quote credentials or
-private values in findings. Missing evidence is a block, not a speculative pass.
+Set path to the repository path in the Path: header, never to an input file name.
+For a file in patches/, line is the line number in the new version of the file,
+counted from the @@ header of its hunk, not the position in the patch file. Use line 1
+for transient additions, metadata and patch pieces without source line numbers.
+Set kind to exactly one of: ipv4, shared-ipv4, ipv6, address-host, tailnet-host,
+provider-host, secret-reference, home-path, credential, private-term, forbidden-path,
+unscanned-content, registry-host, deployment, personal-data, private-repository,
+incomplete-input. Never quote credentials or private values in findings.
+Missing evidence is a block, not a speculative pass.

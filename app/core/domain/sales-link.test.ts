@@ -90,6 +90,24 @@ describe('resolveCancelReturnUrl', () => {
     expect(resolveCancelReturnUrl(configured, requested)).toBe(configured);
   });
 
+  it('refuses user info on the configured origin', () => {
+    expect(resolveCancelReturnUrl(configured, 'https://buyer@sales.example/offer')).toBe(configured);
+  });
+
+  it('accepts the origins the workspace controls besides the configured one', () => {
+    const workspace = ['https://shop.example', 'https://pay.example'];
+    expect(resolveCancelReturnUrl(configured, 'https://shop.example/basket', workspace)).toBe('https://shop.example/basket');
+    expect(resolveCancelReturnUrl(configured, 'https://PAY.example/basket', workspace)).toBe('https://PAY.example/basket');
+    expect(resolveCancelReturnUrl(configured, 'https://shop.example.other.example/basket', workspace)).toBe(configured);
+    expect(resolveCancelReturnUrl(configured, 'https://buyer@shop.example/basket', workspace)).toBe(configured);
+    expect(resolveCancelReturnUrl(configured, 'http://shop.example/basket', workspace)).toBe(configured);
+  });
+
+  it('accepts a workspace origin when no cancel address is configured', () => {
+    expect(resolveCancelReturnUrl(null, 'https://shop.example/basket', ['https://shop.example'])).toBe('https://shop.example/basket');
+    expect(resolveCancelReturnUrl(null, 'https://other.example/basket', ['https://shop.example'])).toBeUndefined();
+  });
+
   it.each([undefined, null])('returns undefined without configuration %s, even with a request', (value) => {
     expect(resolveCancelReturnUrl(value)).toBeUndefined();
     expect(resolveCancelReturnUrl(value, configured)).toBeUndefined();

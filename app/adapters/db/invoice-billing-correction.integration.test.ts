@@ -1,13 +1,15 @@
 import { eq, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ok, orderSchema, type Identity } from '#core/domain/index.js';
-import { correctInvoiceBilling, requestInvoice, type InvoiceDeps } from '#core/server/index.js';
+import { CROSS_BORDER_VAT_DISABLED, ok, orderSchema, type Identity } from '#core/domain/index.js';
+import { correctInvoiceBilling, decideStoredOrderVat, requestInvoice, type InvoiceDeps } from '#core/server/index.js';
 import { workspaceInvoicingConfigReader } from '#core/server/testing/payment-source-fake.js';
 
 import { createFakeInvoicing } from '../invoicing/fake.js';
 
 import { createInvoiceRepository } from './invoice-repositories.js';
+import { createOrderVatDecisionRepository } from './order-vat-decisions.js';
+import { createLockWaitWatch, SESSION_DEFAULTS } from './lock-wait-test-helpers.js';
 import { createOrderRepository, createTenantRepository, createTenantSecretRepository } from './repositories.js';
 import { invoiceEvents, invoices, members, orders, products, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -21,6 +23,7 @@ const identity: Identity = {
   memberId: null, memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: false,
 };
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 
 beforeAll(async () => {
   const baseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -30,21 +33,31 @@ beforeAll(async () => {
   await database.db.insert(members).values({ id: 'buyer', tenantId: 'workspace', userId: 'buyer', email: 'buyer@example.test', createdAt: now });
   await database.db.insert(products).values({ id: 'product', tenantId: 'workspace', slug: 'download', type: 'digital_download', title: 'Download', description: '', priceCents: 100, currency: 'PLN', published: true, createdAt: now });
   const repo = createOrderRepository(database.db);
-  for (const id of ['stored', 'rollback', 'correction-first', 'issue-first']) {
+  for (const id of ['stored', 'rollback', 'correction-first', 'issue-first', 'reservation-corrected', 'reservation-pending', 'reservation-domestic-reroute', ...SESSION_DEFAULTS]) {
     await repo.create('workspace', orderSchema.parse({
       id, tenantId: 'workspace', memberId: 'buyer', productId: 'product', priceId: null, kind: 'one_time', status: 'paid',
       amountCents: 100, currency: 'PLN', provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0,
-      billing: id === 'issue-first' ? correction : original, createdAt: now,
+      billing: id === 'issue-first' ? correction : { ...original, country: id === 'reservation-domestic-reroute' ? 'DE' : 'PL' }, createdAt: now,
+      ...(id.startsWith('reservation-') ? { paidAt: now, providerObjectIds: { paymentIntent: 'pi_reservation' } } : {}),
     }));
   }
 });
 
 afterAll(async () => { await database?.close(); });
 
+const crossBorderDeps = (cardCountry: () => Promise<string | null>): NonNullable<InvoiceDeps['crossBorder']> => ({
+  settings: createTenantRepository(database.db),
+  decisions: createOrderVatDecisionRepository(database.db),
+  exchangeRates: { midRateBefore: async () => { throw new Error('No exchange rate needed'); } },
+  vies: { checkVatNumber: async () => { throw new Error('No VIES consultation needed'); } },
+  paymentCountry: { cardCountry },
+});
+
 const deps = (auditId: string) => ({
   invoices: createInvoiceRepository(database.db),
   ids: { nextId: () => auditId },
   clock: { nowIso: () => now },
+  crossBorder: null,
 });
 
 describe('invoice billing correction persistence', () => {
@@ -84,6 +97,20 @@ describe('invoice billing correction persistence', () => {
     expect(order).toMatchObject({ billing: original, billingCorrection: correction });
     expect(await database.db.select().from(invoiceEvents).where(eq(invoiceEvents.orderId, 'rollback'))).toHaveLength(1);
   });
+});
+
+it.each(SESSION_DEFAULTS)('sees an invoice recorded while the order lock was awaited, with %s as the session default', async (sessionDefault) => {
+  const records = await takeAfterHolderCommits({
+    databaseUrl: database.url,
+    sessionDefault,
+    hold: async (tx) => {
+      await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, sessionDefault)).for('update');
+      await tx.insert(invoices).values({ id: sessionDefault, tenantId: 'workspace', orderId: sessionDefault, status: 'requested', provider: 'ifirma', createdAt: now });
+    },
+    take: async (db) => createInvoiceRepository(db).withInvoiceOrderLock?.('workspace', sessionDefault, async (locked) =>
+      ok((await locked.listInvoiceRecords('workspace')).map(({ id }) => id))),
+  });
+  expect(records).toEqual(ok([sessionDefault]));
 });
 
 const withTransactionGate = (onEnter: () => void | Promise<void>): InvoiceDeps['invoices'] => {
@@ -180,11 +207,62 @@ const issueDeps = () => {
       configSources: workspaceInvoicingConfigReader({ tenants, tenantSecrets }),
       ids: { nextId: () => crypto.randomUUID() },
       clock: { nowIso: () => now },
+      crossBorder: null,
     } satisfies Omit<InvoiceDeps, 'invoices'>,
   };
 };
 
 describe('invoice claim and billing correction serialization', () => {
+  it('audits a correction during an unfinished reservation and refuses completion using the old billing', async () => {
+    const orderId = 'reservation-corrected';
+    const repository = createOrderRepository(database.db);
+    const sold = await repository.findById('workspace', orderId);
+    if (sold === null) throw new Error('Missing order');
+    const entered = transactionSignal();
+    const release = transactionSignal();
+    const crossBorder = crossBorderDeps(async () => { entered.resolve(); await release.promise; return 'PL'; });
+    const decisions = crossBorder.decisions;
+    const input = { tenantId: 'workspace', order: sold, settings: { ...CROSS_BORDER_VAT_DISABLED, enabled: true }, workspaceVat: { kind: 'rate' as const, percent: 23 as const }, sellerVatExempt: false, requesterNip: null };
+    const pending = decideStoredOrderVat(input, { ...crossBorder, clock: { nowIso: () => now } });
+    try {
+      await entered.promise;
+      expect(await decisions.findByOrder('workspace', orderId)).toMatchObject({ status: 'pending', pendingReason: null, thresholdNetPlnCents: 0 });
+      expect(await correctInvoiceBilling({ identity }, orderId, correction, { ...deps('reservation-audit'), crossBorder })).toEqual(ok(null));
+    } finally { release.resolve(); }
+    expect(await pending).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'order_changed' } } });
+    expect(await database.db.select().from(invoiceEvents).where(eq(invoiceEvents.orderId, orderId))).toMatchObject([{ type: 'billing_corrected', meta: { actorId: 'owner' } }]);
+    const corrected = await repository.findById('workspace', orderId);
+    if (corrected === null) throw new Error('Missing corrected order');
+    expect(await decideStoredOrderVat({ ...input, order: corrected }, { ...crossBorder, clock: { nowIso: () => now } })).toMatchObject({ ok: true, value: { status: 'decided' } });
+    expect(await correctInvoiceBilling({ identity }, orderId, { ...correction, address: 'Second Street 2' }, { ...deps('refused-audit'), crossBorder })).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  });
+
+  it('finishes an interrupted PLN reservation after a correction makes the order domestic', async () => {
+    const orderId = 'reservation-domestic-reroute';
+    const crossBorder = crossBorderDeps(async () => { throw new Error('Lookup process stopped'); });
+    const sold = await createOrderRepository(database.db).findById('workspace', orderId);
+    if (sold === null) throw new Error('Missing order');
+    await expect(decideStoredOrderVat({ tenantId: 'workspace', order: sold, settings: { ...CROSS_BORDER_VAT_DISABLED, enabled: true }, workspaceVat: { kind: 'rate', percent: 23 }, sellerVatExempt: false, requesterNip: null }, { ...crossBorder, clock: { nowIso: () => now } })).rejects.toThrow('Lookup process stopped');
+    expect(await crossBorder.decisions.findByOrder('workspace', orderId)).toMatchObject({ status: 'pending', pendingReason: null });
+    expect(await correctInvoiceBilling({ identity }, orderId, correction, { ...deps('domestic-reroute-audit'), crossBorder })).toEqual(ok(null));
+    crossBorder.paymentCountry = { cardCountry: async () => 'PL' };
+    const { deps: issuance } = issueDeps();
+    expect(await requestInvoice({ identity }, orderId, { ...issuance, invoices: createInvoiceRepository(database.db), crossBorder })).toMatchObject({ ok: true, value: { status: 'issued' } });
+    expect(await crossBorder.decisions.findByOrder('workspace', orderId)).toMatchObject({ status: 'decided', pendingReason: null, lines: [{ row: 'D1' }] });
+  });
+
+  it('still refuses a correction for a pending outcome with a known cause', async () => {
+    const orderId = 'reservation-pending';
+    const crossBorder = crossBorderDeps(async () => { throw new Error('Interrupted lookup'); });
+    const decisions = crossBorder.decisions;
+    const sold = await createOrderRepository(database.db).findById('workspace', orderId);
+    if (sold === null) throw new Error('Missing order');
+    await expect(decideStoredOrderVat({ tenantId: 'workspace', order: sold, settings: { ...CROSS_BORDER_VAT_DISABLED, enabled: true }, workspaceVat: { kind: 'rate', percent: 23 }, sellerVatExempt: false, requesterNip: null }, { ...crossBorder, clock: { nowIso: () => now } })).rejects.toThrow('Interrupted lookup');
+    const source = await decisions.findByOrder('workspace', orderId);
+    if (source === null) throw new Error('Missing interrupted reservation');
+    await decisions.decide('workspace', { orderId, mode: 'live', taxYear: source.taxYear, taxPointDate: source.taxPointDate }, () => ok({ ...source, status: 'pending', pendingReason: 'exchange_rate_unavailable', thresholdNetPlnCents: null }));
+    expect(await correctInvoiceBilling({ identity }, orderId, correction, { ...deps('pending-refused'), crossBorder })).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  });
   it('uses the correction committed by the transaction the issue waited for', async () => {
     const orderId = 'correction-first';
     const { deps, issueInvoice } = issueDeps();

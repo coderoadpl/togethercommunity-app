@@ -188,6 +188,7 @@ describe('dispatch-ci plan', () => {
   it.each([
     [{ GITHUB_EVENT_NAME: 'pull_request', GITHUB_BASE_REF: 'staging', GITHUB_REF: 'refs/pull/7/merge' }, 'pull_request', 'staging'],
     [{ GITHUB_EVENT_NAME: 'pull_request', GITHUB_BASE_REF: 'main', GITHUB_REF: 'refs/pull/7/merge' }, 'pull_request', 'main'],
+    [{ GITHUB_EVENT_NAME: 'pull_request', GITHUB_BASE_REF: 'staging-next', GITHUB_REF: 'refs/pull/7/merge' }, 'pull_request', 'staging'],
     [{ GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/staging' }, 'push', 'staging'],
     [{ GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main' }, 'push', 'main'],
   ])('resolves %o', (env, event, branch) => {
@@ -200,6 +201,8 @@ describe('dispatch-ci plan', () => {
     [{}, 'event ""'],
     [{ GITHUB_EVENT_NAME: 'pull_request', GITHUB_BASE_REF: 'feature' }, 'base branch "feature"'],
     [{ GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/feature' }, 'ref "refs/heads/feature"'],
+    [{ GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/staging-next' }, 'ref "refs/heads/staging-next"'],
+    [{ GITHUB_EVENT_NAME: 'pull_request', GITHUB_BASE_REF: 'staging-next-feature' }, 'base branch "staging-next-feature"'],
     [{ GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/tags/main' }, 'ref "refs/tags/main"'],
   ])('fails closed on %o', (env, message) => {
     expect(() => resolveEventContext(env)).toThrow(message);
@@ -223,6 +226,27 @@ describe('dispatch-ci plan', () => {
         expect(planDispatch(committed, { event, branch }).jobs.every((job) => job.run)).toBe(true);
       }
     }
+  });
+
+  it('uses the staging job plan, required modes and full e2e matrix for staging-next pull requests', () => {
+    const committed = loadManifest();
+    const outputsForBase = (base: string) => planOutputs(planDispatch(committed, resolveEventContext({
+      GITHUB_EVENT_NAME: 'pull_request',
+      GITHUB_BASE_REF: base,
+      GITHUB_REF: 'refs/pull/7/merge',
+    })));
+    const stagingNext = outputsForBase('staging-next');
+
+    expect(stagingNext).toEqual(outputsForBase('staging'));
+    for (const id of ['check', 'smoke', 'visual', 'e2e', 'dependency-audit', 'telemetry-mongodb']) {
+      expect(stagingNext[`run-${id}`]).toBe('true');
+    }
+    expect(JSON.parse(stagingNext['matrix-e2e'] ?? '')).toEqual(
+      committed.jobs.find((job) => job.id === 'e2e')?.matrix,
+    );
+    expect(parsePlan(stagingNext['plan'])).toEqual(
+      planDispatch(committed, { event: 'pull_request', branch: 'staging' }),
+    );
   });
 
   it('writes the plan, one run flag per job and the matrix as outputs', () => {
@@ -300,6 +324,18 @@ const apiDetails: RunDetails = {
 };
 
 describe('dispatch-ci gate', () => {
+  it.each(['success', 'failure', 'cancelled', 'skipped'] as const)('gates the committed backup image result: %s', (result) => {
+    const committed = loadManifest();
+    const planned = planDispatch(committed, { event: 'pull_request', branch: 'staging' });
+    const needsRaw = JSON.stringify(Object.fromEntries([
+      [committed.planJob, { result: 'success' }],
+      ...planned.jobs.map((job) => [job.id, { result: job.id === 'backup-image' ? result : 'success' }]),
+    ]));
+    const verdict = decideGate({ planJob: committed.planJob, needsRaw, planRaw: JSON.stringify(planned), details: null });
+    expect(verdict.green).toBe(result === 'success');
+    if (result !== 'success') expect(verdict.headline).toContain('backup-image');
+  });
+
   it.each([
     ['every planned job passed', needs({}), true,
       'dispatch-ci: GREEN — 3 planned job(s) matched the plan for pull_request on staging'],

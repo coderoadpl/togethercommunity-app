@@ -58,7 +58,7 @@ export const createConsentEvidenceRetentionRepository = (
         eq(marketingConsents.tenantId, tenantId), inArray(marketingConsents.id, ids),
       )).returning({ id: marketingConsents.id });
       return deleted.length;
-    }));
+    }, { isolationLevel: 'read committed' }));
     const terms = await purgeBatches(options, async () => {
       const result = await db.execute(sql`
         WITH batch AS (

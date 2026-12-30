@@ -134,22 +134,22 @@ landed is observe-only, and the monitor arms itself on its next green run.
 - `[database-pool] Idle client removed: … total=… idle=… waiting=…` means
   the query pool discarded a broken idle connection. The counters describe the
   remaining total connections, idle connections and callers waiting for a client.
-- `[trusted-origins] Using cached origins after domain lookup failed: … cold=…`
-  is logged once per outage with a sanitized error chain. `cold=true` means no
-  domain lookup has succeeded and only configured origins are trusted;
-  `cold=false` means the last successfully loaded custom origins remain trusted.
-- `[trusted-origins] Domain lookup recovered after N failures` means a refresh
-  succeeded after the reported number of failed lookups. It replaces the cached
-  custom origins and starts the normal 60-second freshness window.
 
-The incident signature is an auth 403 `INVALID_CALLBACK_URL` on a custom domain
-next to a trusted-origins failure line in the same minute. Failed lookups impose
-a one-second backoff instead of renewing the 60-second success cache. Once the
-database answers again, custom-domain sign-in recovers on the next request after
-the backoff, with at most one second of backoff remaining; no background retry
-runs. A link rejected by origin validation remains usable after recovery.
-Unknown origins remain rejected. These diagnostics do not change alerts;
-owner-side monitors follow the observe-only doctrine above.
+A failed verified-domain lookup during sign-in or the request origin check
+ends that request in `500` with the error code `internal`; a lock error on a
+request that is safe to repeat ends in a retryable `503` instead
+([Answers to lock errors](data-atomicity.md#answers-to-lock-errors)). On a custom domain
+every `/api/auth/*` request fails at the host class guard, before the sign-in
+adapter runs. On the platform host and workspace subdomains the sign-in handler
+fails while it computes its trusted origins, and a signed-in request fails at
+the request origin check. These failures pass through the server error seam,
+which writes no log line and records the exception on the request's trace span.
+A lookup that fails inside the sign-in library's router (the passkey host check
+and the library's own origin check) gets the router's own `500` and the general
+`[Better Auth] error: …` line. A failed read is never cached and nothing retries
+in the background: sign-in recovers on the first request after the database
+answers again. These diagnostics do not change alerts; owner-side monitors
+follow the observe-only doctrine above.
 
 ## `GET /api/health` instance description
 
@@ -280,17 +280,65 @@ decides whether that failure pages.
 
 ## Post-deploy remote smoke
 
-`.github/workflows/prod-smoke.yml` runs on manual `workflow_dispatch` — the
-supported Kubernetes path, passing the full 40-character `expected_sha` — and
-also listens to `deployment_status` with state `success` and environment
-`Production` if an external delivery step publishes a GitHub deployment status. A
-`deployment_status` run smokes the tenant smoke host
+`.github/workflows/prod-smoke.yml` selects its automatic trigger with the
+repository Actions variable `PROD_SMOKE_DELIVERY`:
+
+- Unset or `hosting`: successful `Production` deployment statuses keep starting
+  smoke, and manual dispatch remains available. Scheduled ticks skip both jobs
+  before checkout, network requests or credentials. An empty manual
+  `expected_sha` still skips the match and is not sufficient promotion evidence.
+- `cluster`: provider deployment events skip. Every ten minutes a probe reads
+  the canonical tenant origin's public `/api/health` commit and looks up
+  `prod-smoke-cluster-pass-<sha>` and `alert-gate-prod-smoke-production` by exact
+  artifact name. A pass must be unexpired, from `main` in this repository, and
+  created at or after the newest unexpired alert state. Otherwise the commit
+  is due, including a passed rollback target after a newer recorded failure.
+  Each lookup has at most three 20-second attempts with two-second delays:
+  at most six artifact requests, independent of history size. Missing, expired
+  or unavailable state or markers make the commit due rather than silent.
+
+A pass marker requires a scheduled canonical production measurement on `main`,
+active cluster delivery, all measured checks green, and `state_written=true`
+from the shared alert gate. The marker is retained for 90 days. Manual dispatch
+never writes a pass marker. A failed repeat writes no marker; its newer alert
+state invalidates an older pass. Repeated failures remain due
+but the gate suppresses duplicate pages. A real green recovery clears the
+incident through the gate before a new marker makes subsequent ticks skip.
+If the gate holds because it cannot read state, no marker is written and the
+next tick can retry recovery. A served tree predating `state_written` cannot
+record a marker and is measured every tick even when green: with configured
+credentials this means one fixture reset and member sign-in per tick, six per
+hour. Older trees must remain compatible with current smoke dependencies.
+
+Before scheduled checkout, a comparison must prove the served commit belongs
+to `main`, with at most three 20-second attempts and two-second delays between
+attempts. Scheduled checks use that verified tree, not the current `main` head.
+The scheduled alias wait is bounded to 300 seconds including request time:
+12 attempts with a 15-second request timeout and a ten-second sleep each.
+Invalid public health commits or failed health reads fail the probe without
+changing alert state. A health SHA must be exactly 40 lower-case hex characters.
+An unreachable health endpoint at the initial probe, or a served commit that
+is not on `main`, produces a red scheduled run without a page: cluster smoke
+no longer covers outage paging at those pre-measurement steps. Outage paging
+is left to the hourly `prod-health.yml` workflow. Red scheduled runs notify by
+e-mail whoever last changed the schedule line.
+
+Publishing a release or approving a rollback does not deploy or start smoke.
+The first cluster tick may measure the current commit without a new release;
+GitHub may delay or skip scheduled ticks. A same-SHA re-release with a current
+marker is not detected automatically: repeat it by manual dispatch. Health
+attests neither an image digest nor every replica's identity.
+
+Manual cluster dispatch requires a full lower-case `expected_sha`; off-main
+cluster dispatches are diagnostic and cannot use production credentials or
+alert state. Delivery always follows the repository variable, with no override
+input. A provider or scheduled run smokes the tenant smoke host
 `https://<SMOKE_TENANT>.togethercommunity.app`; a manual dispatch smokes its
 `base_url` input, or `PROD_BASE_URL` when the input is empty. Both the wait and
 the checks target that one host — every tenant host serves `/api/health`, so the
 commit attestation holds on the tenant's own host and the smoke never signs a
 member of one tenant in on another's. It waits until that host reports the
-deployment's commit (up to five minutes), reseeds the smoke tenant, then runs
+deployment's commit, reseeds the smoke tenant, then runs
 `pnpm run smoke:remote` (`app/scripts/remote-smoke.ts`) with `EXPECTED_SHA` set
 to that commit.
 
@@ -298,22 +346,47 @@ The resolved host must be one canonical https origin: `https://`, a lower-case
 host name, and nothing after it (no credentials, port, path, query or trailing
 slash). `SMOKE_TENANT` must be one lower-case label of at most 63 characters:
 letters, digits and inner hyphens, with no dot, and never `staging`, the label
-of the staging platform host. The commit must be empty or the full 40-character
-lower-case SHA. Any other value fails the run with an error before anything is
-smoked, so it never reaches the alert gate. The wait keeps only a full commit id
-from the health response; anything else is treated as not matching.
+of the staging platform host. A nonempty expected SHA, and every cluster dispatch
+SHA, must be a full 40-character lower-case SHA. Invalid inputs fail before
+checkout or any credential-bearing step, and
+never reach the alert gate. The wait keeps only a full commit id from the health
+response; anything else is treated as not matching. On schedule only, if the
+wait ends serving a different valid full lower-case commit, the measurement is
+superseded: a notice and summary explain it, the run ends green, and no alert
+gate, SMS, state or pass marker is produced. The next tick decides for the commit
+then served. An unreachable endpoint, empty or invalid value remains a
+`deployment-alias` failure; provider and dispatch mismatches remain strict.
 
-A manual dispatch may leave `expected_sha` empty, and the wait and the
-`health-attestation` match are then both skipped, so any commit the host serves
-is accepted.
+A scheduled tick that finds nothing due skips the entire smoke job, including
+reseed, credentials and alert actions. It cannot recover, reset, hide or page an
+earlier failure. The shared alert-gate history and state-change policy are
+unchanged. Only smoke jobs whose condition is true use the `prod-smoke`
+concurrency group with `cancel-in-progress: false`; non-measuring jobs get a
+unique group per run and attempt, and probes have no concurrency group. Thus
+skipped events cannot replace a pending measurement. Measuring jobs still share
+GitHub's single pending slot, not an unlimited FIFO: check that an intended
+manual repeat actually ran. Delivery-mode switching prerequisites are recorded
+in the [`PROD_SMOKE_DELIVERY` section](#prod_smoke_delivery). Restore hosting
+mode only after draining queued and running smokes and the approved routing
+rollback.
 
-Only a run against the tenant smoke host reads and records the production alert
-state and may send an SMS. Every other target, including a `PROD_BASE_URL` that
-differs from it, is summary-only: the run still fails on a failing check and its
-job summary says that no alert state was read or recorded, but the alert gate
-does not run, so it can neither arm, clear nor page a production check. The
-operator secret is never sent to such a target and the smoke step gets no member
-credentials, so its reseed and its member checks are skipped.
+Only a run against the tenant smoke host reads and records production alert
+state and may send an SMS; a cluster dispatch must also run on `refs/heads/main`.
+Every other dispatch, including a cluster dispatch off `main` or one with a different `PROD_BASE_URL`,
+is diagnostic: it still fails on a failing check and reports to its summary,
+but reads no production credentials, runs no alert gate and creates no pass
+marker. It cannot arm, clear or page a production check. Its reseed and member
+checks are skipped, with a diagnostic notice rather than a missing-secret notice.
+
+While a served commit keeps failing, nominal ten-minute polling can perform six
+fixture resets and six member password sign-ins per hour (144 each per day).
+That rate alone does not trip the configured production defaults: password
+sign-in is limited to 60 requests per IP per minute and 10 per normalized email
+per ten minutes in `apps/server/src/public-rate-limit.ts`, plus 20 per 60 seconds
+in `adapters/auth/create-auth.ts`. `scripts/remote-smoke.ts` makes one password
+sign-in attempt per measurement, with no retry or email-link request. No back-off
+is needed for those defaults. Lower environment overrides, additional manual
+runs or other traffic sharing the member/IP can still exhaust a budget.
 
 The wait comes first so the reseed always reaches the build under test — on the
 deployment the alias would otherwise still be answering from the previous one,
@@ -345,7 +418,8 @@ the reason `SMOKE_MEMBER_EMAIL and SMOKE_MEMBER_PASSWORD are not configured`,
 prints `smoke:remote: NOTICE member checks skipped — set SMOKE_MEMBER_EMAIL and
 SMOKE_MEMBER_PASSWORD`, and exits 0. The public surface is still smoked, the run
 stays green and no SMS is sent. A run against any target other than the tenant
-smoke host skips the four checks the same way, whatever secrets are set.
+smoke host, or a cluster dispatch off `main`, skips the four checks the same way,
+whatever secrets are set.
 
 When only **one** of the two is set the smoke fails `member-sign-in` with the
 name of the missing variable: a half-configured secret pair is a
@@ -403,18 +477,33 @@ synthetic demo tenant instead of the deployment that matters.
 | `SMOKE_TENANT` | prod-health, prod-smoke, main-watchdog | `acme` — the tenant slug the production smoke variables build their default host from. |
 | `PROD_HEALTH_HOST` | prod-health, main-watchdog | `<SMOKE_TENANT>.togethercommunity.app` — the host `/api/health` and `/api/health/deep` are probed on. |
 | `MAIN_WATCHDOG_ACKNOWLEDGED_SHA` | main-watchdog | Empty — nothing is acknowledged. The owner sets it to the full commit at the head of `main` when that commit can get no `ci` push run (see [Main watchdog](#main-watchdog)). |
+| `PROD_SMOKE_DELIVERY` | prod-smoke | Unset or `hosting`: successful Production provider events; `cluster`: ten-minute served-SHA polling instead. Manual dispatch repeats a measurement in the active delivery mode; only canonical targets count as production, and cluster dispatch also requires `main`. |
 | `PROD_BASE_URL` | prod-smoke | `https://<SMOKE_TENANT>.togethercommunity.app` — the deployment smoked by a dispatch that leaves `base_url` empty; `deployment_status` runs always smoke the tenant smoke host. It must be a canonical https origin, and any value other than the tenant smoke host makes such a dispatch summary-only. |
-| `STAGING_HOST` | staging-links | `acme.staging.togethercommunity.app` — the seeded tenant host published as the deployment's environment URL and pinned on the promotion pull request. |
+| `STAGING_HOST` | staging-smoke, staging-links | `acme.staging.togethercommunity.app`, a host of the retired serverless staging that answers 404. Set the variable to the seeded tenant host of the Kubernetes staging: the smoke measures it, and it is published as the deployment's environment URL and pinned on the promotion pull request. |
 | `STAGING_IMAGE_BUILDS` | build-staging-image | Unset / non-`true` — opt-in gate for building and publishing the Kubernetes staging image on pushes to `staging` (see [Kubernetes staging README](../../deploy/k8s/overlays/staging/README.md)). |
 | `STAGING_APP_BASE_DOMAIN` | build-staging-image | Empty — required base domain embedded into the Kubernetes staging image when `STAGING_IMAGE_BUILDS=true`; an empty value stops the build before Docker runs. |
-| `VERCEL_DEPLOYMENTS_URL` | staging-links | `https://vercel.com/dashboard` — the deployments list linked from the same places. |
+| `VERCEL_DEPLOYMENTS_URL` | staging-links | `https://vercel.com/dashboard` — the hosting provider's deployments list linked from the same places. Staging rollouts do not appear there. |
 
-On Kubernetes deployments, trigger `prod-smoke.yml` via manual
-`workflow_dispatch` with the full 40-character `expected_sha`; its
-`deployment_status` trigger fires only if an external delivery step publishes a
-GitHub `Production` deployment status. Pointing `SMOKE_TENANT` at another tenant also skips the reseed with a notice:
-the route rebuilds `tenant-acme` only, and wiping it would serve no run that
-checks something else.
+Kubernetes trigger behavior follows the `PROD_SMOKE_DELIVERY` row above and
+its switching prerequisites below. Pointing `SMOKE_TENANT` at another tenant
+also skips the reseed with a notice: the route rebuilds `tenant-acme` only, and
+wiping it would serve no run that checks something else.
+
+### PROD_SMOKE_DELIVERY
+
+Today's Kubernetes path remains manual `workflow_dispatch` with the full
+40-character `expected_sha` until the repository variable is switched to
+`cluster`. Change it only after all three prerequisites are satisfied:
+
+1. Production already serves a commit containing this change, including the
+   alert-gate `state_written` output, so a scheduled measurement can record a
+   pass marker rather than repeat a green commit every tick.
+2. Drain queued and running smokes, then complete public routing and sole-writer
+   acceptance before enabling cluster delivery.
+3. CI is green on the promoted head for
+   `app/config-regression/prod-smoke-workflow.test.ts`,
+   `app/config-regression/alert-gate-action.test.ts`, and
+   `app/config-regression/k3s-release.test.ts`.
 
 ## Main watchdog
 
@@ -490,28 +579,31 @@ after the grace periods arms the monitor. Recovery steps are in
 cannot: *is staging still its own deployment?* It runs on every `push` to
 `staging`, on a daily `schedule`, and on `workflow_dispatch` with `base_url` and
 `expected_sha` inputs. The push is the primary trigger because it is the one
-event this repository emits itself: the platform's own deployment records name
-the environment and the commit however it currently labels them, so a smoke
-gated on them stops running the moment that labelling changes. It runs
+event this repository emits itself: a rollout to the staging cluster is a manual
+step that starts no workflow. It runs
 `pnpm run smoke:staging` (`app/scripts/remote-smoke.ts --staging`) against
-`https://` + the `STAGING_HOST` variable (default
-`acme.staging.togethercommunity.app`) and always sends requests as the seeded
-`acme` tenant. A scheduled run always uses the workflow file on the default
+`https://` + the `STAGING_HOST` variable, which names the Kubernetes staging host,
+and always sends requests as the seeded `acme` tenant. The built-in default,
+`acme.staging.togethercommunity.app`, belonged to the retired serverless staging
+and answers 404. A scheduled run always uses the workflow file on the default
 branch (`main`), so a change to this workflow governs scheduled runs only
 after it is promoted to `main`. A manual run uses the file on the ref it is
 dispatched from, so dispatch manual probes from `staging`.
 
-A push arrives before the deployment it will produce, so the job first waits for
-the host to serve the pushed commit. It makes up to 45 requests to `/api/health`
-with the bypass header, stopping when `data.sha` equals the expected commit.
-Each request can take up to 15 seconds, and the job pauses for 20 seconds after
-each unsuccessful attempt, including the last. A host still serving the previous
-commit is a build in flight, not a regression, so those attempts only wait. If
-none of the attempts matches, the job fails on `deployment-alias` and reports
-the commit it observed without running the smoke. Once the monitor and that
-check have both been green, a stale alias can page on a state change if
-`STAGING_SMS_ALERTS` is `true`. A scheduled run or a manual run with an empty
-`expected_sha` smokes whatever the host serves.
+A push only starts the image build; an operator then
+[rolls the image out by hand](staging.md#how-a-commit-gets-there). The job
+therefore first waits for the host to serve the pushed commit. It makes up to 45
+requests to `/api/health` with the bypass header, stopping when `data.sha`
+equals the expected commit. Each request can take up to 15 seconds, and the job
+pauses for 20 seconds after each unsuccessful attempt, including the last, so
+the wait lasts at least 15 minutes. A host still serving the previous commit is
+a rollout that has not happened yet, not a regression, so those attempts only
+wait. If none of the attempts matches, the job fails on `deployment-alias` and
+reports the commit it observed without running the smoke. After a later rollout,
+re-run that push run; see [Staging troubleshooting](staging.md#troubleshooting).
+Once the monitor and that check have both been green, a stale alias can page on
+a state change if `STAGING_SMS_ALERTS` is `true`. A scheduled run or a manual
+run with an empty `expected_sha` smokes whatever the host serves.
 
 All runs share one concurrency group, so only one measures staging at a time.
 A push to `staging` or a re-run of a push run cancels a smoke run in progress,
@@ -540,15 +632,29 @@ Checks, in order:
 10. `student-courses` — the seeded smoke member sees `Acme Course` and has an accessible lesson.
 11. `lesson-playback` — the seeded lesson loads with HTTP 200 and a valid student lesson envelope, and resolves a playable Bunny Stream URL.
 12. `studio-tenant-settings` — skipped for the same API-key scope reason as production smoke.
-13. `auth-mail-serverless` — requests a magic link for the seeded member and waits up to 90 seconds for its redacted platform send-log row to settle as `sent`. Skipped, not failed, when the workflow carries no operator secret.
+13. `auth-mail-serverless` — requests a magic link for the seeded member and waits up to 90 seconds for its redacted platform send-log row to settle as `sent`. Skipped when `member-sign-in` failed, which already fails the run.
 
-The evidence behind `auth-mail-serverless` comes from `GET /api/internal/auth-send-log/latest`,
-an operator-secret-gated read that reports the latest send-log row of the
-**seeded smoke member** on the requested tenant — the recipient is fixed to that
-seed constant, so the route answers for no other address. It returns only
-`status`, `kind`, `queuedAt` and `settledAt`: never an address, a subject, a
-provider message id or a link. `settledAt` carries the delivery timestamp of a
-`sent` row and is null for every other status.
+The evidence behind `auth-mail-serverless` comes from `GET /api/me/sign-in-mail/latest`,
+which the smoke reads with the session of the member it has just signed in. The
+route takes only `since`. The server resolves the workspace from the request,
+checks the signed-in account's access there and uses that account's member ID and
+current address. A row counts only when its recorded owner is that member and it
+was sent to that address, so a person who takes over an address does not
+see the earlier holder's mail. A row without a recorded member counts for nobody:
+mail requested by an account that has no member row in the workspace yet, staff
+included, reads as nothing found. The route returns only `status`, `kind`,
+`queuedAt` and `settledAt`: never an address, a subject, a provider message id or
+a link. `settledAt` is the time the mail transport accepted a `sent` row, not
+proof of delivery to the mailbox, and is null for every other status. Unless
+`APP_ENV` is `staging`, an authenticated and authorized request with a valid
+`since` gets 404; other requests get their usual 401, 403 or 400.
+
+`GET /api/internal/auth-send-log/latest` reports the same fields for the seeded
+smoke member behind the operator secret. A deployment with
+`INTERNAL_ROUTES=unproxied-only` answers 404 on it, and on
+`POST /api/internal/sanitize-staging-secrets`, to every request that came through
+the proxy, so the staging smoke does not depend on it; see
+[Operator routes and the smoke](staging.md#operator-routes-and-the-smoke).
 
 A staging deployment wired to the production database therefore fails within a
 deploy instead of within days. The fingerprint is asserted against both ends:
@@ -571,17 +677,17 @@ mismatch to be included in a failure SMS, the monitor and check must be armed,
 the alert gate must detect a change in the pageable failing set, and
 `STAGING_SMS_ALERTS` must be `true`.
 
-### Secrets after a database branch reset
+### Secrets copied with a database
 
 Legacy staging databases were copied from production, so every tenant secret
 they carried — SES, S3, Stripe, Bunny, iFirma, KSeF — was encrypted with the
 production `SECRETS_MASTER_KEY`. Staging holds a different key, so those rows
 decrypt to nothing there: `/api/health/deep` fails `tenant-secret-decryption`,
 and `storage-presign` fails with it because the S3 configuration is one of the
-unreadable rows. New staging databases are empty databases on the protected Neon
-branch: migrations run from `0000` at build time, the deployed seed populates
-them, and the build refuses schema-only copies, so there may be no copied secrets
-to sanitize.
+unreadable rows. The Kubernetes staging database is not a copy: the
+[migration Job](staging.md#migrations) builds it from `0000` and an operator
+[seeds the `acme` workspace](staging.md#seeding), so it has no copied secrets to
+sanitize.
 
 `POST /api/internal/sanitize-staging-secrets` resolves that. Guarded by the same
 `x-scheduler-operator-secret` header the acme reseed uses, it scans every stored
@@ -589,7 +695,10 @@ tenant secret, attempts to decrypt each one, deletes the ones that fail, and
 records a `sanitize-staging-secrets` platform audit event carrying the counts. It
 refuses with `403` when the deployment identity reports production **or** when
 `DATABASE_URL` fingerprints as the production database, so the route cannot reach
-production data even if someone aims it there.
+production data even if someone aims it there. The routine call leaves OAuth
+state alone; removing sign-in state copied with a database is the explicit
+`?copied-sign-in-state=remove` mode described in
+[OIDC provider](oidc-provider.md#staging-sanitation-and-copied-sign-in-state).
 
 Once the unreadable rows are gone, `tenant-secret-decryption` and
 `storage-presign` report the same "nothing configured here" result they report
@@ -598,19 +707,17 @@ measured. That is the intended staging steady state — staging then holds only 
 secrets an operator entered on staging.
 
 `staging-smoke.yml` calls the route before its checks, using the
-`OPERATOR_SECRET_STAGING` repository secret through the deployment-protection
-bypass header. Absent secret → the step prints a notice and the smoke runs
-against staging as it stands; a failing call does not fail the job, so a sanitize
-problem never masquerades as a staging outage. On an empty staging database
-populated by the deployed seed, the route is a no-op when no copied secret rows
-exist.
+`OPERATOR_SECRET_STAGING` repository secret. Absent secret → the step prints a
+notice and the smoke runs against staging as it stands; a failing call does not
+fail the job, so a sanitize problem never masquerades as a staging outage. On a
+database that was never copied the route has nothing to delete.
 
-To give staging its own working integrations, sign in to Studio on the staging
-host and re-enter them there — Studio → Integrations for e-mail, storage,
-payments and invoicing. Use staging-only credentials (Stripe test keys, a
-separate bucket, an SES sandbox identity); anything entered on staging is
-encrypted with staging's key and survives until the next branch reset, which
-wipes them again.
+Kubernetes staging cannot use external integrations: its network policies let
+the app reach only cluster DNS, its database and the mail sink, so calls to the
+providers fail. A save that checks the provider first, such as object storage,
+is refused. Other credentials entered in Studio are stored with staging's key
+but do not work. A [reseed](staging.md#seeding) wipes every secret of the `acme`
+workspace.
 
 ### The scheduler check on a non-production deployment
 
@@ -626,10 +733,12 @@ instead of ageing out into a failure. The check stays
 `ok`, measures no subject, and carries its reason in the report; only production
 compares the last run's age against the two-hour ceiling.
 
-Staging sits behind Vercel Deployment Protection, so every request carries
-`x-vercel-protection-bypass` with the automation bypass secret. The smoke reads
-JSON APIs only, so it never needs the `x-vercel-set-bypass-cookie` companion
-header that a browser session would. The secret is sent only to
+Kubernetes staging has no access wall in front of it: its hosts are public, and
+[sign-in is protected separately](../../deploy/k8s/overlays/staging/README.md#sign-in-on-a-public-deployment).
+The smoke nevertheless still requires the automation bypass secret of the
+retired serverless staging and sends it with every request as
+`x-vercel-protection-bypass`. The current host ignores the header, so the
+requirement is a leftover. The secret is sent only to
 `STAGING_HOST_URL`. A manual dispatch targeting another host skips the smoke
 with a notice. If any other event resolves to a different host, the run fails
 with an error saying the staging deployment could not be measured.
@@ -651,17 +760,15 @@ deployment without deployment protection.
 
 | Name | Kind | Purpose |
 | --- | --- | --- |
-| `VERCEL_AUTOMATION_BYPASS_SECRET` | secret | Bypasses staging deployment protection. If absent, any run targeting `STAGING_HOST_URL` fails without measuring it. Only a manual dispatch may skip the smoke when the target is another host; no run sends the secret there. |
+| `VERCEL_AUTOMATION_BYPASS_SECRET` | secret | Leftover from the retired serverless staging: the current host ignores it, but the workflow still requires it. If absent, any run targeting `STAGING_HOST_URL` fails without measuring it. Only a manual dispatch may skip the smoke when the target is another host; no run sends the secret there. |
 | `PRODUCTION_DATABASE_FINGERPRINT` | variable | The fingerprint staging must **not** answer with. Required: unset → the smoke stops before any request, the run fails and alerts as `unreachable`. |
 | `STAGING_DATABASE_FINGERPRINT` | variable | The fingerprint staging must answer with. If the missing pin is the only failure, the run passes and prints the value to pin. It sends no failure SMS but can send a recovery SMS for an open incident if `STAGING_SMS_ALERTS` is `true`. |
-| `STAGING_HOST` | variable | Host the smoke targets, without a scheme. Unset → `acme.staging.togethercommunity.app`. |
-| `OPERATOR_SECRET_STAGING` | secret | The staging deployment's `OPERATOR_SECRET`, used to sanitize secrets and read redacted auth-mail evidence. Falls back to the deprecated `STAGING_OPERATOR_SECRET` repository secret. Unset → the sanitize and the `auth-mail-serverless` check are skipped with a notice, the remaining checks still run. |
+| `STAGING_HOST` | variable | Host the smoke targets, without a scheme. Required in practice: unset → `acme.staging.togethercommunity.app`, which answers 404. |
+| `OPERATOR_SECRET_STAGING` | secret | The staging deployment's `OPERATOR_SECRET`, used to sanitize secrets. Falls back to the deprecated `STAGING_OPERATOR_SECRET` repository secret. Unset → the sanitize is skipped with a notice and every check still runs. |
 | `STAGING_SMOKE_MEMBER_PASSWORD` | secret | Password of the seeded smoke member, passed to the smoke as `SMOKE_MEMBER_PASSWORD`. Unset → the smoke signs in with the public demo seed password, which a staging deployment that disables it rejects. |
 
-Obtain the bypass secret in Vercel → Settings → Deployment Protection →
-Protection Bypass for Automation, then copy it into Settings → Secrets and
-variables → Actions → repository secrets. Regenerating it in Vercel invalidates
-the copy here.
+The workflow checks only that the bypass secret is not empty; its value no longer
+opens anything on staging. Keep it set until the workflow stops requiring it.
 
 ## Purchase end-to-end on a deployed host
 
@@ -678,6 +785,13 @@ with `PURCHASE_E2E_ENVIRONMENT`:
 | Test slot and fixtures | the runner configures the slot and provisions fixtures | the [operator reseed](#purchase-smoke-fixtures-and-machine-key) configures the slot and provisions fixtures; the runner changes neither |
 | Event delivery | the runner forwards events | the provider delivers events to the registered test endpoint |
 | Deployment bypass | sent to the staging origin only | never read or sent |
+
+The staging mode cannot run today. The runner accepts only
+`https://acme.staging.togethercommunity.app`, a host of the retired serverless
+staging that answers 404, and it still requires the bypass secret of that
+deployment. The staging descriptions in this section, including the forwarding
+past deployment protection, record how the runner was built for that host; using
+it against Kubernetes staging needs a code change first.
 
 The runner refuses redirects, refuses a missing pinned production fingerprint,
 and checks `/api/health` before issuing credentials. Both modes require
@@ -835,8 +949,9 @@ webhooks and the server uses this key for checkout sessions and reconciliation.
 | Charges and Refunds | Read | `charge_read` | `GET /v1/refunds`, `GET /v1/refunds/{id}` (refund reconciliation) |
 | everything else | None | | |
 
-Studio's permission check reports the coupon, promotion-code and refund-write
-permissions as missing for this key. These permissions are not needed here.
+Studio's permission check reports the coupon, promotion-code, Invoices (read,
+`invoice_read`) and refund-write permissions as missing for this key. These
+permissions are not needed here.
 
 **Runner key: `PURCHASE_E2E_PRODUCTION_STRIPE_KEY`.** Only the runner holds
 this key; it never reaches the deployed application.
@@ -862,8 +977,8 @@ receipts. Its refunds originate at the provider and never create a staff refund
 job. Staging writes fixture settings, registers a test webhook and stores the
 forwarder's signing secret; its orders use the `purchase-e2e:<run id>` reference
 and its staff refunds may wake the shared refund dispatcher. Production orders
-are removed by the next fixture reseed and staging orders stay until the next
-database branch reset. A test-mode purchase never sends Together e-mail.
+are removed by the next fixture reseed and staging orders by the next reseed of
+the `acme` workspace. A test-mode purchase never sends Together e-mail.
 
 The planned workflows are separate from this runner. A staging CI run would
 follow the staging smoke only after the prerequisites for Decision 1 are met.
@@ -1004,24 +1119,54 @@ The run is transactional, takes the same class of advisory lock as the full
 reseed, and writes a `reseed-acme` row into `platform_audit_events`. Unlike
 `POST /api/platform/data-reset` it is allowed on production by design — the
 tenant is synthetic — so it deliberately skips `productionResetRefusal`. The
-fingerprint guard still protects the full reset. Three checks stand in its place
-and refuse the run with a `conflict` error carrying the reason:
+fingerprint guard still protects the full reset.
+
+Before any run, the passwords are resolved. On production, and on any database
+when `DEPLOYMENT_EXPOSURE=public`, both `SMOKE_MEMBER_PASSWORD` and
+`SMOKE_CREATOR_PASSWORD` must be set and must differ from the shared demo
+password. Otherwise the server logs the reason at startup and the route answers
+an authenticated call with an `internal` error saying the reseed is not
+configured, and `pnpm run reseed:acme` prints the reason and exits with code 1.
+
+Four checks inside the transaction refuse the run with a `conflict` error
+carrying the reason; a refusal rolls the whole run back, wipe included:
 
 - `tenant-acme` exists under a slug other than `acme`;
 - `tenant-acme` has any member whose e-mail is neither on `@together.dev` nor
   one of the two smoke accounts;
 - `tenant-acme` holds a marketing consent from an address outside that same set
   — a public surface the fixture never uses, so the row belongs to a real person
-  and its consent evidence must not be wiped.
+  and its consent evidence must not be wiped;
+- with `DEPLOYMENT_EXPOSURE=public` only: after the removals listed below, a
+  seeded account still accepts the shared demo password.
 
-Alongside those refusals, note what the run rewrites beyond the tenant: the wipe
-is tenant-scoped, but the re-seed is not entirely. `user` and `account` carry no
-tenant column, so re-creating the fixture resets the password and timestamps of
-the global rows of both smoke accounts,
-`kontakt+smoke-creator@togethercommunity.app` and
-`kontakt+smoke-member@togethercommunity.app`. Both are platform-owned addresses
-the guard allow-lists, so no real person's credential is in reach — but the run
-is "only `tenant-acme`" in the tenant-scoped tables, not in the auth tables.
+What the run removes and rewrites depends on the exposure mode.
+
+With `DEPLOYMENT_EXPOSURE=private` (or unset):
+
+- every row of `tenant-acme` in the tenant-scoped wipe tables, and the
+  `tenants` row itself. The `purchase-smoke` shop management keys, their
+  events, rate-limit buckets, checkouts and receipts are read first and
+  written back after the re-seed;
+- the global `user` and `account` rows of the two smoke accounts,
+  `kontakt+smoke-creator@togethercommunity.app` and
+  `kontakt+smoke-member@togethercommunity.app`, are not removed but rewritten:
+  `user` and `account` carry no tenant column, so re-creating the fixture
+  resets their password and timestamps.
+
+With `DEPLOYMENT_EXPOSURE=public`, the same, and then across all workspaces,
+for every seeded account — every `user` whose e-mail ends in `@together.dev`,
+plus the two smoke accounts:
+
+- each `account` row of the `credential` provider whose password hash matches
+  the shared demo password is deleted. The smoke accounts carry their
+  configured passwords by then, so this hits the other seeded accounts;
+- each `session` row is deleted, the smoke accounts' sessions included.
+
+The run reports these two deletions as `account` and `session` entries in its
+summary. All of these addresses are platform-owned and allow-listed by the
+guard, so no real person's credential is in reach — but the run is "only
+`tenant-acme`" in the tenant-scoped tables, not in the auth tables.
 
 Manually, against any database:
 

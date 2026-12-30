@@ -219,7 +219,8 @@ it.each([true, false])('retries the transactional outbox without transport fallt
   expect((await events.listByRef('tenant', 'transactional', 'outbox')).map((event) => event.type)).toContain('failed');
   test.state.fail = false;
   if (repairFails) await test.repair();
-  expect(await dispatchEmailBatch(deps)).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
+  expect(await dispatchEmailBatch(deps)).toEqual(ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 }));
+  expect(await dispatchEmailBatch({ ...deps, clock: { nowIso: () => new Date(Date.parse(now) + 60_000).toISOString() } })).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
   expect(test.repair).toHaveBeenCalledTimes(repairFails ? 2 : 1);
   expect(test.port.send).not.toHaveBeenCalled();
 });

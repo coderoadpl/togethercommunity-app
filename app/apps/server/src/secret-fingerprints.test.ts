@@ -28,9 +28,9 @@ const NOT_FINGERPRINTED_ENV_NAMES = [
   'NODE_BACKGROUND_TICKERS_ENABLED', 'PORT', 'INTERNAL_PORT', 'DB_DRIVER', 'DATABASE_POOL_MAX', 'REALTIME_TRANSPORT', 'APP_BASE_DOMAIN',
   'APP_BASE_URL', 'APP_CUSTOM_DOMAIN_TARGET', 'DOMAIN_PROVISIONER', 'DOMAIN_PROVISIONER_APEX_A_RECORD', 'APP_COMMIT_SHA',
   'DOMAIN_PROVISIONER_PROJECT_ID', 'DOMAIN_PROVISIONER_TEAM_ID', 'DOMAIN_PROVISIONER_GIT_BRANCH', 'VERCEL_URL',
-  'VERCEL_BRANCH_URL', 'AUTH_TRUSTED_PROXY_HEADER', 'TENANT_CREATION', 'SHOP_MANAGEMENT_KEYS', 'PLATFORM_OWNER_EMAILS',
+  'VERCEL_BRANCH_URL', 'AUTH_TRUSTED_PROXY_HEADER', 'DEPLOYMENT_EXPOSURE', 'INTERNAL_ROUTES', 'TENANT_CREATION', 'SHOP_MANAGEMENT_KEYS', 'PLATFORM_OWNER_EMAILS',
   'PRODUCTION_DATABASE_FINGERPRINT', 'PAYMENT_PROVIDER', 'FURGONETKA_HTTP', 'KSEF_ENVIRONMENT', 'KSEF_TEST_BASE_URL',
-  'KSEF_PRODUCTION_BASE_URL', 'SECURE_COOKIES', 'SIMULATED_PAYMENTS', 'AUTH_DEV_EXPOSE_MAGIC_LINKS',
+  'KSEF_PRODUCTION_BASE_URL', 'SECURE_COOKIES', 'SIMULATED_PAYMENTS', 'STRIPE_ELEMENTS_ENABLED', 'AUTH_DEV_EXPOSE_MAGIC_LINKS',
   'STORAGE_ALLOW_PRIVATE_ENDPOINTS', 'PERSONALISATION_MAX_BYTES', 'PLAYBACK_TOKEN_TTL_SECONDS',
   'TOGETHER_VISUAL_CLOCK', 'EMAIL_PROVIDER', 'EMAIL_FROM', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_USER',
   'SNS_TEST_CERT_PEM_BASE64', 'EMAIL_DISPATCH_RATE_PER_SECOND', 'MARKETING_WORKER_SECONDS',
@@ -50,6 +50,7 @@ const NOT_FINGERPRINTED_ENV_NAMES = [
   'IMPORT_DAILY_MEMBER_RECORD_LIMIT', 'IMPORT_HOURLY_VALIDATION_RECORD_LIMIT', 'IMPORT_DAILY_RECORD_LIMIT',
   'M2M_TRANSACTIONAL_EMAIL_RATE_PER_MINUTE', 'M2M_TRANSACTIONAL_EMAIL_RATE_PER_DAY', 'NOTIFY_EMAIL',
   'GOOGLE_CLIENT_ID', 'WEB_DIST_DIR', 'SIGN_IN_CLIENT_HOSTS', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_BUNDLE_ID',
+  'OIDC_PROVIDER', 'OIDC_HOST_ATTESTATION', 'OIDC_SELF_APPROVAL_CLIENT_IDS', 'BUILTIN_STOREFRONT',
 ];
 
 const SECRET_LIKE_NAME = /SECRET|PASSWORD|_TOKEN$|_KEY$|DATABASE_URL|CREDENTIAL/;
@@ -101,6 +102,20 @@ describe('fingerprinted secret names', () => {
 });
 
 describe('secretFingerprintsOf', () => {
+  it('fingerprints the exact signing-key secret when provisioned, without returning it', () => {
+    const keyName = 'OIDC_SIGNING_KEYS';
+    const raw = ' synthetic-signing-key-secret\n';
+    const absent = secretFingerprintsOf(envSchema.parse(values), {}).find(({ name }) => name === keyName);
+    const fingerprints = secretFingerprintsOf(envSchema.parse({ ...values, [keyName]: raw }), {});
+    expect(absent).toEqual({ name: keyName, set: false, fingerprint: null });
+    expect(fingerprints.find(({ name }) => name === keyName)).toEqual({
+      name: keyName, set: true, fingerprint: secretFingerprint(keyName, raw),
+    });
+    expect(JSON.stringify(fingerprints)).not.toContain(raw.trim());
+    const reused = envSchema.parse({ ...values, [keyName]: raw, SECRET_FINGERPRINT_READ_SECRET: raw });
+    expect(selectSecretFingerprintReadSecret(reused, {}, operatorSecret)).toBeUndefined();
+  });
+
   it('reports the dedicated routing key as a fingerprint with no value material', async () => {
     const routingKey = 'synthetic-routing-key-'.repeat(2);
     const env = envSchema.parse({ ...values, DOMAIN_CHECK_SECRET: routingKey });

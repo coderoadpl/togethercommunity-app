@@ -22,6 +22,7 @@ export interface BundleReport {
 
 const FORBIDDEN_INITIAL_MODULES: readonly RegExp[] = [
   /\/apps\/web\/src\/features\/(home|checkout|member|auth)\//,
+  /\/apps\/web\/src\/i18n\/pl\.ts$/,
   /\/node_modules\/@tiptap\//,
   /\/node_modules\/prosemirror-[^/]+\//,
   /\/node_modules\/linkifyjs\//,

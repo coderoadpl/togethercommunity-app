@@ -46,6 +46,16 @@ describe('safeErrorMessage', () => {
 });
 
 describe('safeLogMessage', () => {
+  it('redacts OAuth authorization codes, access tokens and client secrets', () => {
+    const code = `tc_ac_${'a'.repeat(43)}`;
+    const token = `tc_at_${'_'.repeat(42)}-`;
+    const secret = `tc_sc_${'Z9'.repeat(21)}x`;
+    expect(safeLogMessage(`code=${code} token=${token} client_secret=${secret} scope=openid`))
+      .toBe('code=[oauth credential] token=[oauth credential] client_secret=[oauth credential] scope=openid');
+    expect(serializeErrorChain(new Error(`Bearer ${token}`))).not.toContain(token);
+    expect(serializeErrorChain(new Error(`secret ${secret}`))).not.toContain(secret);
+  });
+
   it('removes query parameters from an already formatted message', () => {
     expect(safeLogMessage(
       '[email-outbox] failed: Failed query: insert into "email_outbox" values ($1)\nparams: magic-link',

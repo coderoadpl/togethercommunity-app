@@ -1,9 +1,23 @@
-import { orderLineQuantity } from './commerce.js';
+import { orderLineQuantity, type OrderLine } from './commerce.js';
 import type { InvoicePosition } from './fa3.js';
 import { splitProductGross } from './product-vat.js';
 import type { InvoiceVatTreatment } from './tenant.js';
 
 const withQuantity = (quantity: number): { quantity?: number } => quantity > 1 ? { quantity } : {};
+
+export const orderLineVatTreatment = (
+  line: Pick<OrderLine, 'vatRate' | 'vatExemptionBasisKind' | 'vatExemptionBasis'>,
+  fallback: InvoiceVatTreatment,
+): InvoiceVatTreatment => {
+  if (line.vatRate === 'exempt') {
+    return {
+      kind: 'exempt',
+      basisKind: line.vatExemptionBasisKind ?? (fallback.kind === 'exempt' ? fallback.basisKind : 'other'),
+      basis: line.vatExemptionBasis ?? (fallback.kind === 'exempt' ? fallback.basis : ''),
+    };
+  }
+  return line.vatRate === null ? fallback : { kind: 'rate', percent: line.vatRate };
+};
 
 export const linesNeedInvoicePositions = (lines: readonly { quantity?: number | undefined }[]): boolean =>
   lines.length > 1 || lines.some((line) => orderLineQuantity(line) > 1);

@@ -33,6 +33,12 @@ tenant bucket:
 | `image-assets/<workspace>/<kind>/` | completed images, and images a change proposal approval published under their SHA-256, written just before that approval commits; a copy written by an approval that then did not end applied stays until its withdrawal or the minute sweep deletes it | through `/api/public/assets/<kind>/<file>`, a redirect to a signed `GET` |
 | `image-asset-quarantine/<workspace>/<key id>/<kind>/` | images a propose-mode shop management key uploaded, awaiting the owner's approval | never publicly; the owner previews them through the change proposal owner route |
 
+Suspended members cannot start or complete an avatar upload: both operations
+return `banned` before resolving or accessing storage, as other profile edits do.
+They can still remove their existing avatar. Google sign-in skips importing a
+picture for a suspended workspace membership without rejecting the sign-in;
+the conditional avatar write also refuses a membership suspended during import.
+
 The public asset route asks the storage for `attachment` on every SVG through
 the signed `response-content-disposition`. Since a provider that ignores
 signed overrides is accepted (below), the server also writes every SVG under

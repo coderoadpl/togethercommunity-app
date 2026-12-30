@@ -4,13 +4,22 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { PublicNavigation, SpaceFeedItem } from '#core/domain/index.js';
 
+import {
+  EVERY_SURFACE,
+  HostStorefrontContext,
+  HostSurfaceOriginsContext,
+  HostSurfacesContext,
+  type HostStorefront,
+  type HostSurfaceOrigins,
+  type HostSurfaces,
+} from '../../host-surfaces.js';
 import { en } from '../../i18n/en.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
@@ -110,8 +119,28 @@ const okOffer = ({
       data: { tenant: { slug: 'acme', name: 'Acme Academy', support: { url: supportUrl } }, contentVersion: 1, products, salesLinks, previewLessons },
     }));
 
-const renderPage = async (initialEntry = '/', visitorEmail: string | null = null) => {
-  const rootRoute = createRootRoute({ component: () => <AnonHomePage visitorEmail={visitorEmail} /> });
+const splitOrigins: HostSurfaceOrigins = {
+  studio: 'https://studio.example.com',
+  member: 'https://learn.example.com',
+  storefront: 'https://shop.example.com',
+  checkout: 'https://pay.example.net',
+};
+
+const renderPage = async (
+  initialEntry = '/',
+  visitorEmail: string | null = null,
+  host: { surfaces: HostSurfaces; origins: HostSurfaceOrigins; storefront?: HostStorefront } | null = null,
+) => {
+  const page = <AnonHomePage visitorEmail={visitorEmail} />;
+  const rootRoute = createRootRoute({
+    component: () => host === null ? page : (
+      <HostSurfacesContext value={host.surfaces}>
+        <HostSurfaceOriginsContext value={host.origins}>
+          <HostStorefrontContext value={host.storefront}>{page}</HostStorefrontContext>
+        </HostSurfaceOriginsContext>
+      </HostSurfacesContext>
+    ),
+  });
   const router = createRouter({
     routeTree: rootRoute,
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
@@ -339,6 +368,35 @@ describe('AnonHomePage', () => {
     expect(section).toHaveTextContent('Every course in one pack.');
     expect(section).not.toHaveTextContent(en.salesLinks.heading);
     expect(screen.queryByTestId('anon-empty-state')).toBeNull();
+  });
+
+  it('sends the bundle call to action to the checkout origin when this host does not serve checkout', async () => {
+    server.use(
+      okNavigation(navigation({ defaultHomeSpaceId: null, spaces: [], courses: [], lockedSpaces: [] })),
+      okOffer({
+        products: [offerProduct({ id: 'prod-course', title: 'Starter course' })],
+        salesLinks: [{ id: 'link-1', slug: 'complete-bundle', heading: 'Complete bundle', description: '', totalCents: 4200, currency: 'PLN' }],
+      }),
+    );
+
+    await renderPage('/', null, { surfaces: ['member'], origins: splitOrigins });
+
+    const section = await screen.findByTestId('anon-offer');
+    expect(within(section).getByTestId('offer-sales-link-cta-link-1')).toHaveAttribute('href', 'https://pay.example.net/offer/complete-bundle');
+    expect(within(section).getByTestId('offer-product-cta-prod-course')).toHaveAttribute('href', 'https://pay.example.net/checkout/prod-course');
+  });
+
+  it('keeps the bundle call to action relative on a host that serves every surface', async () => {
+    server.use(
+      okNavigation(navigation({ defaultHomeSpaceId: null, spaces: [], courses: [], lockedSpaces: [] })),
+      okOffer({
+        salesLinks: [{ id: 'link-1', slug: 'complete-bundle', heading: 'Complete bundle', description: '', totalCents: 4200, currency: 'PLN' }],
+      }),
+    );
+
+    await renderPage('/', null, { surfaces: EVERY_SURFACE, origins: splitOrigins });
+
+    expect(await screen.findByTestId('offer-sales-link-cta-link-1')).toHaveAttribute('href', '/offer/complete-bundle');
   });
 
   it('shows product and bundle descriptions as plain text and leaves the slot out when empty', async () => {
@@ -609,5 +667,73 @@ describe('AnonHomePage', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('AnonHomePage offer section by storefront mode', () => {
+  const bundle = { id: 'link-1', slug: 'complete-bundle', heading: 'Complete bundle', description: '', totalCents: 4200, currency: 'PLN' };
+  const product = { ...offerProduct({ id: 'prod-stand', title: 'Desk stand' }), slug: 'desk-stand' };
+  const renderOffer = async (storefront: HostStorefront, surfaces: HostSurfaces = ['member'], products = [product]) => {
+    server.use(
+      okNavigation(navigation({ defaultHomeSpaceId: null, spaces: [], courses: [], lockedSpaces: [] })),
+      okOffer({ products, salesLinks: [bundle] }),
+    );
+    await renderPage('/', null, { surfaces, origins: splitOrigins, storefront });
+    return within(await screen.findByTestId('anon-offer'));
+  };
+
+  it('opens product pages and the catalogue on the Storefront origin with the built-in storefront', async () => {
+    const section = await renderOffer({ mode: 'builtin', externalOrigin: null });
+
+    expect(section.getByRole('link', { name: `${en.anon.salesCta} Desk stand` })).toHaveAttribute('href', 'https://shop.example.com/p/desk-stand');
+    expect(section.getByRole('link', { name: en.anon.shopLink })).toHaveAttribute('href', 'https://shop.example.com/shop');
+    expect(section.getByTestId('offer-sales-link-cta-link-1')).toHaveAttribute('href', 'https://pay.example.net/offer/complete-bundle');
+  });
+
+  it('opens the external address from every card and the shop link', async () => {
+    const section = await renderOffer({ mode: 'external', externalOrigin: 'https://store.example.org' });
+
+    const links = section.getAllByRole('link');
+    expect(links).toHaveLength(3);
+    for (const link of links) expect(link).toHaveAttribute('href', 'https://store.example.org/');
+  });
+
+  it.each<{ name: string; storefront: HostStorefront }>([
+    { name: 'an external storefront without an address', storefront: { mode: 'external', externalOrigin: null } },
+    { name: 'the built-in storefront switched off', storefront: undefined },
+    { name: 'a hostile external address', storefront: { mode: 'external', externalOrigin: 'javascript:alert(document.domain)' } },
+  ])('opens the checkout directly and shows no shop link with $name', async ({ storefront }) => {
+    const section = await renderOffer(storefront);
+
+    expect(section.getByRole('link', { name: `${en.anon.offerBuyCta} Desk stand` })).toHaveAttribute('href', 'https://pay.example.net/checkout/prod-stand');
+    expect(section.getByTestId('offer-sales-link-cta-link-1')).toHaveAttribute('href', 'https://pay.example.net/offer/complete-bundle');
+    expect(section.queryByTestId('anon-offer-shop')).not.toBeInTheDocument();
+  });
+
+  it('leaves the app on a storefront link even on a host that serves every surface', async () => {
+    const section = await renderOffer({ mode: 'builtin', externalOrigin: null }, EVERY_SURFACE);
+    const takenByTheRouter: boolean[] = [];
+    const stopNavigation = (event: MouseEvent) => {
+      takenByTheRouter.push(event.defaultPrevented);
+      event.preventDefault();
+    };
+    window.addEventListener('click', stopNavigation);
+    try {
+      fireEvent.click(section.getByTestId('offer-product-cta-prod-stand'));
+      fireEvent.click(section.getByTestId('anon-offer-shop'));
+    } finally {
+      window.removeEventListener('click', stopNavigation);
+    }
+
+    expect(takenByTheRouter).toEqual([false, false]);
+  });
+
+  it('keeps the sold-out label next to the product page link', async () => {
+    const section = await renderOffer({ mode: 'builtin', externalOrigin: null }, ['member'], [
+      offerProduct({ id: 'prod-gone', title: 'Printed workbook', soldOut: true }),
+    ]);
+
+    expect(section.getByRole('button', { name: `${en.checkout.soldOut} Printed workbook` })).toBeDisabled();
+    expect(section.getByTestId('offer-product-cta-prod-gone')).toHaveAttribute('href', 'https://shop.example.com/p/prod-gone');
   });
 });

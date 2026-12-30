@@ -1130,7 +1130,7 @@ describe('ProposalsPanel', () => {
     expect(within(lastRemovalDialog).getByTestId('proposal-approve-files')).toHaveTextContent(t.fileRemoveOnlyFile);
     await userEvent.click(within(lastRemovalDialog).getByTestId('proposal-approve-confirm'));
 
-    expect(await screen.findByText(t.outcomeApplied)).toBeInTheDocument();
+    expect(await within(screen.getByTestId('toast-stack')).findByText(t.outcomeApplied)).toBeVisible();
     expect(approved).toEqual([fileLastRemoveProposal.id]);
   });
 
@@ -1162,7 +1162,7 @@ describe('ProposalsPanel', () => {
     );
     await userEvent.click(within(dialog).getByTestId('proposal-approve-confirm'));
 
-    expect(await screen.findByText(t.outcomeApplied)).toBeInTheDocument();
+    expect(await within(screen.getByTestId('toast-stack')).findByText(t.outcomeApplied)).toBeVisible();
     expect(body).toEqual({ id: accessChangeProposal.id, payload: expect.any(String) });
   });
 
@@ -1273,7 +1273,7 @@ describe('ProposalsPanel', () => {
     expect(within(dialog).getByTestId('proposal-approve-sender-note')).toHaveTextContent(t.approveSenderCutover);
     await userEvent.click(within(dialog).getByTestId('proposal-approve-confirm'));
 
-    expect(await screen.findByText(t.outcomeApplied)).toBeInTheDocument();
+    expect(await within(screen.getByTestId('toast-stack')).findByText(t.outcomeApplied)).toBeVisible();
     expect(approved).toEqual([senderPhoneProposal.id]);
     expect(shipxRead).toBe(false);
   });
@@ -1600,7 +1600,7 @@ describe('ProposalsPanel course proposals', () => {
       .toBe(`${t.approveCourseCreate({ name: 'Watercolour basics' })} ${t.courseCreatePrivate} ${t.approveNothingElse}`);
     await userEvent.click(within(dialog).getByTestId('proposal-approve-confirm'));
 
-    expect(await screen.findByText(t.outcomeApplied)).toBeInTheDocument();
+    expect(await within(screen.getByTestId('toast-stack')).findByText(t.outcomeApplied)).toBeVisible();
     expect(approved).toEqual([courseCreateProposal.id]);
   });
 

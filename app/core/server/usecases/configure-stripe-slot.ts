@@ -13,6 +13,7 @@ import { buildTenantSecret, stripeWebhookUrl, type TenantSecretDeps } from './te
 
 export interface ConfigureStripeDeps extends TenantSecretDeps, TenantUrlDeps {
   payment: PaymentProvider;
+  stripeElementsEnabled?: boolean;
   logger?: { warn(message: string): void };
 }
 
@@ -22,7 +23,7 @@ export interface ConfigureStripeResult {
 }
 
 export const configureStripeSlot = async (
-  slot: { tenantId: string; tenantSlug: string | null; mode: StripeMode; restrictedKey: string },
+  slot: { tenantId: string; tenantSlug: string | null; mode: StripeMode; restrictedKey: string; publishableKey?: string },
   deps: ConfigureStripeDeps,
 ): Promise<Result<ConfigureStripeResult, AppError>> => {
   const { tenantId, mode, restrictedKey } = slot;
@@ -31,6 +32,13 @@ export const configureStripeSlot = async (
     deps.payment.deleteWebhookEndpoint === undefined
   ) {
     return err(integrationUnavailable('The payment provider cannot configure Stripe webhooks'));
+  }
+  if (slot.publishableKey !== undefined) {
+    if (!deps.stripeElementsEnabled || deps.payment.verifyStripeKeyPair === undefined) {
+      return err(integrationUnavailable('Inline Stripe checkout is unavailable'));
+    }
+    const verified = await deps.payment.verifyStripeKeyPair({ mode, restrictedKey, publishableKey: slot.publishableKey });
+    if (!verified.ok) return verified;
   }
   const deleteWebhookEndpoint = deps.payment.deleteWebhookEndpoint;
   const webhookUrl =
@@ -56,7 +64,13 @@ export const configureStripeSlot = async (
       { key: mode === 'test' ? 'stripe.testRestrictedKey' as const : 'stripe.restrictedKey' as const, value: restrictedKey },
       { key: mode === 'test' ? 'stripe.testWebhookEndpointId' as const : 'stripe.webhookEndpointId' as const, value: configured.value.webhookEndpointId },
     ].map((secret) => buildTenantSecret(tenantId, secret.key, secret.value, deps));
-    await deps.tenantSecrets.upsertMany(tenantId, records);
+    const key = mode === 'test' ? 'stripe.testPublishableKey' : 'stripe.publishableKey';
+    if (slot.publishableKey !== undefined) {
+      const credential = records.find((record) => record.key === 'stripe.restrictedKey' || record.key === 'stripe.testRestrictedKey');
+      if (credential === undefined) throw new Error('Missing Stripe credential');
+      records.push(buildTenantSecret(tenantId, key, `${credential.authTag}:${slot.publishableKey}`, deps));
+    }
+    await deps.tenantSecrets.upsertMany(tenantId, records, slot.publishableKey === undefined ? { remove: [key] } : {});
   } catch (cause) {
     await cleanup();
     throw cause;

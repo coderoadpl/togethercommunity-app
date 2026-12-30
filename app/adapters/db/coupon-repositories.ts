@@ -30,6 +30,9 @@ import {
   productPrices,
   products,
 } from './app-schema.js';
+import { orderSoldAtSql, subscriptionOrderCreatedAt } from './order-dates.js';
+
+const soldOnSql = sql`to_char(${orderSoldAtSql} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`;
 
 export const createCouponRepository = (db: Db): CouponManagementRepository => ({
   findByCode: async (tenantId, normalizedCode) => {
@@ -156,9 +159,12 @@ export const createCouponRedemptionRepository = (db: Db): CouponRedemptionReposi
     db.transaction(async (tx) => {
       if (input.order.mode === 'test') return false;
       if (input.order.salesLinkId != null) await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`sales-links:${tenantId}`}, 0))`);
-      await tx.execute(
-        sql`select id from ${coupons} where ${coupons.tenantId} = ${tenantId} and ${coupons.id} = ${input.redemption.couponId} for update`,
-      );
+      const [lockedCoupon] = await tx
+        .select({ id: coupons.id })
+        .from(coupons)
+        .where(and(eq(coupons.tenantId, tenantId), eq(coupons.id, input.redemption.couponId)))
+        .for('update');
+      if (lockedCoupon === undefined) return false;
       const counts = await tx
         .select({
           total: sql<number>`count(*)::int`,
@@ -182,7 +188,7 @@ export const createCouponRedemptionRepository = (db: Db): CouponRedemptionReposi
       }
       const insertedOrder = await tx
         .insert(orders)
-        .values({ ...input.order, tenantId })
+        .values({ ...input.order, tenantId, createdAt: await subscriptionOrderCreatedAt(tx, tenantId, input.order) })
         .onConflictDoNothing()
         .returning();
       const order = insertedOrder[0];
@@ -212,7 +218,7 @@ export const createCouponRedemptionRepository = (db: Db): CouponRedemptionReposi
         await tx.insert(couponRedemptionEvents).values({ ...input.event, tenantId });
       }
       return inserted.length === 1;
-    }),
+    }, { isolationLevel: 'read committed' }),
 });
 
 export const createProductPriceHistoryRepository = (
@@ -357,15 +363,15 @@ export const createCouponStatsRepository = (db: Db): CouponStatsRepository => ({
             inArray(orders.couponId, ids),
             eq(orders.status, 'paid'),
             eq(orders.mode, 'live'),
-            sql`${orders.createdAt}::timestamptz >= ${query.since}::timestamptz`,
-            sql`${orders.createdAt}::timestamptz <= ${query.through}::timestamptz`,
+            sql`${orderSoldAtSql} >= ${query.since}::timestamptz`,
+            sql`${orderSoldAtSql} <= ${query.through}::timestamptz`,
           ),
         )
         .groupBy(orders.couponId, orders.currency),
       db
         .select({
           couponId: orders.couponId,
-          date: sql<string>`left(${orders.createdAt}, 10)`,
+          date: sql<string>`${soldOnSql}`,
           currency: orders.currency,
           redemptions: sql<number>`count(*)::int`,
           gross: sql<number>`coalesce(sum(${orders.amountCents}), 0)::int`,
@@ -378,12 +384,12 @@ export const createCouponStatsRepository = (db: Db): CouponStatsRepository => ({
             inArray(orders.couponId, ids),
             eq(orders.status, 'paid'),
             eq(orders.mode, 'live'),
-            sql`${orders.createdAt}::timestamptz >= ${query.since}::timestamptz`,
-            sql`${orders.createdAt}::timestamptz <= ${query.through}::timestamptz`,
+            sql`${orderSoldAtSql} >= ${query.since}::timestamptz`,
+            sql`${orderSoldAtSql} <= ${query.through}::timestamptz`,
           ),
         )
-        .groupBy(orders.couponId, sql`left(${orders.createdAt}, 10)`, orders.currency)
-        .orderBy(sql`left(${orders.createdAt}, 10)`),
+        .groupBy(orders.couponId, soldOnSql, orders.currency)
+        .orderBy(soldOnSql),
     ]);
     const items = visible.map((row) => {
       const redemptions =

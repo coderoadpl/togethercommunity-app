@@ -1,7 +1,16 @@
+import assert from 'node:assert/strict';
 import type { Page } from 'playwright-core';
-import { repaintLocator, visible, type ScreenSpec } from './visual-screen-inventory.js';
+import { en } from '../apps/web/src/i18n/en.js';
+import { repaintLocator, repaintPanelSidebarOnDesktop, visible, type ScreenSpec } from './visual-screen-inventory.js';
 
 const storyByScreen: ReadonlyMap<string, string> = new Map([
+  ['refund-running-subscription', 'panel-order-refund--running-subscription'],
+  ['refund-unverified-subscription', 'panel-order-refund--unverified-subscription'],
+  ['anon-home-builtin-storefront', 'anon-home-tiles--builtin-storefront'],
+  ['oauth-consent', 'sign-in-oauth-provider--consent'],
+  ['oauth-error', 'sign-in-oauth-provider--authorization-error'],
+  ['sign-in-client-activation', 'sign-in-oauth-provider--activation'],
+  ['platform-sign-in-clients', 'sign-in-oauth-provider--approval-queue'],
   ['meta-capi-consent', 'checkout-meta-capi--default'],
   ['meta-capi-expanded', 'checkout-meta-capi--expanded-fields'],
   ['meta-capi-decided', 'checkout-meta-capi--decided'],
@@ -14,6 +23,22 @@ const storyByScreen: ReadonlyMap<string, string> = new Map([
   ['sales-link-offer-light-mobile', 'pages-together-checkout--sales-link-offer-light-mobile'],
   ['sales-link-offer-dark-desktop', 'pages-together-checkout--sales-link-offer-dark-desktop'],
   ['sales-link-offer-dark-mobile', 'pages-together-checkout--sales-link-offer-dark-mobile'],
+  ['storefront-catalogue-light-desktop', 'pages-storefrontshell--catalogue-light-desktop'],
+  ['storefront-catalogue-dark-mobile', 'pages-storefrontshell--catalogue-dark-mobile'],
+  ['storefront-catalogue-products-light-desktop', 'pages-storefrontshell--catalogue-products-light-desktop'],
+  ['storefront-catalogue-products-dark-mobile', 'pages-storefrontshell--catalogue-products-dark-mobile'],
+  ['storefront-sales-link-light-desktop', 'pages-storefrontshell--sales-link-light-desktop'],
+  ['storefront-sales-link-sold-out-dark-mobile', 'pages-storefrontshell--sales-link-sold-out-dark-mobile'],
+  ['storefront-product-light-desktop', 'pages-storefrontshell--product-light-desktop'],
+  ['storefront-product-dark-mobile', 'pages-storefrontshell--product-dark-mobile'],
+  ['storefront-product-sold-out-light-mobile', 'pages-storefrontshell--product-sold-out-light-mobile'],
+  ['storefront-product-sold-out-polish-dark-desktop', 'pages-storefrontshell--product-sold-out-polish-dark-desktop'],
+  ['storefront-cart-light-desktop', 'pages-storefrontshell--cart-light-desktop'],
+  ['storefront-cart-blocked-dark-mobile', 'pages-storefrontshell--cart-blocked-dark-mobile'],
+  ['storefront-cart-empty-light-mobile', 'pages-storefrontshell--cart-empty-light-mobile'],
+  ['storefront-cart-empty-polish-dark-desktop', 'pages-storefrontshell--cart-empty-polish-dark-desktop'],
+  ['storefront-not-found-light-mobile', 'pages-storefrontshell--not-found-light-mobile'],
+  ['storefront-not-found-polish-dark-desktop', 'pages-storefrontshell--not-found-polish-dark-desktop'],
   ['sales-link-editor-light-desktop', 'saleslinks-bundle--editor-light-desktop'],
   ['sales-link-editor-light-mobile', 'saleslinks-bundle--editor-light-mobile'],
   ['sales-link-editor-dark-desktop', 'saleslinks-bundle--editor-dark-desktop'],
@@ -72,6 +97,12 @@ const storyByScreen: ReadonlyMap<string, string> = new Map([
   ['lesson-editions-menu-dark-desktop', 'member-lessoneditions--menu-dark-desktop'],
   ['lesson-editions-menu-dark-mobile', 'member-lessoneditions--menu-dark-mobile'],
   ['telemetry-overview', 'integrations-telemetrystore--overview'],
+  ['surface-settings-change-light', 'settings-surfaces--change-light'],
+  ['surface-settings-change-dark', 'settings-surfaces--change-dark'],
+  ['surface-settings-states-light', 'settings-surfaces--states-light'],
+  ['surface-settings-states-dark', 'settings-surfaces--states-dark'],
+  ['studio-recovery-banner-light', 'panel-studio-recovery-banner--light'],
+  ['studio-recovery-banner-dark', 'panel-studio-recovery-banner--dark'],
   ['panel-sales-grid', 'panel-sales-list--grid-capture'],
   ['personalisation-unticked', 'checkout-personalisation--unticked'],
   ['personalisation-error', 'checkout-personalisation--error-missing-text'],
@@ -136,6 +167,7 @@ const salesGridScreens: ScreenSpec[] = [{
       await page.getByTestId('sales-grid').getByRole('progressbar').first().waitFor({ state: 'detached' });
     }
   },
+  beforeShot: repaintPanelSidebarOnDesktop,
 }];
 
 const personalisationScreens: ScreenSpec[] = [
@@ -161,6 +193,30 @@ export const retapDisclosureOnPhone = async (page: DisclosurePage): Promise<void
   await dialog.getByRole('button', { expanded: false }).click();
 };
 
+export interface FocusProbe {
+  matches(selector: string): boolean;
+  ownerDocument: { activeElement: unknown; body: unknown };
+}
+
+interface OfferDetailsPage {
+  getByRole(role: 'button', options: { name: string; expanded: boolean }): {
+    waitFor(options: typeof visible): Promise<void>;
+    blur(): Promise<void>;
+    evaluate(check: (element: FocusProbe) => boolean): Promise<boolean>;
+  };
+  mouse: { move(x: number, y: number): Promise<void> };
+}
+
+// The story opens the details with a scripted click, and whether that focus showed a ring differed between CI runs that did not change the page.
+export const releaseOfferDetailsToggle = async (page: OfferDetailsPage): Promise<void> => {
+  const toggle = page.getByRole('button', { name: en.checkout.summaryDetails, expanded: true });
+  await toggle.waitFor(visible);
+  await page.mouse.move(0, 0);
+  await toggle.blur();
+  const engaged = await toggle.evaluate((element) => element.matches(':hover, :focus') || element.ownerDocument.activeElement !== element.ownerDocument.body);
+  assert(!engaged, 'The open offer details toggle must not be hovered or focused, and no other element may hold focus, during capture');
+};
+
 // The autosized field can measure its height before the web font arrives and stay one wrap short on a phone; a window resize makes it measure again.
 const fitAutosizedTextarea = async (page: Page): Promise<void> => {
   const field = page.getByTestId('meta-capi-settings-preview').locator('textarea:not([aria-hidden="true"])').first();
@@ -169,7 +225,58 @@ const fitAutosizedTextarea = async (page: Page): Promise<void> => {
   await page.waitForFunction((element) => element !== null && element.scrollHeight <= element.clientHeight, await field.elementHandle(), { timeout: 5000 });
 };
 
+const storefrontScreen = (name: string, viewport: 'desktop' | 'mobile', testId: string): ScreenSpec => ({
+  name, auth: 'public', path: '', viewports: [viewport], minBytes: 4 * 1024, fullPage: true,
+  ready: async (page) => { await page.frameLocator('iframe').getByTestId(testId).waitFor({ timeout: 20000 }); },
+  settled: async (page) => { await page.frameLocator('iframe').locator('body').evaluate(async () => {
+    await document.fonts.ready;
+    // Once Chrome has painted a lossy WebP before its response ended, it keeps decoding that picture to slightly different colours; a data URL is complete before its first paint.
+    await Promise.all([...document.images].map(async (image) => {
+      const candidateLists = [image, ...(image.closest('picture')?.querySelectorAll('source') ?? [])].filter((element) => element.srcset !== '');
+      if (candidateLists.length > 0) {
+        image.loading = 'eager';
+        // Chrome leaves currentSrc empty until the file it chose has loaded.
+        await image.decode();
+      }
+      const address = candidateLists.length > 0 ? image.currentSrc : image.src;
+      const naturalSize = `${String(image.naturalWidth)}x${String(image.naturalHeight)}`;
+      const response = await fetch(address);
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      image.loading = 'eager';
+      const copy = `data:${response.headers.get('content-type') ?? ''};base64,${btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''))}`;
+      for (const element of candidateLists) {
+        const chosen = [...element.srcset.matchAll(/([^\s,](?:\S*[^\s,])?)(\s+[^,]*)?/gu)].find(([, candidate = '']) => new URL(candidate, image.baseURI).href === address);
+        // Chrome prefers a denser candidate that is already loaded or is a data URL to the density it needs, so the lists keep no other candidate.
+        element.srcset = chosen === undefined ? '' : `${copy.replace(/\s/gu, '')}${chosen[2] ?? ''}`;
+      }
+      if (image.src === address) image.src = copy;
+      await image.decode();
+      if (!image.currentSrc.startsWith('data:')) throw new Error(`The capture still shows ${image.currentSrc} instead of its whole copy`);
+      const copySize = `${String(image.naturalWidth)}x${String(image.naturalHeight)}`;
+      if (candidateLists.length > 0 && copySize !== naturalSize) throw new Error(`The whole copy of ${address} changed the picture from ${naturalSize} to ${copySize}`);
+    }));
+  }); },
+});
+
 export const componentScreens: readonly ScreenSpec[] = [
+  ...[
+    { name: 'refund-running-subscription', warning: en.sales.staffRefund.consequenceSubscriptionRunning, access: en.sales.staffRefund.consequenceAccessMayContinue },
+    { name: 'refund-unverified-subscription', warning: en.sales.staffRefund.consequenceSubscriptionUnverified, access: en.sales.staffRefund.consequenceAccessUnverified },
+  ].map(({ name, warning, access }): ScreenSpec => ({
+    name, auth: 'creator', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024,
+    ready: async (page) => {
+      await page.getByRole('button', { name: en.sales.staffRefund.action, exact: true }).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByText(warning, { exact: true }).first().waitFor(visible);
+      await dialog.getByText(access, { exact: true }).first().waitFor(visible);
+      if ((page.viewportSize()?.width ?? 1440) < 900) await dialog.getByText(warning, { exact: true }).first().scrollIntoViewIfNeeded();
+    },
+  })),
+  { name: 'anon-home-builtin-storefront', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, ready: async (page) => {
+    await page.getByTestId('anon-home-feed').waitFor(visible);
+    await page.getByTestId('course-cover-course-js').waitFor(visible);
+    await page.getByTestId('anon-offer-shop').waitFor(visible);
+  }, settled: async (page) => { await page.getByTestId('anon-offer-shop').evaluate((element) => element.scrollIntoView({ block: 'center' })); } },
   { name: 'meta-capi-consent', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, ready: async (page) => { await page.getByRole('dialog').waitFor(visible); } },
   { name: 'meta-capi-expanded', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, ready: async (page) => {
     await retapDisclosureOnPhone(page);
@@ -181,10 +288,26 @@ export const componentScreens: readonly ScreenSpec[] = [
   { name: 'order-verification-dark-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('order-verification').waitFor(visible); } },
   { name: 'order-verification-light-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('order-verification').waitFor(visible); } },
   { name: 'order-verification-light-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('order-verification').waitFor(visible); } },
-  { name: 'sales-link-offer-light-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); } },
-  { name: 'sales-link-offer-light-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); } },
-  { name: 'sales-link-offer-dark-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); } },
-  { name: 'sales-link-offer-dark-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); } },
+  { name: 'sales-link-offer-light-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); }, settled: releaseOfferDetailsToggle },
+  { name: 'sales-link-offer-light-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); }, settled: releaseOfferDetailsToggle },
+  { name: 'sales-link-offer-dark-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); }, settled: releaseOfferDetailsToggle },
+  { name: 'sales-link-offer-dark-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); }, settled: releaseOfferDetailsToggle },
+  storefrontScreen('storefront-catalogue-light-desktop', 'desktop', 'storefront-catalogue-empty'),
+  storefrontScreen('storefront-catalogue-dark-mobile', 'mobile', 'storefront-catalogue-empty'),
+  storefrontScreen('storefront-catalogue-products-light-desktop', 'desktop', 'storefront-catalogue-list'),
+  storefrontScreen('storefront-catalogue-products-dark-mobile', 'mobile', 'storefront-catalogue-list'),
+  storefrontScreen('storefront-sales-link-light-desktop', 'desktop', 'storefront-sales-link'),
+  storefrontScreen('storefront-sales-link-sold-out-dark-mobile', 'mobile', 'storefront-sales-link'),
+  storefrontScreen('storefront-product-light-desktop', 'desktop', 'storefront-product-purchase'),
+  storefrontScreen('storefront-product-dark-mobile', 'mobile', 'storefront-product-purchase'),
+  storefrontScreen('storefront-product-sold-out-light-mobile', 'mobile', 'storefront-product-sold-out'),
+  storefrontScreen('storefront-product-sold-out-polish-dark-desktop', 'desktop', 'storefront-product-sold-out'),
+  storefrontScreen('storefront-cart-light-desktop', 'desktop', 'storefront-cart-lines'),
+  storefrontScreen('storefront-cart-blocked-dark-mobile', 'mobile', 'storefront-cart-lines'),
+  storefrontScreen('storefront-cart-empty-light-mobile', 'mobile', 'storefront-cart-empty'),
+  storefrontScreen('storefront-cart-empty-polish-dark-desktop', 'desktop', 'storefront-cart-empty'),
+  storefrontScreen('storefront-not-found-light-mobile', 'mobile', 'storefront-not-found'),
+  storefrontScreen('storefront-not-found-polish-dark-desktop', 'desktop', 'storefront-not-found'),
   { name: 'sales-link-editor-light-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('sales-link-editor').waitFor(visible); } },
   { name: 'sales-link-editor-light-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('sales-link-editor').waitFor(visible); } },
   { name: 'sales-link-editor-dark-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('sales-link-editor').waitFor(visible); } },
@@ -242,6 +365,17 @@ export const componentScreens: readonly ScreenSpec[] = [
   { name: 'lesson-editions-menu-light-mobile', auth: 'member', path: '', viewports: ['mobile'], minBytes: 4 * 1024, ready: async (page) => { await page.getByTestId('lesson-editions-list').waitFor(visible); } },
   { name: 'lesson-editions-menu-dark-desktop', auth: 'member', path: '', viewports: ['desktop'], minBytes: 4 * 1024, ready: async (page) => { await page.getByTestId('lesson-editions-list').waitFor(visible); } },
   { name: 'lesson-editions-menu-dark-mobile', auth: 'member', path: '', viewports: ['mobile'], minBytes: 4 * 1024, ready: async (page) => { await page.getByTestId('lesson-editions-list').waitFor(visible); } },
+  ...[
+    { name: 'surface-settings-change-light', testId: 'story-surface-change' },
+    { name: 'surface-settings-change-dark', testId: 'story-surface-change' },
+    { name: 'surface-settings-states-light', testId: 'story-surface-states' },
+    { name: 'surface-settings-states-dark', testId: 'story-surface-states' },
+    { name: 'studio-recovery-banner-light', testId: 'story-studio-recovery' },
+    { name: 'studio-recovery-banner-dark', testId: 'story-studio-recovery' },
+  ].map(({ name, testId }): ScreenSpec => ({
+    name, auth: 'creator', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, fullPage: true,
+    ready: async (page) => { await page.getByTestId(testId).waitFor(visible); },
+  })),
   ...telemetryScreens,
   ...salesGridScreens,
   ...personalisationScreens,
@@ -255,6 +389,10 @@ export const componentScreens: readonly ScreenSpec[] = [
   screen('markdown-editor-compact-content-light', 'mobile'),
   screen('markdown-editor-compact-empty-dark', 'mobile'),
   screen('markdown-editor-compact-content-dark', 'mobile'),
+  ...['oauth-consent', 'oauth-error', 'sign-in-client-activation', 'platform-sign-in-clients'].map((name): ScreenSpec => ({
+    name, auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024,
+    ready: async (page) => { await page.getByTestId(name).waitFor(visible); },
+  })),
 ];
 
 export const componentScreenNames = new Set(componentScreens.map((entry) => entry.name));

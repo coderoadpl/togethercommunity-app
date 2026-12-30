@@ -14,7 +14,7 @@ const routePath = `/checkout/${product}`;
 const offer = publicOfferOutputSchema.parse({
   tenant: { slug: 'acme', name: 'Example shop', defaultLanguage: 'en' }, contentVersion: 1,
   products: [{ id: product, type: 'physical', deliveryMethod: 'shipping', slug: product, title: 'Example parcel', description: '',
-    coverUrl: null, priceCents: 4900, currency: 'PLN', prices: [] }],
+    coverUrl: null, priceCents: 4900, currency: 'PLN', prices: [{ id: 'price-example-broker-parcel', kind: 'one_time', interval: null, amountCents: 4900, currency: 'PLN' }] }],
 });
 const liveConfig = publicPaymentConfigOutputSchema.parse({
   stripeConfigured: true, simulatedPaymentsEnabled: false, furgonetkaMap: { apiKey: mapKey },

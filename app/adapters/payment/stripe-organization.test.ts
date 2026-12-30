@@ -237,11 +237,11 @@ describe('organization Stripe provider operations', () => {
     expect(await api.probeOrganizationStripePermissions({ ...input, origin: 'https://platform.example.test' })).toEqual({ ok: true, value: [
       { resource: 'Webhook Endpoints', permission: 'write', status: 'ok' },
       { resource: 'Subscriptions', permission: 'read', status: 'ok' },
+      { resource: 'Invoices', permission: 'read', status: 'missing' },
       { resource: 'Coupons', permission: 'write', status: 'ok' },
       { resource: 'Promotion Codes', permission: 'write', status: 'ok' },
       { resource: 'Checkout Sessions', permission: 'write', status: 'ok' },
       { resource: 'Charges and Refunds', permission: 'write', status: 'ok' },
-      { resource: 'Invoices', permission: 'read', status: 'missing' },
     ] });
     const invoiceRequests = api.requests.filter((request) => new URL(request.url).pathname === '/v1/invoices');
     expect(invoiceRequests).toHaveLength(1);
@@ -265,7 +265,7 @@ describe('organization Stripe provider operations', () => {
     const result = await api.probeOrganizationStripePermissions({ ...input, origin: 'https://platform.example.test' });
     expect(result).toMatchObject({ ok: true, value: [
       { resource: 'Webhook Endpoints', status: 'ok' }, { resource: 'Subscriptions', status: 'ok' },
-      { resource: 'Coupons', status: 'ok' }, { resource: 'Promotion Codes', status: 'ok' },
+      { resource: 'Invoices', status: 'ok' }, { resource: 'Coupons', status: 'ok' }, { resource: 'Promotion Codes', status: 'ok' },
       { resource: 'Checkout Sessions', status: 'ok' }, { resource: 'Charges and Refunds', status: 'missing' },
     ] });
     expect(api.requests.every((request) => request.headers.get('authorization') === `Bearer ${restrictedKey}`)).toBe(true);

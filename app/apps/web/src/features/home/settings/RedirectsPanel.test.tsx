@@ -218,6 +218,20 @@ const findToast = async (kind: 'success' | 'error') =>
   screen.findByTestId(new RegExp(`^toast-${kind}-`));
 
 describe('RedirectsPanel', () => {
+  it.each(['/shop', '/p/old-product', '/cart'])('marks existing %s as a conflict without disabling its controls', async (fromPath) => {
+    installBackend([redirect({ fromPath }), redirect({ id: 'redirect-normal' })]);
+    renderPage();
+    const conflict = await screen.findByText(en.redirects.sourceConflict);
+    await userEvent.hover(conflict);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(en.redirects.sourceConflictHint);
+    expect(screen.getAllByText(en.redirects.sourceConflict)).toHaveLength(1);
+    expect(screen.getByTestId('redirect-edit-redirect-1')).toBeEnabled();
+    expect(screen.getByTestId('redirect-delete-redirect-1')).toBeEnabled();
+    await userEvent.click(screen.getByTestId('redirect-edit-redirect-1'));
+    expect(await screen.findByRole('dialog', { name: en.redirects.editHeading })).toBeInTheDocument();
+    expect(screen.getByTestId('redirect-from-path')).toHaveValue(fromPath);
+  });
+
   it('creates rather than updates after the URL requests a new redirect during editing', async () => {
     const backend = installBackend([redirect()]);
     const { router } = renderPage();

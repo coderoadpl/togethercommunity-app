@@ -14,6 +14,7 @@ import {
   extended,
   formDocuments,
   geowidget,
+  stripeOrigins,
   hostedCartFormDocuments,
   hostedCartSuccessDocuments,
   nearSuccessDocument,
@@ -135,6 +136,13 @@ describe('Vercel platform entry boundary', () => {
       { source: '/sitemap.xml', destination: '/api/index' },
       { source: '/courses/(.*)', destination: '/api/index' },
       { source: '/link/(.*)', destination: '/api/index' },
+      { source: '/shop', destination: '/api/index' },
+      { source: '/shop/(.*)', destination: '/api/index' },
+      { source: '/p', destination: '/api/index' },
+      { source: '/p/(.*)', destination: '/api/index' },
+      { source: '/cart', destination: '/api/index' },
+      { source: '/cart/(.*)', destination: '/api/index' },
+      { source: '/brand.css', destination: '/api/index' },
       { source: '/(.*)', has: [{ type: 'header', key: 'user-agent', value: '.*(facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|TelegramBot|Googlebot|redditbot|Applebot).*' }], destination: '/api/index' },
       { source: '/offer/(.*)', has: [{ type: 'query', key: 'checkout', value: 'together' }], destination: '/index.html' },
       { source: '/offer/(.*)', has: [{ type: 'query', key: 'status', value: 'success|cancelled' }], destination: '/index.html' },
@@ -195,11 +203,14 @@ describe('Vercel platform entry boundary', () => {
       }));
       const form = directives(checkoutForm);
       const base = directives(baseline);
-      expect(form.get('connect-src')).toBe("'self' https:");
       expect([...form.keys()]).toEqual([...base.keys()]);
       for (const [name, sources] of base) {
         if (!['script-src', 'style-src'].includes(name)) expect(form.get(name), name).toBe(sources);
       }
+    });
+
+    it('lists no Stripe origin in any static hosting header', () => {
+      expect(JSON.stringify(vercel.headers)).not.toContain('stripe.com');
     });
 
     it.each(Object.entries(queryMatchers))('gives every document at most one policy whichever entry wins (%s query matching)', (_label, matchQuery) => {
@@ -212,6 +223,7 @@ describe('Vercel platform entry boundary', () => {
       for (const path of [...successDocuments, ...signedInOrSignInDocuments, '/offer/workbook']) {
         for (const policy of matchingPolicies(path, matchQuery)) {
           expect(policy, path).not.toContain(geowidget);
+          for (const origin of stripeOrigins) expect(policy, path).not.toContain(origin);
         }
       }
     });
@@ -246,7 +258,7 @@ describe('Vercel platform entry boundary', () => {
 
     it('routes the hosted cart below a product reference segment so no product id or slug can reach it', () => {
       expect(HOSTED_CART_PATH).toMatch(/^\/checkout\/[^/]+\/[^/]+$/u);
-      const main = readFileSync(join(appRoot, 'apps', 'web', 'src', 'main.tsx'), 'utf8');
+      const main = readFileSync(join(appRoot, 'apps', 'web', 'src', 'app-router.tsx'), 'utf8');
       const checkoutPaths = [...main.matchAll(/\bpath: ('[^']*'|[A-Z_]+),/gu)]
         .map((match) => match[1])
         .filter((path) => path === 'HOSTED_CART_PATH' || path?.startsWith("'/checkout") === true);

@@ -3,12 +3,15 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createContentHash } from '#adapters/crypto/content-hash.js';
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resolver.js';
-import { createTenantOriginResolver } from '#core/server/tenant-url.js';
+import { createSurfaceLinkResolver } from '#core/server/surface-links.js';
+import type { SurfaceOriginDeps } from '#core/server/surface-origin.js';
+import { SURFACE_SCENARIOS } from '#core/server/testing/surface-origin-fakes.js';
 import { dispatchMetaCapi, getMetaCapiConfig, recordPublicMetaCapiConsent, type MetaCapiDispatchDeps } from '#core/server/usecases/meta-capi.js';
 import { closeDb, createDb, type Db } from './client.js';
 import { createMetaCapiRepository } from './meta-capi.js';
 import { createTenantDirectory, createTenantDomainRepository, createTenantRepository, createTenantSecretRepository } from './repositories.js';
 import { members, metaCapiConsentEvidence, metaCapiEvents, metaCapiOutbox, orders, products, tenants, tenantSecrets, user } from './schema.js';
+import { createSurfaceAssignmentRepository } from './surface-assignment-repository.js';
 import { createTestDatabase } from './test-database-name.js';
 
 type Decision = 'granted' | 'denied' | 'withdrawn';
@@ -39,22 +42,21 @@ type Failure = 'settings' | 'secret';
 
 const rejectRead = () => Promise.reject(new Error('Workspace read failed'));
 
-const workspaceReaders = (connection: Db, failing?: Failure) => {
-  const tenantRepository = createTenantRepository(connection);
-  return {
-    tenants: failing === 'settings' ? { findSettings: rejectRead } : tenantRepository,
-    secrets: failing === 'secret' ? { resolve: rejectRead } : createTenantSecretResolver(createTenantSecretRepository(connection), createSecretCrypto(masterKey)),
-    resolveOrigin: createTenantOriginResolver({ tenants: tenantRepository, tenantDomains: createTenantDomainRepository(connection),
-      appBaseUrl: 'https://example.org', baseDomain: 'example.org', singleTenantMode: false }),
-  };
-};
+const routing = { appBaseUrl: 'https://example.org', baseDomain: 'example.org', singleTenantMode: false };
 
-const productionDeps = (db: Db, options: { failing?: Failure; clock?: () => string } = {}) => {
+const workspaceReaders = (connection: Db, failing?: Failure) => ({
+  tenants: failing === 'settings' ? { findSettings: rejectRead } : createTenantRepository(connection),
+  secrets: failing === 'secret' ? { resolve: rejectRead } : createTenantSecretResolver(createTenantSecretRepository(connection), createSecretCrypto(masterKey)),
+});
+
+const productionDeps = (db: Db, options: { failing?: Failure; clock?: () => string; surfaces?: SurfaceOriginDeps } = {}) => {
   const pool = workspaceReaders(db, options.failing);
+  const surfaceLink = createSurfaceLinkResolver(createTenantRepository(db), options.surfaces
+    ?? { ...routing, tenantDomains: createTenantDomainRepository(db), surfaceAssignments: createSurfaceAssignmentRepository(db) });
   const warn = vi.fn();
   const send = vi.fn<MetaCapiDispatchDeps['gateway']['send']>(async () => ({ ok: true, fbtraceId: 'trace' }));
   const deps: MetaCapiDispatchDeps = {
-    repository: createMetaCapiRepository(db, (connection) => workspaceReaders(connection, options.failing), { warn }), tenants: pool.tenants, directory: createTenantDirectory(db),
+    repository: createMetaCapiRepository(db, (connection) => workspaceReaders(connection, options.failing), (tenantId) => surfaceLink(tenantId, 'checkout'), { warn }), tenants: pool.tenants, directory: createTenantDirectory(db),
     clock: { nowIso: options.clock ?? (() => now) }, hash: createContentHash(), secrets: pool.secrets, gateway: { send }, logger: { warn },
   };
   return { deps, send, warn };
@@ -153,6 +155,17 @@ describe('Meta CAPI transactions with the production origin resolver', () => {
     expect(warn).not.toHaveBeenCalled();
     expect(send.mock.calls.map(([, input]) => input.payload.event_source_url)).toContain('https://workspace.example.org/checkout/book');
     expect((await storedOutcome('pooldispatch')).events).toEqual(['sent']);
+  });
+
+  it.each(SURFACE_SCENARIOS)('sends the checkout host as the event source address with $name', async (scenario) => {
+    const id = `poolsurface${scenario.name.replace(/[^a-z]/g, '')}`;
+    const order = await seedOrder(id);
+    expect(await decide(productionDeps(database.db).deps, order, 'granted')).toMatchObject({ ok: true });
+    const harness = productionDeps(database.db, { surfaces: scenario.origins('workspace', routing) });
+    await dispatchMetaCapi(harness.deps);
+    expect(harness.send.mock.calls.map(([, input]) => input.payload.event_source_url))
+      .toContain(`https://${scenario.host('checkout', 'workspace.example.org')}/checkout/book`);
+    expect((await storedOutcome(id)).events).toEqual(['sent']);
   });
 
   it('settles as many concurrent decisions on one order as the pool has connections, as some serial order', async () => {

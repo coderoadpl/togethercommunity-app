@@ -18,7 +18,7 @@ import { NotificationBell } from '../../../NotificationBell.js';
 import { MEMBER_BOTTOM_BAR_HEIGHT, SHELL_TOOLBAR_MIN_HEIGHT } from '../../../theme.js';
 import { MemberAccountMenu } from '../MemberAccountMenu.js';
 import { StudioIcon } from '../account-icons.js';
-import { useCanOpenStudio, useViewerKind } from '../viewer.js';
+import { useStudioLink, useViewerKind } from '../viewer.js';
 import { CourseLoading } from '../CourseLoading.js';
 import { AnonShell } from './AnonShell.js';
 import { CourseBreadcrumbs } from './CourseBreadcrumbs.js';
@@ -60,7 +60,7 @@ const TenantMemberShell = ({ hostname }: { hostname: string }) => {
   const isDesktop = useMediaQuery(theme.breakpoints.up('md'));
   const [openSheet, setOpenSheet] = useState<'menu' | 'program' | null>(null);
   const [mobileKeyboardActive, setMobileKeyboardActive] = useState(false);
-  const canOpenStudio = useCanOpenStudio();
+  const studioLink = useStudioLink();
   const shellRef = useRef<HTMLDivElement>(null);
   const appBarRef = useRef<HTMLElement>(null);
   const mobileKeyboardAnchorRef = useRef<Element | null>(null);
@@ -317,11 +317,11 @@ const TenantMemberShell = ({ hostname }: { hostname: string }) => {
                   </Button>
                 </>
               ) : null}
-              {canOpenStudio ? (
+              {studioLink === null ? null : (
                 <Tooltip title={t.account.menuStudio}>
                   <Button
                     component={Link}
-                    to="/panel"
+                    to={studioLink}
                     color="inherit"
                     size="small"
                     startIcon={<StudioIcon />}
@@ -331,7 +331,7 @@ const TenantMemberShell = ({ hostname }: { hostname: string }) => {
                     {t.account.menuStudio}
                   </Button>
                 </Tooltip>
-              ) : null}
+              )}
               <Box sx={{ display: { xs: 'none', sm: 'flex' }, alignItems: 'center' }}>
                 <ColorSchemeCycleButton />
               </Box>

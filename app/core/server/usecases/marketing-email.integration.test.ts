@@ -24,8 +24,8 @@ import {
   type TenantSesSettings,
 } from '#core/domain/index.js';
 
-import { createTenantOriginResolver, resolveTenantOrigin } from '../tenant-url.js';
-import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
+import { createSurfaceLinkResolver, surfaceUrl } from '../surface-links.js';
+import { SURFACE_SCENARIOS } from '../testing/surface-origin-fakes.js';
 import {
   FakeEmailHmac,
   FakeSesMarketingSender,
@@ -33,6 +33,7 @@ import {
   InMemoryCampaignRepository,
   InMemoryCampaignSendRepository,
   InMemoryConsentConfirmationTokenRepository,
+  changeConsentDefinition,
   InMemoryConsentDefinitionRepository,
   InMemoryEmailLayoutRepository,
   InMemoryEmailEventRepository,
@@ -149,6 +150,8 @@ const campaign = (overrides: Partial<Campaign> = {}): Campaign => ({
   consentLabelSnapshot: version.label, startedAt: NOW, finishedAt: null, createdAt: NOW, ...overrides,
 });
 
+const routing = { appBaseUrl: 'https://start.example.org', baseDomain: 'example.org', singleTenantMode: false };
+
 const memberLanguages = new Map<string, Language>();
 
 const languagePreferences = (tenantDefault?: Language): {
@@ -194,7 +197,8 @@ const languagePreferences = (tenantDefault?: Language): {
 const setup = async (emails = ['member@example.test'], tenantDefault?: Language) => {
   const definitions = new InMemoryConsentDefinitionRepository();
   await definitions.create('tenant-1', definition, version);
-  const consents = new InMemoryMarketingConsentRepository();
+  const confirmations = new InMemoryConsentConfirmationTokenRepository();
+  const consents = new InMemoryMarketingConsentRepository(confirmations);
   let quotaReader: SesMarketingQuotaReader | undefined;
   for (const email of emails) await consents.record('tenant-1', consent(email));
   const events = new InMemoryEmailEventRepository();
@@ -204,7 +208,7 @@ const setup = async (emails = ['member@example.test'], tenantDefault?: Language)
     htmlToText: { convert: (html: string) => html },
     batchCap: 10,
     waiter: { wait: async () => undefined },
-    definitions, consents, confirmations: new InMemoryConsentConfirmationTokenRepository(),
+    definitions, consents, confirmations,
     suppressions: new InMemorySuppressionRepository(events), unsubscribes: new InMemoryUnsubscribeTokenRepository(events),
     sends: new InMemoryCampaignSendRepository(events), campaigns: new InMemoryCampaignRepository([campaign()]),
     layouts: new InMemoryEmailLayoutRepository(),
@@ -389,6 +393,38 @@ describe('marketing e-mail use-case integration', () => {
     expect(dailyDeps.ses.sent).toHaveLength(0);
   });
 
+  it('schedules a later campaign tick after a stale quota claim and reads settings again before retry', async () => {
+    const deps = await setup();
+    let now = NOW;
+    deps.clock = { nowIso: () => now };
+    await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRefreshedAt: '1998-07-22T09:59:00.000Z' });
+    expect(await deps.throttle.claim('tenant-1', {
+      requested: 1, now, ratePerSecond: settings.quotaRatePerSec, dailyQuota: settings.quotaDaily,
+      sentLast24Hours: settings.quotaSentLast24Hours, quotaSnapshotAt: NOW,
+    })).toBe(true);
+
+    const first = await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'worker-1', tickSeconds: 2 }, deps);
+    expect(first).toMatchObject({ ok: true, value: { leased: true, sent: 0 } });
+    expect(deps.ses.sent).toHaveLength(0);
+    expect(deps.marketingOutbox.rows).toHaveLength(1);
+    expect(deps.marketingOutbox.rows[0]).toMatchObject({
+      status: 'retry', attempts: 0, lockedBy: null, nextAttemptAt: '1998-07-22T10:00:01.000Z',
+    });
+    expect(await deps.campaigns.findById('tenant-1', 'campaign-1')).toMatchObject({ status: 'running' });
+    expect(deps.scheduler.scheduled).toEqual([
+      { tenantId: 'tenant-1', campaignId: 'campaign-1', runAt: '1998-07-22T10:00:02.000Z' },
+    ]);
+
+    await deps.sesSettings.upsert('tenant-1', settings);
+    now = '1998-07-22T10:00:02.000Z';
+    const second = await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'worker-2', tickSeconds: 2 }, deps);
+    expect(second).toMatchObject({ ok: true, value: { leased: true, sent: 1 } });
+    expect(deps.ses.sent).toHaveLength(1);
+    expect(deps.marketingOutbox.rows[0]).toMatchObject({ status: 'sent', attempts: 1 });
+    expect(await deps.campaigns.findById('tenant-1', 'campaign-1')).toMatchObject({ status: 'finished' });
+    expect(deps.scheduler.scheduled).toHaveLength(1);
+  });
+
   it.each(['cancelled', 'paused'] as const)('observes a campaign becoming %s after enqueue', async (status) => {
     const deps = await setup();
     const queued = await enqueueMessages(ctx, [{
@@ -396,7 +432,7 @@ describe('marketing e-mail use-case integration', () => {
       consentDefinitionId: definition.id, subject: 'News', bodyHtml: '<p>News</p>', data: {},
     }], deps);
     expect(queued.ok).toBe(true);
-    await deps.campaigns.update('tenant-1', campaign({ status }));
+    deps.campaigns.replaceStored(campaign({ status }));
     const result = await dispatchMarketingOutbox(ctx, { workerId: 'worker', deadlineAt: '1998-07-22T10:00:50.000Z', maxSends: 10 }, deps);
     expect(result).toMatchObject({ ok: true, value: { sent: 0, skipped: status === 'cancelled' ? 1 : 0 } });
     expect(deps.ses.sent).toHaveLength(0);
@@ -530,6 +566,45 @@ describe('marketing e-mail use-case integration', () => {
     expect(await deps.sesSettings.findByTenant('tenant-1')).toMatchObject({ quotaDaily: 1972, quotaSentLast24Hours: 25, quotaRefreshedAt: NOW });
   });
 
+  it('preserves sender edits made after the API quota refresh snapshot', async () => {
+    const deps = await setup();
+    await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRefreshedAt: null });
+    const transport = deps.emailTransport;
+    let reads = 0;
+    deps.emailTransport = { ...transport, read: async (tenantId) => {
+      const snapshot = await transport.read(tenantId);
+      reads += 1;
+      if (reads === 2 && snapshot.settings !== null) {
+        await deps.sesSettings.upsert(tenantId, {
+          ...snapshot.settings, fromName: 'Updated sender', replyTo: 'reply@example.test', footerLegalName: 'Updated legal name',
+        });
+      }
+      return snapshot;
+    } };
+    deps.quotaReader = { read: async () => ok({ ratePerSecond: 20, daily: 1972, sentLast24Hours: 25, inSandbox: false }) };
+    expect((await enqueueMessages(ctx, [{
+      to: 'member@example.test', memberId: null, campaignId: null, source: 'api',
+      consentDefinitionId: definition.id, subject: 'News', bodyHtml: '<p>News</p>', data: {},
+    }], deps)).ok).toBe(true);
+    expect(await deps.sesSettings.findByTenant('tenant-1')).toMatchObject({
+      fromName: 'Updated sender', replyTo: 'reply@example.test', footerLegalName: 'Updated legal name',
+      quotaRatePerSec: 20, quotaDaily: 1972, quotaSentLast24Hours: 25, quotaRefreshedAt: NOW,
+    });
+  });
+
+  it('returns a conflict when the quota-only save refuses the API snapshot', async () => {
+    const deps = await setup();
+    await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRefreshedAt: null });
+    Object.assign(deps.sesSettings, { updateQuotaIfSesStateMatches: async () => false });
+    deps.quotaReader = { read: async () => ok({ ratePerSecond: 20, daily: 1972, sentLast24Hours: 25, inSandbox: false }) };
+    expect(await enqueueMessages(ctx, [{
+      to: 'member@example.test', memberId: null, campaignId: null, source: 'api',
+      consentDefinitionId: definition.id, subject: 'News', bodyHtml: '<p>News</p>', data: {},
+    }], deps)).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'configuration_changed' } } });
+    expect(await deps.sesSettings.findByTenant('tenant-1')).toMatchObject({ quotaRefreshedAt: null });
+    expect(await deps.sends.listAll('tenant-1')).toEqual([]);
+  });
+
   it('refreshes SES quota before the first API send and refuses a sandbox account', async () => {
     const deps = await setup();
     await deps.sesSettings.upsert('tenant-1', {
@@ -659,7 +734,7 @@ describe('marketing e-mail use-case integration', () => {
 
   it('uses the consent footer label when present and falls back to consent wording otherwise', async () => {
     const labelled = await setup();
-    await labelled.definitions.update('tenant-1', { ...definition, footerLabel: 'Newsletter updates' });
+    await changeConsentDefinition(labelled.definitions, 'tenant-1', definition.id, { footerLabel: 'Newsletter updates' });
     const labelledResult = await enqueueAndDispatchMessages(ctx, [{
       to: 'member@example.test', memberId: 'member-1', campaignId: 'campaign-1', source: 'api',
       consentDefinitionId: definition.id, subject: 'Hello', bodyHtml: '<p>Hello</p>', data: {},
@@ -708,12 +783,12 @@ describe('marketing e-mail use-case integration', () => {
   it('I2 skips a recipient changed between keyset batches and records the reason', async () => {
     const deps = await setup(['first@example.test', 'later@example.test']);
     await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRatePerSec: 1 });
-    await deps.campaigns.update('tenant-1', { ...campaign(), toSend: 2 });
+    deps.campaigns.replaceStored({ ...campaign(), toSend: 2 });
     await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'first', tickSeconds: 2 }, withWorkspaceEmailTransport(deps));
     await addManualSuppression(ctx, { email: 'later@example.test', sourceRef: 'staff-1' }, deps);
     const current = await deps.campaigns.findById('tenant-1', 'campaign-1');
     if (current === null) throw new Error('Campaign fixture is missing');
-    await deps.campaigns.update('tenant-1', { ...current, lockedUntil: null });
+    deps.campaigns.replaceStored({ ...current, lockedUntil: null });
     deps.throttle = new InMemoryMarketingThrottleRepository();
     const second = await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'second', tickSeconds: 2 }, withWorkspaceEmailTransport(deps));
     expect(second).toMatchObject({ ok: true, value: { skipped: 1 } });
@@ -726,7 +801,7 @@ describe('marketing e-mail use-case integration', () => {
   it('I4 deduplicates replayed ticks including a stale cursor after a successful send', async () => {
     const deps = await setup();
     await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'worker-1', tickSeconds: 2 }, withWorkspaceEmailTransport(deps));
-    await deps.campaigns.update('tenant-1', campaign({ lockedUntil: null, cursorMemberId: null }));
+    deps.campaigns.replaceStored(campaign({ lockedUntil: null, cursorMemberId: null }));
     await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'worker-2', tickSeconds: 2 }, withWorkspaceEmailTransport(deps));
     expect(deps.ses.sent).toHaveLength(1);
   });
@@ -738,7 +813,7 @@ describe('marketing e-mail use-case integration', () => {
       campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'two', tickSeconds: 2 }, withWorkspaceEmailTransport(deps)),
     ]);
     expect([first, second].filter((result) => result.ok && result.value.leased)).toHaveLength(1);
-    await deps.campaigns.update('tenant-1', campaign({ lockedUntil: '1998-07-22T09:59:59.000Z' }));
+    deps.campaigns.replaceStored(campaign({ lockedUntil: '1998-07-22T09:59:59.000Z' }));
     await expect(campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'three', tickSeconds: 2 }, withWorkspaceEmailTransport(deps)))
       .resolves.toMatchObject({ ok: true, value: { leased: true } });
   });
@@ -762,13 +837,13 @@ describe('marketing e-mail use-case integration', () => {
   it('I7 auto-pauses after consecutive rejected sends and can resume from its cursor', async () => {
     const deps = await setup(['one@example.test', 'two@example.test', 'three@example.test']);
     await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRatePerSec: 1 });
-    await deps.campaigns.update('tenant-1', { ...campaign(), toSend: 3 });
+    deps.campaigns.replaceStored({ ...campaign(), toSend: 3 });
     deps.ses.result = err({ kind: 'rejected', detail: 'bad SES key' });
     for (let attempt = 0; attempt < 3; attempt += 1) {
       deps.throttle = new InMemoryMarketingThrottleRepository();
       const current = await deps.campaigns.findById('tenant-1', 'campaign-1');
       if (current === null) throw new Error('Campaign fixture is missing');
-      await deps.campaigns.update('tenant-1', { ...current, lockedUntil: null });
+      deps.campaigns.replaceStored({ ...current, lockedUntil: null });
       await campaignTick(ctx, { campaignId: 'campaign-1', workerId: `worker-${String(attempt)}`, tickSeconds: 2, errorThreshold: 3 }, withWorkspaceEmailTransport(deps));
     }
     expect(await deps.campaigns.findById('tenant-1', 'campaign-1')).toMatchObject({ status: 'paused', pausedReason: 'bad SES key' });
@@ -778,7 +853,7 @@ describe('marketing e-mail use-case integration', () => {
   it('pauses at once with a typed reason when SES rejects the credentials and keeps the send pending', async () => {
     const deps = await setup(['one@example.test', 'two@example.test']);
     await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRatePerSec: 1 });
-    await deps.campaigns.update('tenant-1', { ...campaign(), toSend: 2 });
+    deps.campaigns.replaceStored({ ...campaign(), toSend: 2 });
     deps.ses.result = err({ kind: 'blocked', cause: 'auth', detail: 'The security token included in the request is invalid' });
     await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'worker', tickSeconds: 2, errorThreshold: 99 }, withWorkspaceEmailTransport(deps));
     expect(await deps.campaigns.findById('tenant-1', 'campaign-1')).toMatchObject({ status: 'paused', pausedReason: 'ses_blocked:auth', failed: 0 });
@@ -789,7 +864,7 @@ describe('marketing e-mail use-case integration', () => {
   it('counts an unconfirmed acceptance as an error and pauses with the acceptance reason at the threshold', async () => {
     const deps = await setup(['one@example.test', 'two@example.test']);
     await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRatePerSec: 1 });
-    await deps.campaigns.update('tenant-1', { ...campaign(), toSend: 2 });
+    deps.campaigns.replaceStored({ ...campaign(), toSend: 2 });
     deps.ses.result = err({ kind: 'ambiguous', cause: 'timeout', detail: 'Request timed out' });
     await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'worker', tickSeconds: 2, errorThreshold: 1 }, withWorkspaceEmailTransport(deps));
     expect(await deps.campaigns.findById('tenant-1', 'campaign-1')).toMatchObject({ status: 'paused', pausedReason: 'ses_acceptance_uncertain', failed: 0, errorCount: 1 });
@@ -840,23 +915,39 @@ describe('marketing e-mail use-case integration', () => {
     });
   });
 
+  it('keeps a campaign cancelled during the reputation check and releases the tick lease', async () => {
+    const deps = await setup();
+    await deps.sesSettings.upsert('tenant-1', { ...settings, autoPauseOnCritical: true });
+    vi.spyOn(deps.events, 'reputationCounts').mockImplementation(async () => {
+      const leased = await deps.campaigns.findById('tenant-1', 'campaign-1');
+      if (leased === null) throw new Error('The leased campaign is missing');
+      deps.campaigns.replaceStored({ ...leased, status: 'cancelled' });
+      return { sends: 1_000, hardBounces: 500, complaints: 0 };
+    });
+
+    const result = await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'reputation-worker', tickSeconds: 2 }, withWorkspaceEmailTransport(deps));
+
+    expect(result).toMatchObject({ ok: true, value: { leased: true, sent: 0 } });
+    expect(await deps.campaigns.findById('tenant-1', 'campaign-1')).toMatchObject({ status: 'cancelled', pausedReason: null, lockedUntil: null, lockedBy: null });
+  });
+
   it('I7 resets the consecutive error count after a successful send', async () => {
     const deps = await setup(['one@example.test', 'two@example.test', 'three@example.test']);
     await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRatePerSec: 1 });
-    await deps.campaigns.update('tenant-1', { ...campaign(), toSend: 3 });
+    deps.campaigns.replaceStored({ ...campaign(), toSend: 3 });
     deps.ses.result = err({ kind: 'rejected', detail: 'bad SES key' });
     await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'one', tickSeconds: 2, errorThreshold: 2 }, withWorkspaceEmailTransport(deps));
     let current = await deps.campaigns.findById('tenant-1', 'campaign-1');
     if (current === null) throw new Error('Campaign fixture is missing');
     deps.ses.result = ok({ messageId: 'recovered' });
-    await deps.campaigns.update('tenant-1', { ...current, lockedUntil: null });
+    deps.campaigns.replaceStored({ ...current, lockedUntil: null });
     deps.throttle = new InMemoryMarketingThrottleRepository();
     await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'two', tickSeconds: 2, errorThreshold: 2 }, withWorkspaceEmailTransport(deps));
     current = await deps.campaigns.findById('tenant-1', 'campaign-1');
     expect(current).toMatchObject({ status: 'running', errorCount: 0, pausedReason: null });
     if (current === null) throw new Error('Campaign fixture is missing');
     deps.ses.result = err({ kind: 'rejected', detail: 'bad SES key' });
-    await deps.campaigns.update('tenant-1', { ...current, lockedUntil: null });
+    deps.campaigns.replaceStored({ ...current, lockedUntil: null });
     deps.throttle = new InMemoryMarketingThrottleRepository();
     await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'three', tickSeconds: 2, errorThreshold: 2 }, withWorkspaceEmailTransport(deps));
     expect(await deps.campaigns.findById('tenant-1', 'campaign-1')).toMatchObject({ status: 'running', errorCount: 1 });
@@ -871,7 +962,7 @@ describe('marketing e-mail use-case integration', () => {
 
   it('I8 finishes a due campaign with an empty audience', async () => {
     const deps = await setup([]);
-    await deps.campaigns.update('tenant-1', campaign({ status: 'scheduled', sendAt: NOW, snapshotMaxMemberId: null, toSend: 0, startedAt: null }));
+    deps.campaigns.replaceStored(campaign({ status: 'scheduled', sendAt: NOW, snapshotMaxMemberId: null, toSend: 0, startedAt: null }));
     expect(await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'worker', tickSeconds: 2 }, withWorkspaceEmailTransport(deps))).toMatchObject({ ok: true, value: { leased: true } });
     expect(await deps.campaigns.findById('tenant-1', 'campaign-1')).toMatchObject({ status: 'finished', startedAt: NOW, finishedAt: NOW });
   });
@@ -1191,6 +1282,7 @@ describe('marketing e-mail use-case integration', () => {
           deletedTeamInvitations: 0,
           erasureRequestId: null,
           avatarUrl: null,
+          closedSubscriptions: [],
         };
       },
     };
@@ -1257,7 +1349,10 @@ describe('marketing e-mail use-case integration', () => {
     expect((await confirmMarketingConsent(ctx, { token: confirmationToken, evidence: { collectedAt: NOW, ip: '127.0.0.1' } }, deps)).ok).toBe(true);
     expect((await confirmMarketingConsent(ctx, { token: confirmationToken, evidence: { collectedAt: NOW } }, deps)).ok).toBe(true);
     expect(await getMarketingEligibility(ctx, { email: 'new@example.test', definitionId: definition.id }, deps)).toMatchObject({ ok: true, value: { eligible: true } });
-    await recordMarketingConsent(ctx, { email: 'stale@example.test', memberId: null, definitionId: definition.id, evidence: { collectedAt: '1998-06-01T00:00:00.000Z', proofRef: 'form-stale' }, source: 'api', confirmationBaseUrl: 'https://tenant.test/confirm' }, deps);
+    const oldEvidence = { collectedAt: '1998-06-01T00:00:00.000Z', proofRef: 'form-stale' };
+    for (const [email, storedAt] of [['stale@example.test', '1998-06-30T23:59:59.999Z'], ['imported@example.test', NOW]] as const) {
+      expect(await recordMarketingConsent(ctx, { email, memberId: null, definitionId: definition.id, evidence: oldEvidence, source: 'api', confirmationBaseUrl: 'https://tenant.test/confirm' }, { ...deps, clock: { nowIso: () => storedAt } })).toMatchObject({ ok: true });
+    }
     const directDefinition = { ...definition, id: 'definition-direct', key: 'direct', doubleOptIn: false };
     await deps.definitions.create('tenant-1', directDefinition, { ...version, id: 'version-direct', definitionId: directDefinition.id });
     await deps.consents.record('tenant-1', { ...consent('direct@example.test', 'granted', 'direct-grant'), definitionId: directDefinition.id, occurredAt: '1998-06-01T00:00:00.000Z' });
@@ -1273,6 +1368,8 @@ describe('marketing e-mail use-case integration', () => {
       value: { pendingConsentsPurged: 1 },
     });
     expect(await deps.consents.listByEmail('tenant-1', 'direct@example.test')).toHaveLength(1);
+    expect(await deps.consents.listByEmail('tenant-1', 'stale@example.test')).toEqual([]);
+    expect(await deps.consents.listByEmail('tenant-1', 'imported@example.test')).toMatchObject([{ evidence: oldEvidence, occurredAt: oldEvidence.collectedAt }]);
   });
 
   it.each([undefined, '1998-07-01T00:00:00.000Z'])('purges engagement only with an explicit cutoff (%s) and always scrubs payloads', async (engagementOlderThan) => {
@@ -1349,13 +1446,27 @@ describe('marketing e-mail use-case integration', () => {
     memberLanguages.clear();
   });
 
+  it.each(['missing', 'archived', 'required_terms'] as const)('records valid checkout consents after a %s stored definition', async (unavailable) => {
+    const deps = await setup([]);
+    if (unavailable !== 'missing') {
+      await deps.definitions.create('tenant-1', {
+        ...definition, id: 'unavailable', key: 'unavailable',
+        kind: unavailable === 'required_terms' ? 'required_terms' : 'optional_marketing',
+        status: unavailable === 'archived' ? 'archived' : 'active',
+      }, { ...version, id: 'unavailable-version', definitionId: 'unavailable' });
+    }
+    expect(await recordCheckoutMarketingConsents(anonymousCtx, {
+      email: 'buyer@example.test', selectedDefinitionIds: ['unavailable', definition.id],
+      attachedDefinitionIds: ['unavailable', definition.id], evidence: { collectedAt: NOW, proofRef: 'checkout:example' },
+      confirmationBaseUrl: 'https://example.test/marketing/confirm',
+    }, deps)).toEqual({ ok: true, value: { recorded: 1, pendingConfirmations: 1 } });
+    expect(await deps.consents.listByEmail('tenant-1', 'buyer@example.test')).toMatchObject([{ definitionId: definition.id, source: 'checkout' }]);
+  });
+
   it('records only selected checkout consents with the current wording snapshot and DOI mail', async () => {
     const deps = await setup([]);
-    await deps.definitions.appendVersion('tenant-1', {
-      ...version,
-      id: 'version-2',
-      version: 2,
-      label: 'Current checkout wording',
+    await deps.definitions.update('tenant-1', definition.id, { ...definition, footerLabel: null }, {
+      ...version, id: 'version-2', label: 'Current checkout wording',
     });
 
     const refused = await recordCheckoutMarketingConsents(anonymousCtx, {
@@ -1591,7 +1702,7 @@ describe('marketing e-mail use-case integration', () => {
   it('schedules another tick when a campaign still has recipients after its budgeted batch', async () => {
     const deps = await setup(['first@example.test', 'second@example.test']);
     await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRatePerSec: 1 });
-    await deps.campaigns.update('tenant-1', { ...campaign(), toSend: 2 });
+    deps.campaigns.replaceStored({ ...campaign(), toSend: 2 });
     const result = await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'worker', tickSeconds: 50 }, withWorkspaceEmailTransport(deps));
     expect(result).toMatchObject({ ok: true, value: { sent: 1 } });
     expect(deps.scheduler.scheduled).toEqual([{
@@ -1612,6 +1723,7 @@ describe('marketing e-mail use-case integration', () => {
     const deps = await setup();
     deps.outbox.items.push({
       id: 'transactional-1',
+      nextAttemptAt: NOW,
       tenantId: 'tenant-1',
       to: 'x@example.test',
       payload: { kind: 'reset-password', language: 'en', actionUrl: 'https://tenant.test/reset' },
@@ -1632,6 +1744,7 @@ describe('marketing e-mail use-case integration', () => {
     const deps = await setup();
     deps.outbox.items.push({
       id: 'transactional-exhausted',
+      nextAttemptAt: NOW,
       tenantId: 'tenant-1',
       to: 'x@example.test',
       payload: {
@@ -2055,18 +2168,13 @@ describe('marketing e-mail use-case integration', () => {
     });
   });
 
-  it.each(['campaign', 'batch', 'self-test'] as const)('resolves the unsubscribe origin once for the sending tenant (%s)', async (kind) => {
+  it.each((['campaign', 'batch', 'self-test'] as const).flatMap((kind) => SURFACE_SCENARIOS.map((scenario) => ({ kind, scenario }))))(
+    'resolves the member unsubscribe origin once for the sending tenant ($kind, $scenario.name)', async ({ kind, scenario }) => {
     const emails = ['one@example.test', 'two@example.test'];
     const deps = await setup(emails);
-    const tenantDomains = createInMemoryTenantDomainRepository([
-      tenantDomainFixture({ id: 'domain-1', tenantId: 'tenant-1', domain: 'courses.example.org', verified: true }),
-      tenantDomainFixture({ id: 'domain-2', tenantId: 'tenant-2', domain: 'other.example.org', verified: true }),
-    ]);
-    const origin = createTenantOriginResolver({
-      tenants: deps.tenants, tenantDomains,
-      appBaseUrl: 'https://start.example.org', baseDomain: 'example.org', singleTenantMode: false,
-    });
-    const unsubscribeBaseUrl = vi.fn(async (tenantId: string) => `${await origin(tenantId)}/u`);
+    const acme = { id: 'tenant-1', slug: 'acme', name: 'Acme', status: 'active' as const, plan: 'hosted' as const, contentVersion: 1 };
+    const link = createSurfaceLinkResolver({ findById: async () => acme }, scenario.origins('tenant-1', routing));
+    const unsubscribeBaseUrl = vi.fn(async (tenantId: string) => `${await link(tenantId, 'member')}/u`);
     deps.unsubscribeBaseUrl = unsubscribeBaseUrl;
     const result = kind === 'self-test'
       ? await testSendCampaignToSelf(ctx, { campaignId: 'campaign-1' }, withWorkspaceEmailTransport(deps))
@@ -2080,28 +2188,24 @@ describe('marketing e-mail use-case integration', () => {
     expect(result.ok).toBe(true);
     expect(unsubscribeBaseUrl).toHaveBeenCalledExactlyOnceWith('tenant-1');
     expect(deps.ses.sent).toHaveLength(kind === 'self-test' ? 1 : 2);
+    const unsubscribe = `https://${scenario.host('member', 'acme.example.org')}/u/`;
     for (const sent of deps.ses.sent) {
-      expect(sent.headers['List-Unsubscribe']).toContain('https://courses.example.org/u/');
-      expect(sent.html).toContain('https://courses.example.org/u/');
+      expect(sent.headers['List-Unsubscribe']).toContain(unsubscribe);
+      expect(sent.html).toContain(unsubscribe);
     }
   });
 
-  it('builds double opt-in confirmation links from a canonical fallback', async () => {
+  it.each(SURFACE_SCENARIOS)('builds double opt-in confirmation links on the member surface with $name', async (scenario) => {
     const deps = await setup([]);
-    const origin = await resolveTenantOrigin({ id: 'tenant-1', slug: 'acme' }, {
-      tenantDomains: createInMemoryTenantDomainRepository([
-        tenantDomainFixture({ id: 'domain-1', tenantId: 'tenant-1', domain: 'courses.example.org', verified: true }),
-      ]),
-      appBaseUrl: 'https://start.example.org', baseDomain: 'example.org', singleTenantMode: false,
-    });
+    const confirmationBaseUrl = await surfaceUrl({ id: 'tenant-1', slug: 'acme' }, 'member', '/marketing/confirm', scenario.origins('tenant-1', routing));
     const result = await recordMarketingConsent(ctx, {
       email: 'new@example.test', memberId: null, definitionId: definition.id,
       evidence: { collectedAt: NOW, proofRef: 'form-1' }, source: 'api',
-      confirmationBaseUrl: `${origin}/marketing/confirm`,
+      confirmationBaseUrl,
     }, deps);
     expect(result.ok).toBe(true);
     expect(deps.outbox.items[0]?.payload).toMatchObject({
-      confirmationUrl: `https://courses.example.org/marketing/confirm/${deps.confirmations.rows[0]?.token}`,
+      confirmationUrl: `https://${scenario.host('member', 'acme.example.org')}/marketing/confirm/${deps.confirmations.rows[0]?.token}`,
     });
   });
 

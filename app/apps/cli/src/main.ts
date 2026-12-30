@@ -1,5 +1,7 @@
 import { furgonetkaCliInput, furgonetkaCliOptions, furgonetkaCliSlot, furgonetkaConfigureOptions, furgonetkaServicesText, furgonetkaSettingsText, furgonetkaSlotText } from './furgonetka-settings.js';
 import { changeProposalAccessChange, changeProposalAccessUnavailable, changeProposalApplicable, changeProposalCourseSummary, changeProposalCreatedProductAccess, changeProposalGroupCourseNameDrift, changeProposalGroupStepAccess, changeProposalSetsCourseDescription, changeProposalSetsLessonFlag, courseDescriptionReview, lessonContentReview, lessonFlagsSentences, visibleUntrustedText, changeProposalListStatusSchema, isCouponProposalOperation, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, applicationKeyScopeSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, variantPositionSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema, workspacePaymentSourceInputSchema, workspaceEmailSourceInputSchema, workspaceInvoicingSourceInputSchema, workspaceShippingSourceInputSchema, workspaceFurgonetkaSourceInputSchema, workspaceStorageSourceInputSchema, STORAGE_CONFIG_GROUP } from '#core/domain/index.js';
+import { crossBorderVatSettingsInputSchema, type CrossBorderVatSettingsInput } from '#core/domain/index.js';
+import { vatDecisionText } from './vat-decision-text.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
@@ -85,12 +87,14 @@ import {
 import { registerReportCommands } from './report-commands.js';
 import { formatApplicationKeys, registerEntitlementCommands } from './entitlement-commands.js';
 import { registerShopKeyCommands } from './shop-key-commands.js';
+import { hasStorefrontOptions, storefrontOptionsSchema, storefrontSettingInput, storefrontSettingLine } from './storefront-setting.js';
 import { furgonetkaBuyOptions, furgonetkaLabelLine, furgonetkaQuoteFlags, furgonetkaQuoteLine, furgonetkaQuoteOptions, furgonetkaRefreshFlags, furgonetkaRefreshOptions, furgonetkaShipFlag, furgonetkaShipmentLine, writeFurgonetkaLabel } from './furgonetka-orders.js';
 import { shipmentTrackingHistoryLines, shipxCreateLine } from './shipx-output.js';
 import { shipxSendingMethodOptions, shipxSendingMethodsPatch, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
 import { registerBuyerNoteCommand, registerBuyerTimelineCommand } from './buyer-timeline-commands.js';
 import { registerOrderChangeCommands } from './order-change-commands.js';
 import { registerOrderRefundCommands } from './order-refund-commands.js';
+import { registerSubscriptionCancellationCommands } from './subscription-cancellation-commands.js';
 import { registerTeamCommands } from './team-commands.js';
 import { registerOrganizationCommands } from './organization-commands.js';
 import { emailSourceChangeText, withEmailSourceReason, workspaceEmailSourceText } from './email-source-output.js';
@@ -99,6 +103,7 @@ import { invoicingSourceChangeText, withInvoicingSourceReason, workspaceInvoicin
 import { configSourceChangeText, withFurgonetkaSourceReason, withShippingSourceReason } from './shipping-source-output.js';
 import { storageSourceChangeText, withStorageSourceReason, workspaceStorageSourceText } from './storage-source-output.js';
 import { formatProductStock, registerStockCommands } from './stock-commands.js';
+import { registerSurfaceCommands } from './surface-commands.js';
 import { emit, orderStatusLabel, paymentEventRejectionLine, terminalSafeText } from './output.js';
 import { formatLessonPreviews, lessonPreviewOptionsSchema, planLessonPreviews } from './lesson-preview.js';
 import { formatSchedulerRun, formatSchedulerRuns } from './scheduler-runs-output.js';
@@ -244,7 +249,8 @@ const tenantSettingsOptionsSchema = z.object({
   shippingRates: z.string().optional(),
   inpostGeowidgetToken: z.string().optional(),
   checkoutReturnOrigins: z.string().optional(),
-});
+  crossBorderVat: z.string().optional(),
+}).merge(storefrontOptionsSchema);
 const storageConfigurationOptionsSchema = z.object({
   provider: storageProviderKindSchema,
   endpoint: z.string().url(),
@@ -785,6 +791,11 @@ const memberBanOptionsSchema = z.object({
 const memberUnbanOptionsSchema = z.object({
   member: z.string().min(1),
 });
+const memberEmailReassignmentOptionsSchema = z.object({
+  member: z.string().min(1),
+  email: z.string().min(1),
+  reason: z.string().max(500).optional(),
+});
 
 const hmacSha256 = async (secret: string, value: string): Promise<string> => {
   const encoder = new TextEncoder();
@@ -1098,6 +1109,15 @@ publicCommand.command('payment-config').description('Show public payment configu
   }),
 );
 
+publicCommand.command('surfaces').description('Show the surfaces this host serves and the origin of each surface').action(
+  withCtx(async (ctx) => {
+    emit(await ctx.api.publicSurfaces(), ctx.json, (data) => [
+      `surfaces: ${data.surfaces.length === 0 ? 'none' : data.surfaces.join(', ')}`,
+      ...Object.entries(data.origins).map(([surface, origin]) => `- ${surface}  ${origin}`),
+    ].join('\n'));
+  }),
+);
+
 const checkout = program.command('checkout').description('Public checkout');
 
 checkout.command('session-status').description('Show checkout payment confirmation')
@@ -1125,6 +1145,12 @@ checkout
   .option('--accept-condition', 'accept the personalisation conditions on behalf of the buyer')
   .action(
     withInput(z.tuple([checkoutSessionOptionsSchema]), async (ctx, [options]) => {
+      const emitHosted = (session: Result<{ url?: string | undefined }, AppError>) => {
+        if (!session.ok) return emit(session, ctx.json, () => '');
+        const { url } = session.value;
+        if (url === undefined) return emit(err(internal()), ctx.json, () => '');
+        return emit(session, ctx.json, () => url);
+      };
       const shipping = shippingSelection(options);
       if (!shipping.ok) {
         emit(shipping, ctx.json, () => '');
@@ -1152,7 +1178,7 @@ checkout
         } else if (!lines.success) {
           emit(err(validation('Invalid cart', lines.error.flatten())), ctx.json, () => '');
         } else {
-          emit(await ctx.api.createCartCheckoutSession({ lines: lines.data, ...common }), ctx.json, (data) => data.url);
+          emitHosted(await ctx.api.createCartCheckoutSession({ lines: lines.data, ...common }));
         }
         return;
       }
@@ -1160,15 +1186,13 @@ checkout
         emit(err(validation('Pass --product <id> or at least one --line <productId:quantity>')), ctx.json, () => '');
         return;
       }
-      emit(
+      emitHosted(
         await ctx.api.createCheckoutSession({
           productId: options.product,
           ...(options.salesLink === undefined ? {} : { salesLinkId: options.salesLink }),
           ...common,
           ...personalizations.value,
         }),
-        ctx.json,
-        (data) => data.url,
       );
     }),
   );
@@ -1198,6 +1222,7 @@ const shippingSelection = (
 };
 
 const tenant = program.command('tenant').description('Tenant staff access');
+registerSurfaceCommands(tenant, cliCtx);
 
 tenant.command('list').description('Tenants you administer').action(
   withCtx(async (ctx) => {
@@ -1345,11 +1370,17 @@ metaCapi.command('events').description('List the latest 100 conversion outcomes 
       `${event.transactionId} ${event.status} ${event.sentAt ?? event.recordedAt} ${event.error ?? ''}`).join('\n'));
   }),
 );
+const crossBorderVatLine = (settings: TenantSettings): string => {
+  const value = settings.crossBorderVat;
+  if (value == null || !value.enabled) return 'cross-border VAT: off';
+  return `cross-border VAT: on (explicit destination choice ${String(value.destinationTaxationChosen)}, Union OSS registered ${String(value.ossRegistered)}, courses ${value.courseSupplyClassification}, VAT-UE registered ${String(value.vatUeRegistered)})`;
+};
 const shippingSettingsLines = (settings: TenantSettings): string[] => [
   `shipping rates: ${(settings.shippingRates ?? []).length === 0 ? '(none)' : (settings.shippingRates ?? [])
     .map((rate) => `${rate.id} ${rate.label} ${rate.amountCents} (${rate.active ? 'active' : 'inactive'})`).join('; ')}`,
   `InPost parcel locker map token: ${settings.inpostGeowidgetToken == null ? '(not set)' : '(set)'}`,
   `checkout return origins: ${(settings.checkoutReturnOrigins ?? []).length === 0 ? '(none)' : (settings.checkoutReturnOrigins ?? []).join(', ')}`,
+  storefrontSettingLine(settings.storefront),
 ];
 
 const splitCheckoutReturnOrigins = (value: string): string[] =>
@@ -1372,6 +1403,7 @@ tenant.command('settings').description('Show tenant settings').action(
         `analytics load without consent: ${String(data.settings.analyticsLoadWithoutConsent ?? false)}`,
         `Meta CAPI enabled: ${String(data.settings.analyticsMetaCapiEnabled ?? false)}`,
         `Meta CAPI test event code: ${data.settings.analyticsMetaCapiTestEventCode ?? '(not set)'}`,
+        crossBorderVatLine(data.settings),
         ...shippingSettingsLines(data.settings),
       ].join('\n'),
     );
@@ -1464,6 +1496,9 @@ tenant
   .option('--shipping-rates <json>', 'inline JSON array of up to five shipping rates, e.g. [{"id":"locker","label":"Parcel locker","amountCents":1499,"carrier":"inpost","pickupPoint":"inpost_locker","active":true}]')
   .option('--inpost-geowidget-token <token>', 'public InPost parcel locker map token; empty string clears')
   .option('--checkout-return-origins <origins>', 'comma-separated https origins (at most five) an external shop may send buyers back to; empty string clears')
+  .option('--cross-border-vat <json>', 'inline JSON, e.g. {"enabled":true,"destinationTaxationChosen":false,"ossRegistered":true,"courseSupplyClassification":"electronic_service","vatUeRegistered":true}; ossRegistered means the Union OSS scheme only, not non-Union OSS or IOSS, and from 1 January 2027 it also counts as the choice of taxation at destination; a field left out keeps its stored value, or its switched-off value when nothing is stored; empty string turns cross-border VAT off')
+  .option('--storefront-mode <mode>', "'builtin' or 'external': whether the workspace's storefront is the built-in one or a separate site")
+  .option('--storefront-external-origin <origin>', 'https origin of the external storefront, accepted as a checkout return origin; empty string clears')
   .action(
     withInput(z.tuple([tenantSettingsOptionsSchema]), async (ctx, [options]) => {
       let shippingRates: ShippingRate[] | undefined;
@@ -1479,6 +1514,21 @@ tenant
           return;
         }
         shippingRates = parsed.value;
+      }
+      let crossBorderVat: CrossBorderVatSettingsInput | null | undefined;
+      if (options.crossBorderVat === '') crossBorderVat = null;
+      else if (options.crossBorderVat !== undefined) {
+        const payload = await readJsonPayload(options.crossBorderVat, undefined);
+        if (!payload.ok) {
+          emit(payload, ctx.json, () => '');
+          return;
+        }
+        const parsed = parsedInput(crossBorderVatSettingsInputSchema, payload.value, 'Invalid cross-border VAT settings');
+        if (!parsed.ok) {
+          emit(parsed, ctx.json, () => '');
+          return;
+        }
+        crossBorderVat = parsed.value;
       }
       const accentColor = options.clearAccentColor === true ? null : options.accentColor;
       const accentLight = options.clearAccentLight === true ? null : options.accentLight;
@@ -1505,13 +1555,20 @@ tenant
         options.analyticsLoadWithoutConsent === undefined &&
         shippingRates === undefined &&
         options.inpostGeowidgetToken === undefined &&
-        options.checkoutReturnOrigins === undefined
+        options.checkoutReturnOrigins === undefined &&
+        crossBorderVat === undefined &&
+        !hasStorefrontOptions(options)
       ) {
         emit(
           err(validation('Pass at least one tenant setting option')),
           ctx.json,
           () => '',
         );
+        return;
+      }
+      const storefront = await storefrontSettingInput(options, () => ctx.api.getTenantSettings());
+      if (!storefront.ok) {
+        emit(storefront, ctx.json, () => '');
         return;
       }
       emit(await ctx.api.updateTenantSettings({
@@ -1534,6 +1591,8 @@ tenant
         ...(shippingRates === undefined ? {} : { shippingRates }),
         ...(options.inpostGeowidgetToken === undefined ? {} : { inpostGeowidgetToken: options.inpostGeowidgetToken }),
         ...(options.checkoutReturnOrigins === undefined ? {} : { checkoutReturnOrigins: splitCheckoutReturnOrigins(options.checkoutReturnOrigins) }),
+        ...(crossBorderVat === undefined ? {} : { crossBorderVat }),
+        ...(storefront.value === undefined ? {} : { storefront: storefront.value }),
       }), ctx.json, (data) =>
         [
           `dark accent: ${data.settings.accentColor ?? '(not set)'}`,
@@ -1549,6 +1608,7 @@ tenant
           `analytics load without consent: ${String(data.settings.analyticsLoadWithoutConsent ?? false)}`,
           `Meta CAPI enabled: ${String(data.settings.analyticsMetaCapiEnabled ?? false)}`,
           `Meta CAPI test event code: ${data.settings.analyticsMetaCapiTestEventCode ?? '(not set)'}`,
+          crossBorderVatLine(data.settings),
           ...shippingSettingsLines(data.settings),
         ].join('\n'),
       );
@@ -1591,10 +1651,12 @@ domain
       routing.tenantHost,
       ...routing.customDomains.flatMap((entry) => [
         `${entry.domain}\t${entry.status}`,
+        ...(entry.heldUntil == null ? [] : [`Held until: ${entry.heldUntil}`]),
         ...entry.records.map((record) =>
           `${record.type}\t${record.name}\t${record.value}\t${record.status}`,
         ),
       ]),
+      ...(routing.expiredCustomDomains ?? []).map((name) => `Expired: ${name} — ownership was not verified; add it again for a new check.`),
     ].join('\n'));
   }));
 
@@ -2145,6 +2207,16 @@ ordersCommand.command('issue <orderId> <productId>').description('Record collect
       emit(await ctx.api.issueOrderLine({ orderId, productId, ...(options.count === undefined ? {} : { count: options.count }) }), ctx.json, (data) => JSON.stringify(data.order, null, 2));
     }),
   );
+ordersCommand.command('vat-decision <orderId>').description('Show the stored cross-border VAT decision of an order, or null when none was made').action(
+  withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [orderId]) => {
+    emit(await ctx.api.orderVatDecision(orderId), ctx.json, vatDecisionText);
+  }),
+);
+ordersCommand.command('oss-threshold').description('Show the EU distance-sales (OSS) threshold counter of the current and previous tax year').action(
+  withInput(z.tuple([noOptionsSchema]), async (ctx) => {
+    emit(await ctx.api.ossThresholdCounter(), ctx.json, (counter) => JSON.stringify(counter, null, 2));
+  }),
+);
 ordersCommand.command('tracking <orderId>').description('Show the complete carrier tracking history for an order').action(
   withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [orderId]) => {
     emit(await ctx.api.shipmentTrackingHistory({ orderId }), ctx.json, shipmentTrackingHistoryLines);
@@ -2607,7 +2679,8 @@ couponsCommand
     }),
   );
 
-const subscriptions = program.command('subscriptions').description('Adopt and inspect existing Stripe subscriptions');
+const subscriptions = program.command('subscriptions').description('Adopt, inspect and cancel individual Stripe subscriptions');
+registerSubscriptionCancellationCommands(subscriptions, cliCtx);
 
 subscriptions.command('adopt')
   .requiredOption('--subscription <id>')
@@ -4245,6 +4318,46 @@ member
         await ctx.api.setMemberBanned({ memberId: options.member, banned: false }),
         ctx.json,
         (data) => `unbanned member ${data.member.id}`,
+      );
+    }),
+  );
+
+member
+  .command('change-email')
+  .description('Point a member of this workspace to another email address')
+  .requiredOption('--member <id>')
+  .requiredOption('--email <email>')
+  .option('--reason <text>')
+  .action(
+    withInput(z.tuple([memberEmailReassignmentOptionsSchema]), async (ctx, [options]) => {
+      emit(
+        await ctx.api.changeMemberEmail({
+          memberId: options.member,
+          email: options.email,
+          ...(options.reason === undefined ? {} : { reason: options.reason }),
+        }),
+        ctx.json,
+        (data) => `changed the email of member ${data.memberId}`,
+      );
+    }),
+  );
+
+member
+  .command('transfer-access')
+  .description('Move every current access of a member to another email address')
+  .requiredOption('--member <id>')
+  .requiredOption('--email <email>')
+  .option('--reason <text>')
+  .action(
+    withInput(z.tuple([memberEmailReassignmentOptionsSchema]), async (ctx, [options]) => {
+      emit(
+        await ctx.api.transferMemberAccess({
+          memberId: options.member,
+          email: options.email,
+          ...(options.reason === undefined ? {} : { reason: options.reason }),
+        }),
+        ctx.json,
+        (data) => `moved ${data.movedGrants} access grant(s) from member ${data.fromMemberId} to member ${data.toMemberId}`,
       );
     }),
   );

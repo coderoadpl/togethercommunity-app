@@ -36,7 +36,7 @@ import type { OrderFulfilmentRepository } from '../order-fulfilment-ports.js';
 import type { SecretCrypto, ShipxConfigSnapshot, StoredShipxSecret } from '../ports.js';
 import type { ShipxShipmentRecord } from '../shipx-ports.js';
 import { createTenantSecretRepositoryFake } from '../testing/tenant-secret-fake.js';
-import { createInMemoryTenantDomainRepository } from '../testing/tenant-domain-fakes.js';
+import { surfaceOriginsFixture } from '../testing/surface-origin-fakes.js';
 import {
   createScriptedShipxClient,
   createShipxSettingsRepositoryFake,
@@ -191,10 +191,7 @@ const harness = (options: {
     clock,
     wait,
     ship: {
-      tenantDomains: createInMemoryTenantDomainRepository(),
-      appBaseUrl: 'https://app.together.test',
-      baseDomain: 'together.test',
-      singleTenantMode: false,
+      surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: 'https://app.together.test', baseDomain: 'together.test', singleTenantMode: false }),
       orderDetails: { findById },
       fulfilment: { ship },
       members: {
@@ -1878,6 +1875,17 @@ describe('organization-inherited ShipX configuration', () => {
       'shipx.production.token': { ...secretRow('shipx.production.token'), ciphertext: 'enc:org-prod-token', maskedPreview: '••••oken' },
     },
     ...overrides,
+  });
+
+  it.each(['suspended', null] as const)('withholds inherited sender and connection previews for an inactive organization (%s)', async (organizationStatus) => {
+    const result = await getShipxSettings(ctx(['tenant:secret:read']), {
+      shipxConfig: { readShipx: async () => inheritedSnapshot({ organizationStatus }) },
+    });
+    expect(result).toEqual({ ok: true, value: {
+      source: 'organization', sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop',
+      sandbox: { organizationId: null, token: null, configured: false },
+      production: { organizationId: null, token: null, configured: false },
+    } });
   });
 
   it('shows the organization connection with workspace sending methods and refuses saving sender or credentials while allowing sending methods', async () => {

@@ -1,6 +1,8 @@
 import { and, eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { orderSchema } from '#core/domain/index.js';
+import type { Db } from './client.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import { createOrderVerificationRepository } from './order-verification.js';
 import { createOrderRepository, createPaymentRefundRepository } from './repositories.js';
 import { members, orderIssueEvents, orders, products, tenantAdmins, tenants, user } from './schema.js';
@@ -9,6 +11,7 @@ import { createTestDatabase } from './test-database-name.js';
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const now = '2026-10-08T12:00:00.000Z';
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 const order = (id: string) => orderSchema.parse({ id, tenantId: 'workspace', memberId: 'member', productId: 'physical', priceId: null, kind: 'one_time', status: 'paid', amountCents: 10500, currency: 'PLN', provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0, createdAt: now, lines: [
   { productId: 'physical', name: 'Printed material', productType: 'physical', grossCents: 10500, netCents: 10000, vatCents: 500, vatRate: 5, vatExemptionBasis: null, issuedCount: 0 },
   { productId: 'digital', name: 'Digital material', productType: 'digital_download', grossCents: 0, netCents: 0, vatCents: 0, vatRate: 23, vatExemptionBasis: null, issuedCount: null },
@@ -93,6 +96,13 @@ describe('order verification storage', () => {
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ issuedCount: 1, staffUserId: winner?.staffUserId });
     expect(new Date(events[0]?.occurredAt ?? '').toISOString()).toBe(winner?.occurredAt);
+  });
+  it('refuses a line issued during the wait when the session default is repeatable read', async () => {
+    await createOrderRepository(database.db).create('workspace', order('waited-issue'));
+    const issue = (session: Db) => createOrderVerificationRepository(session)
+      .issueLine('workspace', { orderId: 'waited-issue', productId: 'physical', count: 1, staffUserId: 'named-staff', occurredAt: now });
+    expect(await takeAfterHolderCommits({ databaseUrl: database.url, sessionDefault: 'repeatable read', hold: issue, take: issue }))
+      .toEqual({ ok: false, error: { code: 'conflict', message: 'Order line has already been issued' } });
   });
   it('issues a line of two units twice and refuses the third issue', async () => {
     await createOrderRepository(database.db).create('workspace', orderOfUnits('two-units', 2));

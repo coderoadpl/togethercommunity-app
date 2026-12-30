@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { onlineManager } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
@@ -12,14 +12,125 @@ import { pl } from '../../i18n/pl.js';
 import { renderWithProviders } from '../../test/render.js';
 import { anonymousMe, server } from '../../test/server.js';
 import { CheckoutPage } from './CheckoutPage.js';
-import { SUBMIT_LOCKER_CHECK_WAIT_MS } from './use-locker-check.js';
+import { createCheckoutState, type LockerCheck } from './index.web.js';
+import { SUBMIT_LOCKER_CHECK_WAIT_MS, useLockerHold, type LockerHoldInput } from './use-locker-check.js';
+
+const deferred = <T,>() => {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((settle) => { resolve = settle; });
+  return { promise, resolve };
+};
+
+const foundLocker: LockerCheck = { status: 'found', code: 'ABC01M', name: null, address: null };
+const holdInput = (overrides: Partial<LockerHoldInput> = {}): LockerHoldInput => ({
+  state: { ...createCheckoutState(''), pickupPointCode: 'ABC01M' },
+  delivery: { status: 'ready', shipping: { rateId: 'locker', pickupPoint: { provider: 'inpost', code: 'ABC01M' } } },
+  ready: true,
+  requestKey: 'first',
+  checkLocker: vi.fn(async () => foundLocker),
+  proceed: vi.fn(),
+  ...overrides,
+});
+
+describe('synchronous locker submission hold', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('takes the hold before scheduling the lookup and sends one continuation for two same-tick submissions', async () => {
+    const check = deferred<LockerCheck | null>();
+    const input = holdInput({ checkLocker: vi.fn(() => check.promise) });
+    const { result } = renderHook(() => useLockerHold(input));
+    act(() => {
+      result.current.submit();
+      expect(result.current.isHolding()).toBe(true);
+      result.current.submit();
+    });
+    expect(result.current.holding).toBe(true);
+    await act(async () => { check.resolve(foundLocker); });
+    expect(input.checkLocker).toHaveBeenCalledOnce();
+    expect(input.proceed).toHaveBeenCalledOnce();
+    expect(result.current.holding).toBe(false);
+  });
+
+  it.each(['found', 'rejected', 'unavailable', 'empty', 'error', 'throw'] as const)('releases the hold after a %s lookup and permits another submission', async (outcome) => {
+    const checkLocker = vi.fn(async (): Promise<LockerCheck | null> => foundLocker);
+    if (outcome === 'rejected') checkLocker.mockResolvedValueOnce({ status: 'rejected', code: 'ABC01M', reason: 'not_found', name: null, address: null });
+    if (outcome === 'unavailable') checkLocker.mockResolvedValueOnce({ status: 'unavailable', code: 'ABC01M' });
+    if (outcome === 'empty') checkLocker.mockResolvedValueOnce(null);
+    if (outcome === 'error') checkLocker.mockRejectedValueOnce(new Error('Lookup failed'));
+    if (outcome === 'throw') checkLocker.mockImplementationOnce(() => { throw new Error('Lookup failed'); });
+    const input = holdInput({ checkLocker });
+    const { result } = renderHook(() => useLockerHold(input));
+    await act(async () => { result.current.submit(); });
+    expect(result.current.holding).toBe(false);
+    const accepted = outcome === 'found' || outcome === 'unavailable' || outcome === 'empty';
+    expect(result.current.failed).toBe(outcome === 'error' || outcome === 'throw');
+    expect(input.proceed).toHaveBeenCalledTimes(accepted ? 1 : 0);
+    await act(async () => { result.current.submit(); });
+    expect(checkLocker).toHaveBeenCalledTimes(2);
+    expect(result.current.failed).toBe(false);
+    expect(result.current.isHolding()).toBe(false);
+    expect(input.proceed).toHaveBeenCalledTimes(accepted ? 2 : 1);
+  });
+
+  it('releases a timed-out hold, permits another submit and ignores the late lookup answer', async () => {
+    vi.useFakeTimers();
+    const check = deferred<LockerCheck | null>();
+    const input = holdInput({ checkLocker: () => check.promise });
+    const { result } = renderHook(() => useLockerHold(input));
+    act(() => { result.current.submit(); });
+    await act(async () => { vi.advanceTimersByTime(SUBMIT_LOCKER_CHECK_WAIT_MS); });
+    expect(result.current.holding).toBe(false);
+    expect(input.proceed).toHaveBeenCalledOnce();
+    act(() => { result.current.submit(); });
+    await act(async () => { check.resolve(foundLocker); });
+    expect(result.current.holding).toBe(false);
+    expect(input.proceed).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['form', 'code', 'readiness'] as const)('invalidates a changed %s without letting its old answer unlock the next hold', async (change) => {
+    const first = deferred<LockerCheck | null>();
+    const next = deferred<LockerCheck | null>();
+    const input = holdInput({ checkLocker: vi.fn(() => first.promise).mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise) });
+    const { result, rerender } = renderHook((props) => useLockerHold(props), { initialProps: input });
+    act(() => { result.current.submit(); });
+    await act(async () => undefined);
+    const changed = change === 'form' ? { ...input, requestKey: 'second' }
+      : change === 'readiness' ? { ...input, ready: false }
+        : holdInput({ ...input, state: { ...input.state, pickupPointCode: 'ABC02M' },
+          delivery: { status: 'ready', shipping: { rateId: 'locker', pickupPoint: { provider: 'inpost', code: 'ABC02M' } } } });
+    rerender(changed);
+    expect(result.current.holding).toBe(false);
+    if (!changed.ready) rerender({ ...changed, ready: true });
+    act(() => { result.current.submit(); });
+    await act(async () => { first.resolve(foundLocker); });
+    expect(input.proceed).not.toHaveBeenCalled();
+    expect(result.current.holding).toBe(true);
+    await act(async () => { next.resolve({ ...foundLocker, code: change === 'code' ? 'ABC02M' : 'ABC01M' }); });
+    expect(result.current.holding).toBe(false);
+    expect(input.proceed).toHaveBeenCalledOnce();
+  });
+
+  it('abandons the hold on unmount and lets a remounted checkout submit', async () => {
+    const check = deferred<LockerCheck | null>();
+    const input = holdInput({ checkLocker: () => check.promise });
+    const first = renderHook(() => useLockerHold(input));
+    act(() => { first.result.current.submit(); });
+    first.unmount();
+    await act(async () => { check.resolve(foundLocker); });
+    expect(input.proceed).not.toHaveBeenCalled();
+    const next = holdInput();
+    const second = renderHook(() => useLockerHold(next));
+    await act(async () => { second.result.current.submit(); });
+    expect(next.proceed).toHaveBeenCalledOnce();
+  });
+});
 
 const offer = {
   tenant: { slug: 'acme', name: 'Acme School' },
   contentVersion: 1,
   products: [{
     id: 'accessory', type: 'physical', deliveryMethod: 'shipping', slug: 'accessory', title: 'Printed accessory', description: 'A small part.',
-    coverUrl: null, priceCents: 4900, currency: 'PLN', prices: [],
+    coverUrl: null, priceCents: 4900, currency: 'PLN', prices: [{ id: 'price-configured', kind: 'one_time', interval: null, amountCents: 4900, currency: 'PLN' }],
   }],
 };
 

@@ -1,18 +1,21 @@
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { and, eq, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import { orderLineSchema } from '#core/domain/index.js';
+import { orderLineSchema, salesLinkSchema } from '#core/domain/index.js';
 
 import { createProductPriceHistoryRepository } from './coupon-repositories.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import { createProductDraftRepository } from './product-drafts.js';
+import { createSalesLinkRepository } from './sales-links.js';
 import { checkoutSnapshots, couponCheckoutSessions, coupons, memberSubscriptions, members, orders, productDownloadAssets, productGrants, productPriceHistory, productPrices, products, salesLinks, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const now = '2026-10-11T12:00:00.000Z';
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 const product = (id: string, tenantId = 'workspace') => ({ id, tenantId, slug: id, title: 'Draft product', description: '', priceCents: 100, currency: 'PLN', published: false, createdAt: now });
 const line = (productId: string) => orderLineSchema.parse({ productId, name: 'Draft product', productType: 'physical', grossCents: 100, netCents: 100, vatCents: 0, vatRate: null, vatExemptionBasis: null, issuedCount: 0 });
 
@@ -52,6 +55,21 @@ describe('product draft deletion persistence', () => {
     } finally {
       await client.end();
     }
+  });
+
+  it('keeps a draft a sales link took up while the deletion waited when the session default is repeatable read', async () => {
+    await database.db.insert(products).values(product('offered-meanwhile'));
+    const offer = salesLinkSchema.parse({
+      id: 'offer-meanwhile', tenantId: 'workspace', slug: 'offer-meanwhile', title: 'Offer', heading: 'Offer',
+      productIds: ['offered-meanwhile'], active: false, revision: 1, createdAt: now, updatedAt: now,
+    });
+    expect(await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => createSalesLinkRepository(tx).save('workspace', offer, null),
+      take: (db) => createProductDraftRepository(db).deleteDraft('workspace', 'offered-meanwhile'),
+    })).toEqual({ kind: 'refused', reason: 'sales_links' });
+    expect(await database.db.select({ id: products.id }).from(products).where(eq(products.id, 'offered-meanwhile'))).toHaveLength(1);
   });
 
   it('rejects price history for a product that exists only in another tenant', async () => {

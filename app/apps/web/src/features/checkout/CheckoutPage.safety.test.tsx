@@ -43,7 +43,7 @@ const outsideEu = {
 
 const product = (id: string, change: Record<string, unknown> = {}) => ({
   id, type: 'physical', deliveryMethod: 'pickup', slug: `stand-${id}`, title: `Printed stand ${id}`, description: '<p>A sturdy stand.</p>',
-  coverUrl: null, priceCents: 4900, currency: 'PLN', prices: [], compliance: null, variants: [], ...change,
+  coverUrl: null, priceCents: 4900, currency: 'PLN', prices: [{ id: 'price-configured', kind: 'one_time', interval: null, amountCents: typeof change['priceCents'] === 'number' ? change['priceCents'] : 4900, currency: 'PLN' }], compliance: null, variants: [], ...change,
 });
 
 const serve = (products: unknown[]) => {

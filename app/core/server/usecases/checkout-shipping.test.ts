@@ -38,6 +38,8 @@ const accessory: Product = {
 };
 const course: Product = { ...accessory, id: 'course', slug: 'course', title: 'Course', type: 'course', deliveryMethod: 'pickup' };
 
+const configuredPrice = (item: Product) => ({ id: `price-${item.id}`, tenantId: item.tenantId, productId: item.id, kind: 'one_time' as const, interval: null, amountCents: item.priceCents, currency: item.currency, active: true, createdAt: now });
+
 const rates: ShippingRate[] = [
   { id: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true, deliveryEstimateDays: { min: 1, max: 2 } },
   { id: 'courier', label: 'Courier', amountCents: 1999, vatRatePercent: 8, carrier: 'other', pickupPoint: 'none', active: true },
@@ -334,13 +336,13 @@ describe('coupon-unlocked delivery', () => {
       };
       const expected = { ok: false, error: { code: 'validation', message: 'The selected delivery option is not available' } };
       const selected = path === 'cart' ? await validateCartSelection(tenant.id, { ...input, lines: [{ productId: purchased.id, quantity: 2 }] }, h.deps)
-        : path === 'public shipping selection' ? await withCheckoutShipping(tenant.id, { product: purchased, price: null }, input.shipping, h.deps, 'live', input)
+        : path === 'public shipping selection' ? await withCheckoutShipping(tenant.id, { product: purchased, price: configuredPrice(purchased) }, input.shipping, h.deps, 'live', input)
           : await validateCheckoutSelection(tenant.id, { ...input, ...(path === 'sales link' ? { salesLinkId: h.link.id } : {}) }, h.deps);
       if (path === 'single-product session' || path === 'sales-link session') {
         const result = await createCheckoutSession(tenant, 'https://alpha.example.com', { ...input, ...(path === 'sales-link session' ? { salesLinkId: h.link.id } : {}) }, h.deps);
         expect(result).toMatchObject(scenario === 'accepted' ? { ok: true, value: { coupon: { couponId: coupon.id, discountCents: 1 } } } : expected);
       } else if (path === 'preselected session') {
-        const result = await startCheckoutSession(tenant, 'https://alpha.example.com', input, selected.ok ? selected.value : { product: purchased, price: null,
+        const result = await startCheckoutSession(tenant, 'https://alpha.example.com', input, selected.ok ? selected.value : { product: purchased, price: configuredPrice(purchased),
           shipping: { rateId: 'courier', label: 'Courier', amountCents: 1999, vatRatePercent: 8, carrier: 'other', pickupPoint: null, allowedCountries: ['PL'] } }, h.deps);
         expect(result).toMatchObject(scenario === 'accepted' ? { ok: true, value: { coupon: { couponId: coupon.id, discountCents: 1 } } } : expected);
       } else if (scenario !== 'accepted') expect(selected).toMatchObject(expected);
@@ -363,7 +365,7 @@ describe('coupon-unlocked delivery', () => {
   }
 
   it('fails closed when a preselected delivery cannot be checked against current workspace settings', async () => {
-    expect(await checkSelectedShippingCoupon(tenant.id, { product: accessory, price: null,
+    expect(await checkSelectedShippingCoupon(tenant.id, { product: accessory, price: configuredPrice(accessory),
       shipping: { rateId: 'invited', label: 'Invited collection', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: null, allowedCountries: ['PL'] },
     }, {})).toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
   });
@@ -374,7 +376,7 @@ describe('coupon-unlocked delivery', () => {
     h.deps.tenants.findSettings = async () => ({ ...settings, shippingRates: rates.map((rate) => ({ ...rate, unlockedByCouponIds: [fullCoupon.id] })) });
     expect(await validateCheckoutSelection(tenant.id, { productId: accessory.id, couponCode: 'EXAMPLE', email: 'buyer@example.org', shipping: { rateId: 'courier' } }, h.deps, { shipping: 'resolve', mode: 'test' }))
       .toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
-    expect(await checkSelectedShippingCoupon(tenant.id, { product: accessory, price: null, shipping: { rateId: 'courier', label: 'Courier', amountCents: 1999, vatRatePercent: 8, carrier: 'other', pickupPoint: null, allowedCountries: ['PL'] } }, h.deps))
+    expect(await checkSelectedShippingCoupon(tenant.id, { product: accessory, price: configuredPrice(accessory), shipping: { rateId: 'courier', label: 'Courier', amountCents: 1999, vatRatePercent: 8, carrier: 'other', pickupPoint: null, allowedCountries: ['PL'] } }, h.deps))
       .toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
   });
 });
@@ -711,7 +713,7 @@ describe('checkout selection capture', () => {
   it('returns a validation error instead of throwing for a shipping selection the snapshot cannot store', async () => {
     const create = vi.fn(async () => undefined);
     const result = await captureCheckoutSelection(tenant.id, {
-      product: accessory, price: null,
+      product: accessory, price: configuredPrice(accessory),
       shipping: { rateId: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23, carrier: 'inpost', pickupPoint: null, allowedCountries: [] },
     }, {
       checkoutSnapshots: { create, markProviderPending: async () => undefined, attachProviderSession: async () => undefined, findById: async () => null, findByProviderSession: async () => null },

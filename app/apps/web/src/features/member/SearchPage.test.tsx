@@ -88,12 +88,16 @@ const okStructure = (lockedIn: readonly string[] = []) =>
               name: en.courses.moduleLabel,
               accessStatus: 'fully-accessible',
               completionStatus: 'not-completed',
+              lessonCount: 1,
+              previewLessonCount: 0,
               chapters: [
                 {
                   id: 'ch1',
                   name: en.courses.chapterLabel,
                   accessStatus: 'fully-accessible',
                   completionStatus: 'not-completed',
+                  lessonCount: 1,
+                  previewLessonCount: 0,
                   lessons: [
                     {
                       contentId: 'ct1',
@@ -140,11 +144,15 @@ const gatedStructure = (courses: Record<string, { locksL1: boolean; fails?: bool
             name: en.courses.moduleLabel,
             accessStatus: 'fully-accessible',
             completionStatus: 'not-completed',
+            lessonCount: 2,
+            previewLessonCount: 0,
             chapters: [{
               id: 'ch1',
               name: en.courses.chapterLabel,
               accessStatus: 'fully-accessible',
               completionStatus: 'not-completed',
+              lessonCount: 2,
+              previewLessonCount: 0,
               lessons: [structureLesson('l1', !course.locksL1), structureLesson(`l-${String(params.courseId)}`, true)],
             }],
           }],

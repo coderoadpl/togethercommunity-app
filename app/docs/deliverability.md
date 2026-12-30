@@ -22,7 +22,7 @@ can send.
 
 Redaction rules out storing the rendered message, so the outbox worker can never re-render a
 redacted row and never claims one. Delivery runs in the API process instead, with a bounded retry
-of three attempts, rather than the outbox's five attempts with backoff — a row left `queued` by a
+of three attempts, rather than the durable outbox's provider-aware retry policy — a row left `queued` by a
 process restart is not resent, and the member has to request a new link. A failed attempt stores
 the transport error code, never its message, so the log stays diagnosable without leaking message
 content. These sends are also never charged to the tenant's lifetime platform starter pool:
@@ -179,6 +179,218 @@ including consent confirmations. A transactional message may explicitly override
 
 ## Durable dispatch and feedback
 
+### Transactional provider failures
+
+Transactional adapters return typed send evidence through the ports. A safe
+refusal waits in `queued` while the message remains eligible; a final age or
+ambiguous-attempt limit still ends it. Studio can show waiting without new
+product text. Each applied failed attempt of a workspace row has its history
+event. A platform row without a workspace has no workspace event: an ended send
+is visible in its failed `email_outbox` projection, aggregate scheduler-run totals
+and the terminal log containing only row ID and error code, not recipient text.
+Daily quota waits one hour. Other safe refusals and blocked configuration
+use exponential waits from one minute to 15 minutes; configuration is resolved
+again on each send. Only the first block of a workspace row and its terminal
+failure are logged, not every blocked attempt. All failure logs contain only
+the row ID and error code, never `to=` or raw provider text, even before a row
+is redacted. Scheduler error lists and failed-run telemetry also retain codes
+only; returned errors and infrastructure rejections still reach their existing
+caller seam. Before rethrowing, the dispatcher logs the failed operation and an
+allow-listed infrastructure diagnostic found through the `serializeErrorChain`
+cause-chain helper; unknown messages become a generic diagnostic, never raw
+personal/provider text. Scheduler start/finalize failures use `run-start` and
+`run-finalize`; initial render failures use `render`, not `claim`. This also
+leaves evidence when an opportunistic coalesced run swallows the rejection.
+Missing SES configuration
+still requests the existing repair. Refusal by the lifetime platform starter
+pool is also a clean `blocked` admission result: no provider was called. It
+waits by message age while an operator configures a workspace-owned transport;
+the pool allowance and its accounting do not reset or change.
+
+| Transport | Safe refusal (`retry_later`) | Repairable (`blocked`) | Definite rejection | Ambiguous result |
+|---|---|---|---|---|
+| Tenant and platform SES | Throttling, daily quota, proven pre-send connection failure | Credentials, `RequestExpired` clock skew, paused account, missing configuration or MAIL FROM identity | `MessageRejected`, invalid message | Every HTTP 5xx, timeout, lost connection, missing message ID |
+| SMTP | Explicit SMTP 4xx; documented daily quota (including Gmail 550 5.4.5 and customer relay 550 5.7.1); proven pre-send connection failure | Authentication required (530), invalid credentials including 535 | Other permanent SMTP message rejection | Timeout or disconnect without an explicit rejection |
+| Resend | HTTP 429, named quota or concurrency refusal, proven pre-send connection failure | Missing, invalid or restricted credentials | Other definite client refusal | HTTP 408 and every HTTP 5xx, lost connection, timeout, invalid success response |
+| Sink | None | None | None | A thrown infrastructure failure follows normal lease recovery |
+
+SES HTTP 408, including an empty error body, and named `TimeoutError`,
+`RequestTimeout`, `RequestTimeoutException` or `AbortError` remain ambiguous even
+when a 4xx response is labeled a client fault. Installed SDK throttling names and
+its explicit throttling trait are clean account refusals, while `RequestInTheFuture`
+and `RequestTimeTooSkewed` are repairable account clock failures. A generic retryable
+trait or clock-correction marker alone does not prove non-acceptance and remains
+ambiguous unless stronger named rejection/block evidence applies. The table-driven
+adapter test covers the installed SES model, retry lists, signing/network failures
+and status fallbacks. Marketing's classifier remains unchanged.
+
+SMTP 5xx replies are protocol rejections, not HTTP server errors. Only worker
+SES sends disable SDK retries; API-process redacted auth mail keeps its current
+behaviour. SMTP 454 at `STARTTLS` is account-scoped, not recipient-scoped. SES
+HTTP 429 daily-quota evidence keeps its one-hour wait instead of being replaced
+by generic rate backoff. Marketing keeps its separate classification and retry
+policy below.
+
+Before every send, including the first, the worker enforces a useful age limit:
+24 hours from creation in general, 23 hours for consent confirmations, and
+55 minutes from token issue for link-only sign-in/reset/verification mail.
+Enrollment records the token-issue timestamp before requesting the token;
+older payloads use the outbox creation time. A purchase confirmation carrying a
+sign-in link remains useful for 24 hours: after 55 minutes it omits the expired
+button and validity promise and reuses the existing localized sign-in-page text.
+It remains one message, with no regenerated token or additional delivery. The
+layered sender checks the worker's deadline again synchronously immediately
+before the provider call, after awaited transport selection and pool admission.
+If selection or reservation crossed the deadline, it returns a clean expiry
+rejection without provider submission; an acquired pool reservation is settled
+as unsuccessful and released.
+
+`attempts` is never reset or reused: applied failed attempts and recovered
+leases increment it, while finalizing an already-exhausted queued row retains
+its current count. This preserves lifecycle IDs and late-failure fencing.
+Migration `0218_email_outbox_clean_attempt` adds one nullable integer,
+`clean_through_attempt`, without a default, backfill, index or status change.
+A row with previous attempts is clean only when that value equals `attempts`;
+NULL, a lower value or any other mismatch is ambiguous. Zero attempts retain
+the existing clean initial state. A claim clears the proof before submission;
+only its matching settlement can record the new proven-clean attempt number.
+An ambiguous outcome or expired lease never gains a clean proof. If an old
+worker claims a clean row, accepts the message and dies, its lease recovery
+increments `attempts` without changing the new column: the mismatch prevents
+new workers from mistaking that acceptance for another clean refusal.
+
+From the first ambiguity, `EMAIL_DISPATCH_ATTEMPTS_CAP` (default five) limits
+**total** attempts, including later safe refusals. Ambiguous waits retain the
+configured `EMAIL_DISPATCH_BACKOFF_BASE_MS` and `EMAIL_DISPATCH_BACKOFF_CAP_MS`.
+Without ambiguity, safe refusals and blocked configuration are limited by age
+only. Definite rejection and age expiry fail immediately; terminal rows use a
+far-future due time so an old worker cannot revive an early terminal failure.
+Pending lookups exclude those ended rows even below the attempt cap; they do
+not reduce a workspace's marketing campaign budget. Claims also finalize
+uncertain queued rows already at or above the current cap, even before their
+next due time, with a normal `failed` history entry for workspace rows and no
+provider call or attempt increment. This sweep is bounded by the claim limit and uses row locks
+with `SKIP LOCKED`. Lease recovery also selects at most the claim limit with
+`SKIP LOCKED`; every recovered row already at the cap is finalized in that same
+transaction, ahead of unrelated queued cap work. Unselected stale leases stay
+`sending` until a later recovery, not spuriously `queued` under the lower cap.
+The dispatcher continues within its remaining batch after cap-only progress.
+The member-erasure attempt marker is never dispatchable.
+
+The worker claims one row at a time. Typed clean-refusal evidence distinguishes
+`account` from `message` scope. Only an account-scoped refusal can group other
+waiting work. SMTP `MAIL FROM` and authentication-stage 4xx responses are
+account-scoped, including nodemailer commands such as `AUTH PLAIN`, `AUTH LOGIN`
+and `AUTH XOAUTH2`, as well as `STARTTLS`. SMTP `RCPT TO` and `DATA` refusals are message-scoped unless a
+documented account quota is present; a bad recipient cannot defer another
+buyer or consent confirmation. SES account throttles and credential failures
+are account-scoped, but potentially recipient-constrained access denials are
+message-scoped. An unlisted SES 403 remains repairable `blocked`, even when the
+SDK labels it a client fault: permission may be repaired and a client fault alone
+is not proof of permanently invalid message content. Its conservative message
+scope avoids deferring unrelated sends. Known message rejections and other
+client-validation responses retain their existing final classification. SES
+`RequestExpired` (HTTP 400 clock skew) instead waits as account-scoped `blocked`
+for clock repair; the marketing classifier is unchanged.
+Resend account quotas/rates are account-scoped; request or
+resource locks are message-scoped. Unknown permission denials are not assumed
+to affect an entire account.
+
+Grouping also matches the refused route: a workspace-owned transport groups
+ordinary rows using it; missing required integration groups only rows with
+`tenantTransportRequired`; exhausted starter-pool admission groups only ordinary
+rows permitted to use the pool. Required-transport rows and pool-eligible rows
+therefore do not postpone one another when no workspace transport is available.
+Both bulk deferral and same-pass claim exclusion exempt auth-bearing kinds:
+link-only sign-in/reset/verification mail and purchase confirmations always use
+the platform transport and bypass pool admission. Routing and both repositories
+use one shared exhaustive kind classification.
+
+An applied account refusal defers its route even when the refusing message
+has reached its own attempt or age limit. The route wait is computed separately
+from that message's retry eligibility. Each sibling's wait is clamped to its
+own useful-age deadline from stored kind and creation time, using the same
+exhaustive domain age registry as `emailDeadline`. Already-expired rows stay due
+for a claim to end them. An invalid payload with a known ordinary stored kind may
+be deferred several times before it is claimed, but never beyond its useful-age
+deadline. At that deadline it is no longer deferrable; the next claim rejects it
+without provider submission, as it would on any earlier claim.
+`deferTenant` uses one set-based `UPDATE` with `id = ANY(ARRAY(<subquery>))`.
+The ID subquery selects eligible rows with `FOR UPDATE SKIP LOCKED`, without
+loading payloads, and is materialized once rather than rerun for each waiting row.
+A group deferral costs one database statement, but database scan/update cost still
+depends on scanned rows, indexes and the chosen plan; the ID array also uses
+memory proportional to selected rows. It is not constant-time or limited to
+matching-row scan cost. An EXPLAIN ANALYZE regression with 300,000 older foreign
+rows and 10,000 newly due rows asserts exactly one locking-subquery execution
+even with stale statistics. There is no network round trip per row. A skipped row keeps its original due time and attempt
+count. After release it is eligible for a later claim; if the provider still
+refuses, that claim persists the row's own wait. It is not discarded or excluded
+from future passes. Both queued and expired-lease lock cases are tested while
+another workspace is delivered.
+
+For an applied, grouped account refusal, unlocked, unexpired and retry-eligible
+matching waiting rows actually deferred together cannot hold back another route beyond
+the next pass, including batch size one. This includes a refusing row's final
+allowed attempt. **Platform-provider refusals are not grouped**; skipped locks,
+message-scoped refusals, successful/rejecting/ambiguous providers, cap-finalization
+work and expired or invalid backlogs have no general next-pass fairness guarantee. If N initially
+due rows precede a healthy row and batch size is B, that row can wait floor(N/B)
+additional passes (200 preceding rows with B = 5 can consume 40 passes). With
+interval T this contributes floor(N/B) × T plus processing time; continuous
+earlier arrivals have no fixed bound. No never-tried-first priority was added:
+without a persistent fair cursor, that could starve waiting rows.
+
+`markFailed` reports whether its claim-fenced settlement was applied. A stale
+failure after a newer claim's acceptance changes no queue state, failure
+statistics, failure history, failure log or sibling wait. The send attempt already
+made still counts in run and workspace totals, including when settlement returns
+an error or throws; a late refusal is not counted as an applied failure. Existing
+outbox validation/expiry attempts also remain counted without a provider call.
+The in-memory implementation
+also rechecks its fence after awaiting history; PostgreSQL holds the settling
+row lock through that history write.
+
+The clean wait schedule remains 1, 2, 4, 8, then 15 minutes between attempts;
+daily quota waits one hour. Retaining those opportunities matters for short-lived
+auth links after operator repair. With immediate first dispatch and punctual
+workers, a non-quota refusal lasting the full 24 hours makes at most **99 provider
+calls**, followed by a 100th attempt that closes expiry without calling the
+provider. This produces at most **400 dispatch history entries**, counting the
+initial `queued` event, each `claimed`/`rendered`/`failed` and 99 `retried` events;
+provider feedback adds separate events. Delayed workers and shorter useful ages
+reduce those counts. A full-day daily-quota wait instead makes at most 24
+provider calls, one expiry attempt and 100 dispatch history entries. No attempts
+or history entries are reset or reused to hide that operational cost.
+
+SMTP connection evidence reads nodemailer's `originalCode`. Unreachable-network
+or host errors count as pre-send only when `syscall` is `connect` (directly or
+on the nested cause). Nodemailer also labels socket errors after DATA as `CONN`,
+so that command alone proves no phase. A `read EHOSTUNREACH` or `read ENETUNREACH`
+with `CONN`, and a drop after DATA, remain ambiguous. The local-socket tests exercise the real
+installed nodemailer, a closed port, a reserved `.invalid` name and a server
+that drops after receiving DATA. Gmail's quota and authentication classifications
+follow [Google's SMTP error reference](https://knowledge.workspace.google.com/admin/support/troubleshooting/gmail-smtp-errors-and-codes):
+`550 5.4.5 Daily user sending limit exceeded` (including the SMTP-relay variant)
+and `550 5.7.1 Daily SMTP relay sending limit exceeded for this customer` are
+daily account quotas. Other `550 5.7.1` refusals remain final message rejections.
+`530 5.7.0 Authentication required` is blocked, not final rejection.
+Resend scopes follow its [API error reference](https://resend.com/docs/api-reference/errors).
+
+Old binaries can still parse all rows and claim a waiting row below their own
+cap under the old rules. Above-cap waiting rows remain untouched by old binaries;
+rollback therefore leaves that backlog waiting for the new worker. Operators
+should inspect `queued` rows with `attempts >=` the rollback worker's cap,
+`clean_through_attempt` compared with `attempts`, `created_at`, `next_attempt_at`, and blocked-send logs,
+then restore a compatible worker before the message-age deadline. Do not reset
+attempts or manually requeue terminal or erased rows. `FOR UPDATE SKIP LOCKED`
+prevents simultaneous claims by old and new SQL. Old workers can still exhaust
+messages within minutes during rollout; no activation flag or stronger legacy
+acceptance guarantee is claimed. A late `markSent` remains unfenced, as before;
+this change neither extends the lease nor adds retries after a known ambiguity.
+
+### Marketing outbox
+
 M2M HTTP 202 means the send receipt, unsubscribe token and final payload have committed to the
 marketing outbox. A scheduled campaign advances its member cursor in that same transaction.
 The dispatcher claims one row at a time, paces it, then checks campaign state, current consent,
@@ -195,7 +407,19 @@ Pending and explicitly throttled requests can be retried under a fenced lease. T
 ambiguous transport failure becomes `uncertain`; it is never automatically resent. Signed provider
 feedback, including the SES `Send` event, can reconcile that state through the stable
 `together-send-id` SES tag, also after the message was closed as failed. API campaign keys remain
-reusable across separate automation steps.
+reusable across separate automation steps. Before starting or reusing an API campaign,
+Together checks that every requested consent definition belongs to the workspace.
+An unknown definition returns `404 Consent definition was not found` without creating
+any campaign; archived definitions retain their per-recipient result.
+
+The dispatcher and API sends refresh account quotas when the stored snapshot is
+at least 15 minutes old or has never been refreshed. This is a freshness threshold,
+not a provider-call lock: simultaneous stale reads can both call the provider.
+A refresh updates only the four quota fields and sandbox flag while the effective
+transport source, SES state fingerprint and sender identity still match the
+snapshot. Concurrent sender-name, reply-address and footer edits are preserved.
+A changed configuration skips persistence without stopping scheduled dispatch;
+an API send returns a configuration conflict so its caller can retry.
 
 SES send errors are classified before the worker decides what to do:
 
@@ -298,7 +522,7 @@ authentication or `MARKETING_TICK_SECRET` for operator dispatch.
 | `MARKETING_RETENTION_ENGAGEMENT_EVENTS_DAYS` | unset | unset: engagement events are kept indefinitely — operator decision; set N: purged after N days |
 | Open and click provider payloads | — | Not stored on engagement events; the retention job removes payloads from existing rows while keeping the rows |
 | `MARKETING_RETENTION_RENDERED_BODIES_DAYS` | 14 | Rendered campaign body and marketing outbox payload retention |
-| `MARKETING_RETENTION_PENDING_CONSENTS_DAYS` | 30 | Unconfirmed double opt-in consent retention |
+| `MARKETING_RETENTION_PENDING_CONSENTS_DAYS` | 30 | Unconfirmed double opt-in consent retention, counted from when the server issued the confirmation link, not from the caller's `collectedAt`; a clean-up running at the same time keeps a consent whose link is stored before the clean-up locks that consent; a later link waits for the row lock and is refused if the clean-up deletes the consent; a pending consent that has no link, such as one recorded before its definition required confirmation, counts from its `occurredAt` |
 | `MARKETING_RETENTION_SCHEDULER_RUNS_DAYS` | 14 | Non-idle scheduler run retention |
 | `MARKETING_RETENTION_SCHEDULER_IDLE_RUNS_DAYS` | 2 | Idle scheduler run retention |
 
@@ -336,9 +560,11 @@ it separately if needed):
 NODE_ENV=production MARKETING_WORKER_INTERVAL_MS=1000 pnpm run worker:marketing
 ```
 
-This reuses server composition without starting an HTTP server. It waits only for the unused portion
-of the configured interval; a busy tick can start the next tick immediately. At 90% of 1/second,
-3,000 sends take about 56 minutes of send time. Lower SES quotas, sustained transactional load,
+This reuses server composition without starting an HTTP server. After a tick that returns, it waits
+only for the unused portion of the configured interval; a busy tick can start the next tick
+immediately. After a tick that throws, such as on a database deadlock, it logs the error once and waits
+the whole interval before the next tick. `SIGTERM` or `SIGINT` ends the worker during that wait, or once
+the running tick settles. At 90% of 1/second, 3,000 sends take about 56 minutes of send time. Lower SES quotas, sustained transactional load,
 provider throttling or prolonged storage/network latency can extend completion. Configure SES daily
 quota above the whole campaign plus expected transactional volume; sandbox limits cannot deliver
 3,000 recipients in an hour.

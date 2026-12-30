@@ -1,5 +1,5 @@
 import {
-  adoptStripeSubscriptionInputSchema, adoptionRefusal, appError, err, listStripeSubscriptionsInputSchema,
+  adoptStripeSubscriptionInputSchema, adoptionRefusal, appError, err, isEarlierMoment, listStripeSubscriptionsInputSchema,
   normalizeEmail, notFound, ok, productPriceSchema, validation,
   type AdoptStripeSubscriptionInput, type AdoptStripeSubscriptionResult,
   type AppError, type ListStripeSubscriptionsInput, type Member, type MemberSubscription,
@@ -18,6 +18,7 @@ export interface StripeSubscriptionAdoptionDeps {
   payment: Pick<PaymentProvider, 'retrieveStripeSubscription' | 'listStripeSubscriptions'>;
   paymentSource: Pick<PaymentSourceReader, 'read'>;
   stripeWebhookOwnership: StripeWebhookOwnershipReader;
+  subscriptions: Pick<MemberSubscriptionRepository, 'findByProviderSubscriptionId'>;
   subscriptionAdoptionTransaction: SubscriptionAdoptionTransaction;
   clock: Clock;
   ids: IdGenerator;
@@ -92,33 +93,44 @@ const resolvePrice = async (
   return ok({ price, created: true });
 };
 
+const backsAccess = (subscription: Pick<MemberSubscription, 'status' | 'currentPeriodEnd'>, now: string): boolean =>
+  subscription.status === 'active' || subscription.status === 'past_due' || subscription.currentPeriodEnd > now;
+
 const reconcileGrant = async (
   tenantId: string,
-  memberId: string,
-  productId: string,
-  periodEnd: string,
+  subscription: Pick<MemberSubscription, 'memberId' | 'productId' | 'status' | 'currentPeriodEnd'>,
   now: string,
   deps: AdoptionRepositories,
 ): Promise<GrantOutcome> => {
+  const { memberId, productId, currentPeriodEnd: periodEnd } = subscription;
   const grant = await deps.grants.findGrant(tenantId, memberId, productId);
   if (grant === null) {
     const grantId = deps.ids.nextId();
-    await deps.grants.createGrant(tenantId, {
+    const created = await deps.grants.createGrant(tenantId, {
       id: grantId, tenantId, memberId, productId, source: 'stripe', mode: 'live',
       startsAt: now, expiresAt: periodEnd, legacyId: null, createdAt: now,
     });
-    return { grantId, grantCreated: true, grantExtended: false };
+    return created
+      ? { grantId, grantCreated: true, grantExtended: false }
+      : reconcileGrant(tenantId, subscription, now, deps);
   }
-  const grantExtended = grant.expiresAt !== null && grant.expiresAt < periodEnd;
-  if (grantExtended || grant.startsAt > now) {
-    await deps.grants.setGrantWindow(tenantId, grant.id, {
-      startsAt: grant.startsAt > now ? now : grant.startsAt,
-      expiresAt: grantExtended ? periodEnd : grant.expiresAt,
-      occurredAt: now,
-    });
-  }
-  return { grantId: grant.id, grantCreated: false, grantExtended };
+  if (!backsAccess(subscription, now)) return { grantId: grant.id, grantCreated: false, grantExtended: false };
+  const grantExtended = grant.expiresAt !== null && isEarlierMoment(grant.expiresAt, periodEnd);
+  const written = await deps.grants.setGrantWindow(tenantId, grant.id, {
+    startsAt: isEarlierMoment(now, grant.startsAt) ? now : grant.startsAt,
+    expiresAt: grantExtended ? periodEnd : grant.expiresAt,
+    occurredAt: now,
+    expected: grant,
+  });
+  return written === 'changed'
+    ? reconcileGrant(tenantId, subscription, now, deps)
+    : { grantId: grant.id, grantCreated: false, grantExtended };
 };
+
+interface ProviderAnswer {
+  remote: StripeSubscriptionSnapshot;
+  answeredAt: string;
+}
 
 const reconcileAdoption = async (
   tenantId: string,
@@ -126,7 +138,7 @@ const reconcileAdoption = async (
   existing: MemberSubscription,
   member: Member,
   product: Product,
-  remote: StripeSubscriptionSnapshot,
+  { remote, answeredAt }: ProviderAnswer,
   deps: AdoptionRepositories,
 ): Promise<Result<AdoptStripeSubscriptionResult, AppError>> => {
   if (existing.memberId !== member.id || existing.productId !== product.id
@@ -146,26 +158,30 @@ const reconcileAdoption = async (
       ? { status: remote.status, currentPeriodEnd: remote.currentPeriodEnd, cancelAtPeriodEnd: remote.cancelAtPeriodEnd }
       : {};
   const refreshed: MemberSubscription = {
-    ...existing, priceId: resolved.value.price.id, ...billable, updatedAt: now,
+    ...existing, priceId: resolved.value.price.id, ...billable,
+    updatedAt: answeredAt > existing.updatedAt ? answeredAt : existing.updatedAt,
   };
   const drifted = refreshed.priceId !== existing.priceId || refreshed.status !== existing.status
     || refreshed.currentPeriodEnd !== existing.currentPeriodEnd
     || refreshed.cancelAtPeriodEnd !== existing.cancelAtPeriodEnd;
-  if (drifted) await deps.subscriptions.update(tenantId, refreshed);
+  if (drifted) await deps.subscriptions.update(tenantId, refreshed, deps.ids.nextId());
   const subscription = drifted ? refreshed : existing;
-  const grant = await reconcileGrant(
-    tenantId, subscription.memberId, subscription.productId, subscription.currentPeriodEnd, now, deps,
-  );
+  const grant = await reconcileGrant(tenantId, subscription, now, deps);
   return ok({ subscription, price: resolved.value.price, subscriptionCreated: false,
     priceCreated: resolved.value.created, ...grant });
 };
 
+const sameStoredState = (before: MemberSubscription | null, current: MemberSubscription | null): boolean =>
+  before?.updatedAt === current?.updatedAt && before?.status === current?.status
+  && before?.currentPeriodEnd === current?.currentPeriodEnd && before?.cancelAtPeriodEnd === current?.cancelAtPeriodEnd;
+
 const saveAdoption = async (
   tenantId: string,
   input: AdoptStripeSubscriptionInput,
-  remote: StripeSubscriptionSnapshot,
+  storedBeforeFetch: MemberSubscription | null,
+  { remote, answeredAt }: ProviderAnswer,
   deps: AdoptionRepositories,
-): Promise<Result<AdoptStripeSubscriptionResult, AppError>> => {
+): Promise<Result<AdoptStripeSubscriptionResult | 'changed-since-fetch', AppError>> => {
   const memberId = input.memberId
     ?? (await deps.members.findByEmail(tenantId, normalizeEmail(input.email ?? '')))?.id;
   if (memberId === undefined) return err(notFound('No member with that e-mail address in this tenant'));
@@ -175,8 +191,9 @@ const saveAdoption = async (
   if (product === null) return err(notFound('Product was not found'));
   if (!product.published) return err(validation('Product must be published before adopting a subscription'));
   const existing = await deps.subscriptions.findByProviderSubscriptionId(tenantId, input.subscriptionId);
+  if (!sameStoredState(storedBeforeFetch, existing)) return ok('changed-since-fetch');
   if (existing !== null) {
-    return reconcileAdoption(tenantId, input, existing, member.value, product, remote, deps);
+    return reconcileAdoption(tenantId, input, existing, member.value, product, { remote, answeredAt }, deps);
   }
   if (remote.status !== 'active' && remote.status !== 'past_due') {
     return err(adoptionRefusal('validation', 'status', 'Only active or past_due Stripe subscriptions can be adopted'));
@@ -197,12 +214,10 @@ const saveAdoption = async (
     priceId: resolved.value.price.id, provider: 'stripe', providerSubscriptionId: remote.id,
     status: remote.status, currentPeriodEnd: remote.currentPeriodEnd, mode: 'live',
     cancelAtPeriodEnd: remote.cancelAtPeriodEnd, couponId: null,
-    couponDiscountCents: 0, couponRecurringDuration: null, createdAt: now, updatedAt: now,
+    couponDiscountCents: 0, couponRecurringDuration: null, createdAt: now, updatedAt: answeredAt,
   };
   await deps.subscriptions.create(tenantId, subscription);
-  const grant = await reconcileGrant(
-    tenantId, member.value.id, product.id, remote.currentPeriodEnd, now, deps,
-  );
+  const grant = await reconcileGrant(tenantId, subscription, now, deps);
   await deps.memberEvents.append(tenantId, {
     id: deps.ids.nextId(), memberId: member.value.id, type: 'subscription-adopted',
     payload: { subscriptionId: subscription.id, providerSubscriptionId: remote.id,
@@ -212,6 +227,32 @@ const saveAdoption = async (
     priceCreated: resolved.value.created, ...grant });
 };
 
+const fetchAndSaveAdoption = async (
+  tenantId: string,
+  input: AdoptStripeSubscriptionInput,
+  deps: StripeSubscriptionAdoptionDeps,
+): Promise<Result<AdoptStripeSubscriptionResult | 'changed-since-fetch', AppError>> => {
+  if (deps.payment.retrieveStripeSubscription === undefined) return err(validation('Stripe subscription adoption is unavailable'));
+  if (await liveModeInherited(tenantId, deps.paymentSource)) return inheritedRefusal();
+  const storedBeforeFetch = await deps.subscriptions.findByProviderSubscriptionId(tenantId, input.subscriptionId);
+  const remote = await deps.payment.retrieveStripeSubscription(tenantId, input.subscriptionId);
+  const answeredAt = deps.clock.nowIso();
+  if (await liveModeInherited(tenantId, deps.paymentSource)) return inheritedRefusal();
+  if (!remote.ok) return remote;
+  if (remote.value.id !== input.subscriptionId) return err(validation('Stripe returned a different subscription'));
+  if (!await adoptableByTenant(tenantId, remote.value, deps.stripeWebhookOwnership)) return foreignOwnerRefusal();
+  const stripe = { subscriptionId: remote.value.id, customerId: remote.value.customerId };
+  return deps.subscriptionAdoptionTransaction.run(tenantId, stripe, async (repositories) => {
+    if (await hasForeignOwner(tenantId, remote.value, repositories.stripeWebhookOwnership)) return foreignOwnerRefusal();
+    const result = await saveAdoption(tenantId, input, storedBeforeFetch, { remote: remote.value, answeredAt },
+      { ...repositories, clock: deps.clock, ids: deps.ids });
+    if (!result.ok) return result;
+    return await liveModeInheritedInTransaction(tenantId, repositories) ? inheritedRefusal() : result;
+  });
+};
+
+const MAX_PROVIDER_FETCHES = 3;
+
 export const m2mAdoptStripeSubscription = async (
   tenantId: string,
   input: AdoptStripeSubscriptionInput,
@@ -219,20 +260,12 @@ export const m2mAdoptStripeSubscription = async (
 ): Promise<Result<AdoptStripeSubscriptionResult, AppError>> => {
   const parsed = adoptStripeSubscriptionInputSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid subscription adoption payload'));
-  if (deps.payment.retrieveStripeSubscription === undefined) return err(validation('Stripe subscription adoption is unavailable'));
-  if (await liveModeInherited(tenantId, deps.paymentSource)) return inheritedRefusal();
-  const remote = await deps.payment.retrieveStripeSubscription(tenantId, parsed.data.subscriptionId);
-  if (await liveModeInherited(tenantId, deps.paymentSource)) return inheritedRefusal();
-  if (!remote.ok) return remote;
-  if (remote.value.id !== parsed.data.subscriptionId) return err(validation('Stripe returned a different subscription'));
-  if (!await adoptableByTenant(tenantId, remote.value, deps.stripeWebhookOwnership)) return foreignOwnerRefusal();
-  const stripe = { subscriptionId: remote.value.id, customerId: remote.value.customerId };
-  return deps.subscriptionAdoptionTransaction.run(tenantId, stripe, async (repositories) => {
-    if (await hasForeignOwner(tenantId, remote.value, repositories.stripeWebhookOwnership)) return foreignOwnerRefusal();
-    const result = await saveAdoption(tenantId, parsed.data, remote.value, { ...repositories, clock: deps.clock, ids: deps.ids });
-    if (!result.ok) return result;
-    return await liveModeInheritedInTransaction(tenantId, repositories) ? inheritedRefusal() : result;
-  });
+  for (let fetches = 0; fetches < MAX_PROVIDER_FETCHES; fetches++) {
+    const adopted = await fetchAndSaveAdoption(tenantId, parsed.data, deps);
+    if (!adopted.ok) return adopted;
+    if (adopted.value !== 'changed-since-fetch') return ok(adopted.value);
+  }
+  return err(appError('conflict', 'The subscription kept changing while it was being adopted; nothing was saved, repeat the adoption'));
 };
 
 export const adoptStripeSubscription = async (

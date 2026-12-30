@@ -17,7 +17,7 @@ const invoice = (tenantIds: string[] = []) => JSON.stringify({
     parent: { subscription_details: { subscription: 'sub_renewal',
       metadata: tenantIds[1] === undefined ? {} : { tenantId: tenantIds[1] } } },
     amount_paid: 4900, amount_due: 4900, currency: 'pln',
-    lines: { data: [{ period: { end: 916_387_200 } }] },
+    lines: { data: [{ parent: { type: 'subscription_item_details', subscription_item_details: { proration: false } }, period: { end: 916_387_200 } }] },
   } },
 });
 const setup = () => {

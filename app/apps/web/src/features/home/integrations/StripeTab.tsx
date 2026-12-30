@@ -20,17 +20,21 @@ import { CopyField } from '../../../components/ui/CopyField.js';
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDateTime } from '../../../lib/format.js';
 import { usePanelContext } from '../panel-context.js';
+import { useInvoiceSettingsSave } from '../settings/use-invoice-settings-save.js';
+import { sameTrimmedText, useSettingDraft } from '../settings/use-setting-draft.js';
 import { CheckoutAppearanceSettings } from './CheckoutAppearanceSettings.js';
 import { ProviderTest } from './ProviderTest.js';
 import { previewFor } from './secret-preview.js';
 
 const StripeConfiguration = ({
   slot = 'live',
+  elementsEnabled,
   maskedPreview,
   webhookConfigured,
   mode,
 }: {
   slot?: StripeMode;
+  elementsEnabled: boolean;
   maskedPreview: string | null;
   webhookConfigured: boolean;
   mode: StripeMode | null;
@@ -38,11 +42,13 @@ const StripeConfiguration = ({
   const t = useTranslations();
   const queryClient = useQueryClient();
   const [restrictedKey, setRestrictedKey] = useState('');
+  const [publishableKey, setPublishableKey] = useState('');
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const configure = useMutation({
     ...actions.configureStripe,
     onSuccess: async () => {
       setRestrictedKey('');
+      setPublishableKey('');
       await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
       await queryClient.invalidateQueries(actions.publicPaymentConfig);
     },
@@ -60,7 +66,7 @@ const StripeConfiguration = ({
   const remove = slot === 'test' ? removeTest : removeLive;
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    configure.mutate({ restrictedKey, mode: slot });
+    configure.mutate({ restrictedKey, mode: slot, ...(!elementsEnabled || publishableKey.trim() === '' ? {} : { publishableKey }) });
   };
 
   return (
@@ -96,6 +102,19 @@ const StripeConfiguration = ({
       <Typography variant="caption" component="p">
         {t.integrations.stripeRestrictedPermissions}
       </Typography>
+      {elementsEnabled ? <>
+        <FormLabel htmlFor={`stripe-${slot}-publishable-key`}>{t.integrations.publishableKeyLabel}</FormLabel>
+        <OutlinedInput
+          id={`stripe-${slot}-publishable-key`}
+          type="password"
+          value={publishableKey}
+          placeholder={t.integrations.publishableKeyPlaceholder}
+          onChange={(event) => setPublishableKey(event.target.value)}
+          inputProps={{ 'data-testid': `stripe-${slot === 'test' ? 'test-' : ''}publishable-key` }}
+          autoComplete="off"
+        />
+        <Typography variant="caption" component="p">{t.integrations.stripePairProbeNote}</Typography>
+      </> : null}
       <Box>
         <Button
           type="submit"
@@ -166,22 +185,15 @@ const StripeConfiguration = ({
 
 const BillingPortalField = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
-  const queryClient = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
-  const [url, setUrl] = useState<string | null>(null);
-
-  const value = url ?? settings.data?.settings.billingPortalUrl ?? '';
-
-  const updateSettings = useMutation({
-    ...actions.updateTenantSettings,
-    onSuccess: async () => {
-      await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
-    },
-  });
+  const url = useSettingDraft(settings.data?.settings.billingPortalUrl ?? '', sameTrimmedText);
+  const { save: updateSettings, saving } = useInvoiceSettingsSave();
+  const cannotSave = !canEdit || saving || !settings.isSuccess || !url.edited;
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    updateSettings.mutate({ billingPortalUrl: value.trim() === '' ? null : value.trim() });
+    if (cannotSave) return;
+    updateSettings.mutate({ billingPortalUrl: url.value.trim() || null }, { onSuccess: url.discard });
   };
 
   return (
@@ -194,7 +206,7 @@ const BillingPortalField = ({ canEdit }: { canEdit: boolean }) => {
           type="submit"
           variant="contained"
           data-testid="billing-portal-save"
-          disabled={updateSettings.isPending || !settings.isSuccess}
+          disabled={cannotSave}
         >
           {updateSettings.isPending ? t.billing.saving : t.billing.save}
         </Button>
@@ -211,9 +223,9 @@ const BillingPortalField = ({ canEdit }: { canEdit: boolean }) => {
           <OutlinedInput
             id="billing-portal-url"
             type="url"
-            value={value}
-            disabled={!canEdit || !settings.isSuccess}
-            onChange={(event) => setUrl(event.target.value)}
+            value={url.value}
+            disabled={!canEdit || !settings.isSuccess || saving}
+            onChange={(event) => url.edit(event.target.value)}
             placeholder={t.billing.placeholder}
             inputProps={{ 'data-testid': 'billing-portal-url' }}
           />
@@ -255,6 +267,7 @@ export const StripeTab = () => {
         ) : (
           <>
             <StripeConfiguration
+              elementsEnabled={secrets.data.stripeElementsEnabled === true}
               maskedPreview={previewFor(secrets.data.secrets, 'stripe.restrictedKey')}
               webhookConfigured={previewFor(secrets.data.secrets, 'stripe.webhookSecret') !== null}
               mode={stripeMode}
@@ -288,6 +301,7 @@ export const StripeTab = () => {
       <SectionCard title={t.integrations.stripeTestMode} description={t.integrations.stripeTestDescription}>
         {secrets.isSuccess ? <>
           <StripeConfiguration slot="test"
+            elementsEnabled={secrets.data.stripeElementsEnabled === true}
             maskedPreview={previewFor(secrets.data.secrets, 'stripe.testRestrictedKey')}
             webhookConfigured={previewFor(secrets.data.secrets, 'stripe.testWebhookSecret') !== null}
             mode={previewFor(secrets.data.secrets, 'stripe.testRestrictedKey') === null ? null : 'test'}

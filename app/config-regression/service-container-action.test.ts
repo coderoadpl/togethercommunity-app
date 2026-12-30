@@ -211,12 +211,12 @@ describe('service-container composite action', () => {
   });
 
   it.each([
-    ['succeeds', 'printf "overlay2\\n"', 'overlay2'],
-    ['fails', 'printf "partial\\n"; exit 1', ''],
-    ['times out', 'printf "partial\\n"; exec sleep 10', ''],
-    ['prints more than one line', 'printf "overlay2\\nextra line\\n"', ''],
-    ['prints a value with a space', 'printf "over lay\\n"', ''],
-  ])('writes the storage driver output and exits successfully when docker info %s', (_case, body, driver) => {
+    ['succeeds', 'printf "overlay2\\n"', 'overlay2', '2'],
+    ['fails', 'printf "partial\\n"; exit 1', '', '2'],
+    ['times out', 'printf "partial\\n"; exec sleep 10', '', '0.2'],
+    ['prints more than one line', 'printf "overlay2\\nextra line\\n"', '', '2'],
+    ['prints a value with a space', 'printf "over lay\\n"', '', '2'],
+  ])('writes the storage driver output and exits successfully when docker info %s', (_case, body, driver, driverTimeout) => {
     if (store?.run === undefined) throw new Error('Missing storage driver step');
     const directory = mkdtempSync(join(tmpdir(), 'service-container-driver-'));
     try {
@@ -227,12 +227,12 @@ describe('service-container composite action', () => {
 
       const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', store.run], {
         encoding: 'utf8',
-        timeout: 2_000,
+        timeout: 5_000,
         env: {
           PATH: `${directory}:${process.env['PATH'] ?? ''}`,
           DOCKER_ARGS: args,
           GITHUB_OUTPUT: output,
-          SERVICE_CONTAINER_DRIVER_TIMEOUT: '0.2',
+          SERVICE_CONTAINER_DRIVER_TIMEOUT: driverTimeout,
         },
       });
 

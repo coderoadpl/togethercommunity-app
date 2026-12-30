@@ -490,7 +490,11 @@ not say that the handler refused. Reads (`GET`) write no row; they are
 attributed in request telemetry only.
 
 A history row stores the key id as plain text and is never deleted with its
-key, so the history of a revoked or purged key stays readable. It goes away only
+key, so a direct workspace owner can still read the history of a revoked or
+purged key. An organization-derived owner can read only events whose key is
+still stored in this workspace's shop management key table, including revoked
+keys; application-key events and purged-key history are not included. The same
+filter applies to page cursors. The stored history goes away only
 with the workspace itself: a retention job for `shop_management_key_events` is a
 follow-up and does not exist yet. The rate limits bound its growth per key: a
 key makes at most 10,000 requests a day, so it adds at most 10,000 `request`
@@ -2231,7 +2235,7 @@ or use `createShopManagementClient`, which does that and returns a
 | 429 | `rate_limited` | Per-key minute or day limit reached | 12 | Wait `Retry-After` seconds |
 | 502 | `integration_auth` | A provider rejected the stored credentials | 9 | Reconfigure the provider |
 | 503 | `integration_unavailable`, `shipx_unavailable` | A provider could not be reached, or a storage probe failed; for a download file completion, the upload can no longer be completed (the message says to start a new upload) | 11, 28 | Retry later with backoff; for a file completion, start a new upload instead |
-| 503 | `unavailable` | The key history row of an accepted `POST`, `PUT`, `PATCH` or `DELETE` could not be written, the workspace's download file staging or an upload is busy, or the storage did not confirm a download file completion; the handler did not run or nothing changed | 20 | Wait `Retry-After` seconds, then retry the same request |
+| 503 | `unavailable` | The key history row of an accepted `POST`, `PUT`, `PATCH` or `DELETE` could not be written, the workspace's download file staging or an upload is busy, or the storage did not confirm a download file completion; the handler did not run or nothing changed. Also a read outside the carrier and purchase-smoke routes, or a stock, coupon or sales-link write, that PostgreSQL ended because of a concurrent change ([Answers to lock errors](data-atomicity.md#answers-to-lock-errors)) | 20 | Wait `Retry-After` seconds, then retry the same request |
 | 500 | `internal` | Unexpected server failure, or a stored course, module or lesson the course structure answer cannot hold (the message names its id when the id is plain) | 10 | Retry later with backoff; report if it persists |
 
 The CLI exit codes come from `EXIT_CODE_BY_ERROR_CODE` in

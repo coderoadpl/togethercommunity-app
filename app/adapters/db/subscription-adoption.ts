@@ -10,6 +10,7 @@ import {
   createMemberRepository, createMemberSubscriptionRepository, createProductGrantRepository,
   createProductPriceRepository, createProductRepository,
 } from './repositories.js';
+import { lockPaymentSettlement } from './payment-transaction.js';
 import { createProviderCustomerOwnerRepository } from './provider-customer-owners.js';
 import { members, tenants } from './schema.js';
 import { createStripeWebhookOwnershipReader } from './stripe-webhook-ownership.js';
@@ -33,7 +34,8 @@ export const createSubscriptionAdoptionTransaction = (db: Db): SubscriptionAdopt
     let rejected: Result<never, AppError> | null = null;
     try {
       return await db.transaction(async (tx) => {
-        // Every adoption takes workspace, subscription, then customer locks in this order, so no two adoptions wait on each other in a cycle.
+        // Every adoption takes settlement, workspace, subscription, then customer locks in this order, so no two adoptions wait on each other in a cycle.
+        await lockPaymentSettlement(tx, tenantId);
         await lockKey(tx, `subscription-adoption:${tenantId}`);
         await lockKey(tx, `stripe-subscription:${stripe.subscriptionId}`);
         await lockKey(tx, `stripe-customer:${stripe.customerId}`);

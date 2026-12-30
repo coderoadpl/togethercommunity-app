@@ -41,6 +41,7 @@ import {
 } from '#core/domain/index.js';
 
 import type {
+  OrderSettlement,
   PaymentRefundRepository,
   PaymentWebhookEvent,
   ProcessedPaymentEventRepository,
@@ -62,17 +63,21 @@ import { readCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import { serializeErrorChain, webhookLogIdentifier } from '../log-safety.js';
 import type { AdmittedStripeWebhookSource } from './stripe-webhook-source.js';
 import { recordFulfilledCheckoutConsents, type FulfilledCheckoutConsentDeps } from './fulfilled-checkout-consents.js';
-import { resolveTenantOrigin } from '../tenant-url.js';
+import { surfaceOriginsReadingFrom, surfaceUrl } from '../surface-links.js';
+import { resolveSurfaceOrigin } from '../surface-origin.js';
 import { ensureMember } from './ensure-member.js';
 import { fulfillEnrollment, queueCheckoutConfirmation, type FulfillEnrollmentDeps } from './fulfill-enrollment.js';
 import { tenantStaffRecipients } from './tenant-staff-recipients.js';
 import { validateCouponForCheckout } from './coupon-checkout.js';
+import { verifyCheckoutPriceEvidence } from './checkout-price-evidence.js';
 import { commitCheckoutStock } from './stock.js';
 import {
   appendOrder,
   failSubscriptionPayment,
   renewSubscriptionPeriod,
+  restoreSubscriptionAfterPayment,
   startSubscription,
+  paidPeriodEnd,
   syncGrantToSubscription,
   updateSubscriptionFromProvider,
   type SubscriptionLifecycleDeps,
@@ -101,6 +106,9 @@ export interface StripeWebhookDeps extends FulfillEnrollmentDeps, SubscriptionLi
 }
 
 const WEBHOOK_CLAIM_LEASE_MS = 5 * 60 * 1000;
+
+export const PAYMENT_EVENT_IN_PROGRESS = 'Payment event is being processed';
+export const FREE_CHECKOUT_FULFILMENT_CLOSED = 'Zero-value checkout fulfilment is closed';
 
 export const CHECKOUT_SESSION_EVENT_TYPES = new Set<string>([
   'checkout.session.completed',
@@ -206,7 +214,7 @@ const enqueueSubscriptionNotice = async (
     deps.tenants.findSettings(tenant.id),
   ]);
   if (member === null || member.deletedAt !== null || product === null) return ok(false);
-  const tenantBaseUrl = `${await resolveTenantOrigin(tenant, deps)}/`;
+  const tenantBaseUrl = await surfaceUrl(tenant, 'member', '/', deps.surfaceOrigins);
   const branding = settings === null ? undefined : emailBrandingFrom(settings, tenantBaseUrl);
   const language = resolveEmailLanguage(member.language, settings?.defaultLanguage);
   const payload =
@@ -228,7 +236,7 @@ const enqueueSubscriptionNotice = async (
           tenantName: tenant.name,
           productTitle: product.title,
           accessEndsAt,
-          offerUrl: tenantBaseUrl,
+          offerUrl: await surfaceUrl(tenant, 'storefront', '/', deps.surfaceOrigins),
           ...(branding === undefined ? {} : { branding }),
         };
   const queued = await deps.emailOutbox.enqueue({
@@ -315,6 +323,7 @@ const couponStillAttributable = async (
   context: CouponPaymentContext,
   snapshot: CheckoutSnapshot | null,
   deps: StripeWebhookDeps,
+  requiredDiscountCents?: number,
 ): Promise<boolean> => {
   if (
     deps.coupons === undefined ||
@@ -343,7 +352,8 @@ const couponStillAttributable = async (
       clock: deps.clock,
     },
   );
-  return validated.ok;
+  return validated.ok && (requiredDiscountCents === undefined ||
+    (validated.value.breakdown.discountCents === requiredDiscountCents && validated.value.breakdown.finalCents === 0));
 };
 
 const providerObjectIdsForCheckout = (
@@ -354,6 +364,7 @@ const providerObjectIdsForCheckout = (
   ...(event.checkoutSession?.paymentIntentId == null
     ? {}
     : { paymentIntent: event.checkoutSession.paymentIntentId }),
+  ...(event.checkoutSession?.chargeId == null ? {} : { charge: event.checkoutSession.chargeId }),
   ...(event.checkoutSession?.subscriptionId == null
     ? {}
     : { subscription: event.checkoutSession.subscriptionId }),
@@ -477,15 +488,15 @@ const outOfStockFields = (shipping: OrderShipping | null): CheckoutOrderFulfilme
 
 type CheckoutCompletionDeps = StripeWebhookDeps & Pick<PaymentTransactionDeps, 'orderRefundJobs' | 'orderStaffRefunds' | 'externalRefundReviewReaders'>;
 
-const outOfStockProductIds = async (
+const lockStockAndFindShortProductIds = async (
   tenant: Tenant,
   event: PaymentWebhookEvent,
-  input: { checkoutSession: string; checkoutSnapshotId: string | null; items: readonly StockQuantity[] },
+  input: { checkoutSession: string; checkoutSnapshotId: string | null; items: readonly StockQuantity[]; recurring: boolean },
   deps: CheckoutCompletionDeps,
 ): Promise<string[] | 'already_cancelled'> => {
   if (event.mode === 'test' || deps.stock === undefined) return [];
   const checked = await deps.stock.lockForCommit(tenant.id, { checkoutSnapshotId: input.checkoutSnapshotId, items: input.items });
-  if (checked.trackedProductIds.length === 0) return [];
+  if (input.recurring || checked.trackedProductIds.length === 0) return [];
   const existing = await deps.paymentRefunds.findOrderByProviderObjectIds(tenant.id, { checkoutSession: input.checkoutSession });
   if (existing?.cancelReason != null) return 'already_cancelled';
   return existing === null ? checked.shortProductIds : [];
@@ -494,14 +505,15 @@ const outOfStockProductIds = async (
 const enqueueSoldOutRefundEmail = async (
   tenant: Tenant,
   order: Order,
-  input: { buyerEmail: string; buyerLanguage: string | null; productTitles: string[]; tenantOrigin: string; now: string },
+  input: { buyerEmail: string; buyerLanguage: string | null; productTitles: string[]; now: string },
   deps: CheckoutCompletionDeps,
 ): Promise<Result<unknown, AppError>> => {
   const [member, settings] = await Promise.all([
     deps.members.findById(tenant.id, order.memberId),
     deps.tenants.findSettings(tenant.id),
   ]);
-  const shopUrl = `${input.tenantOrigin}/`;
+  const shopUrl = await surfaceUrl(tenant, 'storefront', '/', deps.surfaceOrigins);
+  const memberUrl = await surfaceUrl(tenant, 'member', '/', deps.surfaceOrigins);
   return deps.emailOutbox.enqueue({
     id: `order-sold-out-refund:${tenant.id}:${order.id}`,
     tenantId: tenant.id,
@@ -516,7 +528,7 @@ const enqueueSoldOutRefundEmail = async (
       currency: order.currency,
       productTitles: input.productTitles,
       shopUrl,
-      ...(settings === null ? {} : { branding: emailBrandingFrom(settings, shopUrl) }),
+      ...(settings === null ? {} : { branding: emailBrandingFrom(settings, memberUrl) }),
     },
     now: input.now,
     onConflict: 'keep-existing',
@@ -535,9 +547,8 @@ const recordOutOfStockCancellation = async (
   deps.logger.warn(`[stock] out of stock tenant=${tenant.id} order=${order.id} products=${input.shortProductIds.join(',')} refund=${job === null ? 'none' : job.idempotencyKey}`);
   const recipients = deps.tenantAccess === undefined ? [] : await tenantStaffRecipients(tenant.id, { tenants: deps.tenants, tenantAccess: deps.tenantAccess });
   const productTitles = await Promise.all(input.shortProductIds.map(async (productId) => (await deps.products.findById(tenant.id, productId))?.title ?? productId));
-  const tenantOrigin = await resolveTenantOrigin(tenant, deps);
-  const orderUrl = `${tenantOrigin}/panel/sales/${encodeURIComponent(order.id)}`;
-  const buyerQueued = await enqueueSoldOutRefundEmail(tenant, order, { ...input, productTitles, tenantOrigin, now }, deps);
+  const orderUrl = await surfaceUrl(tenant, 'studio', `/panel/sales/${encodeURIComponent(order.id)}`, deps.surfaceOrigins);
+  const buyerQueued = await enqueueSoldOutRefundEmail(tenant, order, { ...input, productTitles, now }, deps);
   if (!buyerQueued.ok) return buyerQueued;
   for (const recipient of recipients) {
     const queued = await deps.emailOutbox.enqueue({
@@ -628,6 +639,32 @@ const applyCheckoutCompleted = async (
       ? nextPeriodEnd(deps.clock.nowIso(), price.interval ?? 'month')
       : null;
   const couponContext = event.mode === 'test' ? null : await couponPaymentContext(tenant, event, deps);
+  const amountCents = event.checkoutSession.amountTotalCents ?? couponContext?.session.finalCents ??
+    (snapshot === null ? price?.amountCents : snapshot.lines.reduce((sum, line) => sum + line.grossCents, 0) - (event.checkoutSession.discountTotalCents ?? 0));
+  if (amountCents === undefined) return err(validation('Checkout total is missing'));
+  const paymentFree = amountCents === 0 || event.checkoutSession.paymentStatus === 'no_payment_required';
+  const lines = snapshot === null ? [{
+    productId: metadata.productId,
+    ...(price === null ? {} : { priceId: price.id }),
+    grossCents: couponContext?.session.originalCents ?? event.checkoutSession.discountTotalCents ?? 0,
+  }] : productLines(snapshot.lines).map((line, _index, all) =>
+    line.priceId === undefined && all.length === 1 && price !== null ? { ...line, priceId: price.id } : line);
+  if (paymentFree || snapshot !== null) {
+    if (paymentFree && amountCents !== 0) return err(validation('A payment-free checkout must have a zero total'));
+    const currency = snapshot?.currency ?? price?.currency ?? couponContext?.session.currency ?? (await deps.products.findById(tenant.id, metadata.productId))?.currency ?? '';
+    const evidence = await verifyCheckoutPriceEvidence(tenant.id, lines, currency, deps.prices, {
+      acceptReplacedPrice: provider === 'stripe', ...(snapshot === null ? {} : { capturedAt: snapshot.createdAt }),
+    });
+    if (!evidence.ok) return evidence;
+    if (paymentFree) {
+      const grossCents = lines.reduce((sum, line) => sum + line.grossCents, 0);
+      if (grossCents > 0 && (couponContext === null || couponContext.session.finalCents !== 0 ||
+        couponContext.session.originalCents !== grossCents || couponContext.session.discountCents !== grossCents ||
+        event.checkoutSession.discountTotalCents !== grossCents || !await couponStillAttributable(tenant, couponContext, snapshot, deps, grossCents))) {
+        return err(validation('A payment-free checkout requires a full validated discount or zero configured prices'));
+      }
+    }
+  }
   const choice = await checkoutInvoiceChoice(tenant.id, event, deps);
   const { billing } = choice;
   const invoiceRequestedField = choice.invoiceRequested === null ? {} : { invoiceRequested: choice.invoiceRequested };
@@ -646,15 +683,15 @@ const applyCheckoutCompleted = async (
   });
   if (event.mode === 'test' && completedTestOrder === null) return ignorePaymentMode(tenant, event, deps, 'no pending test checkout');
   const stockItems = snapshot === null ? [{ productId: metadata.productId, quantity: 1 }] : stockQuantitiesFromLines(snapshot.lines);
-  const shortProductIds = price?.kind === 'recurring' ? [] : await outOfStockProductIds(tenant, event, {
-    checkoutSession: event.objectId, checkoutSnapshotId: snapshot?.id ?? null, items: stockItems,
+  const shortProductIds = await lockStockAndFindShortProductIds(tenant, event, {
+    checkoutSession: event.objectId, checkoutSnapshotId: snapshot?.id ?? null, items: stockItems, recurring: price?.kind === 'recurring',
   }, deps);
   if (shortProductIds === 'already_cancelled') return ok({ processed: false, consumed: true });
   const outOfStock = shortProductIds.length > 0;
   const memberName = metadata.directCheckout === true ? event.checkoutSession.customerName ?? null : null;
   let memberId: string;
   if (outOfStock) {
-    const member = await ensureMember(tenant.id, email, deps, memberName);
+    const member = await ensureMember(tenant.id, email, deps, memberName, { requireExisting: event.mode === 'test' });
     if (!member.ok) return member;
     memberId = member.value.id;
   } else {
@@ -715,12 +752,7 @@ const applyCheckoutCompleted = async (
         priceId: price?.id ?? null,
         kind: price?.kind ?? 'one_time',
         status: 'paid',
-        amountCents:
-          event.checkoutSession.amountTotalCents ??
-          couponContext?.session.finalCents ??
-          price?.amountCents ??
-          product?.priceCents ??
-          0,
+        amountCents,
         currency:
           snapshot?.currency ??
           couponContext?.session.currency ??
@@ -817,19 +849,46 @@ const applyCheckoutCompleted = async (
   return ok({ processed: true, paidOrder, ...newPaidOrderField, emailsQueued });
 };
 
+const attachMissingPaymentReferences = async (
+  tenantId: string,
+  order: Order,
+  payment: { chargeId?: string | null; paymentIntentId?: string | null },
+  deps: StripeWebhookDeps,
+): Promise<void> => {
+  const stored = order.providerObjectIds;
+  const missing = {
+    ...(payment.paymentIntentId == null || stored['paymentIntent'] !== undefined ? {} : { paymentIntent: payment.paymentIntentId }),
+    ...(payment.chargeId == null || stored['charge'] !== undefined ? {} : { charge: payment.chargeId }),
+  };
+  if (Object.keys(missing).length > 0) await deps.paymentRefunds.attachPaymentReferences(tenantId, order.id, missing);
+};
+
+const settleFailedInvoiceOrder = (
+  order: Order,
+  invoice: NonNullable<PaymentWebhookEvent['invoice']>,
+  deps: StripeWebhookDeps,
+) => async (tenantId: string, settlement: OrderSettlement): Promise<Order> => await deps.paymentRefunds.markOrderPaid(tenantId, order.id, {
+  ...(invoice.paymentIntentId == null ? {} : { paymentIntent: invoice.paymentIntentId }),
+  ...(invoice.chargeId == null ? {} : { charge: invoice.chargeId }),
+}, deps.clock.nowIso(), settlement) ?? order;
+
+const INVOICE_PAID_ORDER_STATUSES: readonly Order['status'][] = ['paid', 'partially_refunded', 'refunded'];
+
 const applyInvoiceEvent = async (
   tenant: Tenant,
   event: PaymentWebhookEvent,
   deps: StripeWebhookDeps,
 ): Promise<Result<EventApplication, AppError>> => {
-  const providerSubscriptionId = event.invoice?.subscriptionId ?? null;
-  if (!providerSubscriptionId || !event.objectId) return ok({ processed: false });
+  const invoice = event.invoice;
+  const providerSubscriptionId = invoice?.subscriptionId ?? null;
+  if (!invoice || !providerSubscriptionId || !event.objectId) return ok({ processed: false });
   const subscription = await deps.subscriptions.findByProviderSubscriptionId(
     tenant.id,
     providerSubscriptionId,
   );
   if (!subscription) return ok({ processed: false });
   if (subscription.mode !== (event.mode ?? 'live')) return ignorePaymentMode(tenant, event, deps, 'subscription mode mismatch');
+  if (event.invoiceUnparseable === true) return err(internal('Stripe invoice could not be parsed'));
 
   const cycle = {
     subscription,
@@ -854,14 +913,46 @@ const applyInvoiceEvent = async (
       providerSubscriptionId,
     );
     if (previousOrder !== null && previousOrder.mode !== subscription.mode) return ignorePaymentMode(tenant, event, deps, 'invoice order mode mismatch');
+    if (existingOrder !== null) await attachMissingPaymentReferences(tenant.id, existingOrder, invoice, deps);
+    const failedOrder = existingOrder?.status === 'failed' ? existingOrder : null;
+    const snapshotOrder = failedOrder === null
+      ? previousOrder
+      : await deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId, undefined, event.objectId);
+    const billing = snapshotOrder?.billing ?? null;
+    const invoiceRequested = snapshotOrder?.invoiceRequested ?? null;
+    if (invoice.renewsSubscription === false) {
+      const settlement: OrderSettlement = {
+        amountCents: invoice.amountCents ?? 0,
+        currency: invoice.currency?.toUpperCase() ?? snapshotOrder?.currency ?? 'PLN',
+        couponId: null,
+        discountCents: 0,
+        billing,
+        invoiceRequested,
+      };
+      if (existingOrder === null) await appendOrder(tenant.id, {
+        mode: subscription.mode, memberId: subscription.memberId, productId: subscription.productId,
+        priceId: subscription.priceId, kind: 'recurring', status: 'paid', provider: subscription.provider,
+        providerObjectIds: cycle.providerObjectIds, ...settlement,
+      }, deps);
+      if (failedOrder !== null) {
+        await settleFailedInvoiceOrder(failedOrder, invoice, deps)(tenant.id, settlement);
+        if (subscription.status === 'past_due') {
+          const otherInvoiceFailed = await deps.paymentRefunds.hasOtherFailedSubscriptionInvoice(tenant.id, providerSubscriptionId, subscription.mode, event.objectId);
+          if (!otherInvoiceFailed) await restoreSubscriptionAfterPayment(tenant.id, subscription, deps);
+        }
+      }
+      return ok({ processed: true });
+    }
     const renewed = await renewSubscriptionPeriod(
       tenant.id,
       {
         ...cycle,
-        ...(existingOrder === null ? {} : { paidOrder: existingOrder }),
-        billing: previousOrder?.billing ?? null,
-        invoiceRequested: previousOrder?.invoiceRequested ?? null,
-        ...(event.invoice?.periodEnd == null ? {} : { periodEnd: event.invoice.periodEnd }),
+        ...(failedOrder !== null
+          ? { settleFailedOrder: settleFailedInvoiceOrder(failedOrder, invoice, deps) }
+          : existingOrder === null ? {} : { paidOrder: existingOrder }),
+        billing,
+        invoiceRequested,
+        ...(invoice.periodEnd == null ? {} : { periodEnd: invoice.periodEnd }),
       },
       deps,
     );
@@ -903,8 +994,10 @@ const applyInvoiceEvent = async (
     }
   } else {
     if (subscription.status === 'canceled') return ok({ processed: true });
+    const invoiceOrder = await deps.paymentRefunds.findOrderByProviderObjectIds(tenant.id, { invoice: event.objectId });
+    if (invoiceOrder !== null && INVOICE_PAID_ORDER_STATUSES.includes(invoiceOrder.status)) return ok({ processed: true });
     const previousOrder = await deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId, subscription.mode);
-    await failSubscriptionPayment(tenant.id, { ...cycle, invoiceRequested: previousOrder?.invoiceRequested ?? null }, deps);
+    await failSubscriptionPayment(tenant.id, { ...cycle, billing: previousOrder?.billing ?? null, invoiceRequested: previousOrder?.invoiceRequested ?? null }, deps);
     const notified = await enqueueSubscriptionNotice(
       tenant,
       subscription,
@@ -918,6 +1011,34 @@ const applyInvoiceEvent = async (
   return ok({ processed: true });
 };
 
+const subscriptionRetainsAccess = async (
+  tenant: Tenant,
+  order: Order,
+  productId: string,
+  remainingOrders: readonly Order[],
+  deps: StripeWebhookDeps,
+): Promise<boolean> => {
+  const providerSubscriptionIds = new Set(
+    remainingOrders
+      .filter((candidate) => candidate.mode === order.mode)
+      .map((candidate) => candidate.providerObjectIds['subscription'])
+      .filter((id): id is string => id !== undefined),
+  );
+  for (const providerSubscriptionId of providerSubscriptionIds) {
+    const [latest, subscription] = await Promise.all([
+      deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId),
+      deps.subscriptions.findByProviderSubscriptionId(tenant.id, providerSubscriptionId),
+    ]);
+    if (
+      latest !== null && latest.mode === order.mode && subscription?.mode === order.mode &&
+      ACCESS_RETAINING_ORDER_STATUSES.includes(latest.status) &&
+      subscription?.productId === productId &&
+      subscription.currentPeriodEnd >= deps.clock.nowIso()
+    ) return true;
+  }
+  return false;
+};
+
 const revokeRefundedAccess = async (tenant: Tenant, order: Order, deps: StripeWebhookDeps): Promise<void> => {
   const refundedProductIds = order.lines === undefined ? [order.productId] : productLines(order.lines).filter((line) => line.productType !== 'physical').map((line) => line.productId);
   for (const productId of refundedProductIds) {
@@ -926,34 +1047,19 @@ const revokeRefundedAccess = async (tenant: Tenant, order: Order, deps: StripeWe
       order.memberId,
       productId,
     );
-    let remainingAccess = remainingOrders.some((candidate) => candidate.mode === order.mode && candidate.kind === 'one_time');
-    if (!remainingAccess) {
-      const providerSubscriptionIds = new Set(
-        remainingOrders
-          .filter((candidate) => candidate.mode === order.mode)
-          .map((candidate) => candidate.providerObjectIds['subscription'])
-          .filter((id): id is string => id !== undefined),
-      );
-      for (const providerSubscriptionId of providerSubscriptionIds) {
-        const [latest, subscription] = await Promise.all([
-          deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId),
-          deps.subscriptions.findByProviderSubscriptionId(tenant.id, providerSubscriptionId),
-        ]);
-        if (
-          latest !== null && latest.mode === order.mode && subscription?.mode === order.mode &&
-          ACCESS_RETAINING_ORDER_STATUSES.includes(latest.status) &&
-          subscription?.productId === productId &&
-          subscription.currentPeriodEnd >= deps.clock.nowIso()
-        ) {
-          remainingAccess = true;
-          break;
-        }
-      }
-    }
-    if (!remainingAccess) {
-      const grant = await deps.grants.findGrant(tenant.id, order.memberId, productId, order.mode);
-      if (grant) await deps.grants.revokeGrant(tenant.id, grant.id, deps.clock.nowIso());
-    }
+    const paidOnce = remainingOrders.filter((candidate) => candidate.mode === order.mode && candidate.kind === 'one_time').length;
+    const funded = paidOnce + (await subscriptionRetainsAccess(tenant, order, productId, remainingOrders, deps) ? 1 : 0);
+    const at = deps.clock.nowIso();
+    const grant = await deps.grants.findGrant(tenant.id, order.memberId, productId, order.mode);
+    const ownAccess = grant !== null && (grant.expiresAt === null || grant.expiresAt > at) ? 1 : 0;
+    if (funded === 0 && grant !== null) await deps.grants.revokeGrant(tenant.id, grant.id, at);
+    await deps.paymentRefunds.revokeTransferredAccess(tenant.id, {
+      originMemberId: order.memberId,
+      productId,
+      mode: order.mode,
+      at,
+      keep: Math.max(0, funded - ownAccess),
+    });
   }
 };
 
@@ -982,8 +1088,8 @@ const queueExternalRefundStockReview = async (
     deps.logger.warn(`[order-refund] external refund review has no recipient tenant=${tenant.id} order=${order.id} event=${webhookLogIdentifier(eventId)}`);
     return ok(false);
   }
-  const origin = await resolveTenantOrigin(tenant, { ...deps, tenantDomains: readers.tenantDomains });
-  const orderUrl = `${origin}/panel/sales/${encodeURIComponent(order.id)}`;
+  const origins = surfaceOriginsReadingFrom(deps.surfaceOrigins, deps.externalRefundReviewReaders);
+  const orderUrl = await surfaceUrl(tenant, 'studio', `/panel/sales/${encodeURIComponent(order.id)}`, origins);
   const now = deps.clock.nowIso();
   for (const recipient of recipients) {
     const queued = await deps.emailOutbox.enqueue({
@@ -1142,12 +1248,9 @@ const applySubscriptionEvent = async (
   }
 
   const canceled = deleted || event.subscription?.status === 'canceled';
-  const periodEnd = event.subscription?.currentPeriodEnd ?? subscription.currentPeriodEnd;
+  const periodEnd = paidPeriodEnd(subscription, event.subscription?.currentPeriodEnd ?? null);
   const endedAt = event.subscription?.endedAt ?? null;
   const paidThrough = canceled && endedAt !== null && endedAt < periodEnd ? endedAt : periodEnd;
-  const grantBefore = deleted
-    ? await deps.grants.findGrant(tenant.id, subscription.memberId, subscription.productId, subscription.mode)
-    : null;
   const updated = await updateSubscriptionFromProvider(
     tenant.id,
     {
@@ -1162,12 +1265,14 @@ const applySubscriptionEvent = async (
     deps,
   );
   const accessEndsAt = await syncGrantToSubscription(tenant.id, updated, paidThrough, deps);
-  if (deleted && (grantBefore === null || grantBefore.expiresAt !== null)) {
+  if (!deleted) return ok({ processed: true });
+  const grant = await deps.grants.findGrant(tenant.id, subscription.memberId, subscription.productId, subscription.mode);
+  if (grant === null || grant.expiresAt !== null) {
     const notified = await enqueueSubscriptionNotice(
       tenant,
       updated,
       'subscription-ended',
-      accessEndsAt ?? grantBefore?.expiresAt ?? paidThrough,
+      accessEndsAt ?? grant?.expiresAt ?? paidThrough,
       deps,
     );
     if (!notified.ok) return notified;
@@ -1253,7 +1358,7 @@ const processCheckoutConsent = async (
         capture: {
           termsAccepted: true, termsUrl: direct.metadata.termsUrl, privacyUrl: direct.metadata.privacyUrl,
           selectedDefinitionIds: [], attachedDefinitionIds: [], collectedAt: deps.clock.nowIso(),
-          confirmationBaseUrl: await resolveTenantOrigin(tenant, deps),
+          confirmationBaseUrl: await resolveSurfaceOrigin(tenant, 'member', deps.surfaceOrigins),
           ...(direct.billing == null ? {} : { billing: direct.billing }),
         },
       });
@@ -1363,12 +1468,13 @@ export const validateStripeInvoiceTenant = async (
   tenantId: string,
   event: PaymentWebhookEvent,
   deps: Pick<StripeWebhookDeps, 'subscriptions' | 'paymentRefunds' | 'stripeWebhookOwnership'>,
-): Promise<Result<'owned' | 'unknown' | 'foreign' | 'conflict', AppError>> => {
+): Promise<Result<'owned' | 'unknown' | 'foreign' | 'conflict' | 'other-mode', AppError>> => {
   const ownership = await validateStoredStripeWebhookTenant(tenantId, event, deps);
   if (ownership !== 'owned') return ok(ownership);
   const subscriptionId = event.invoice?.subscriptionId;
   const subscription = subscriptionId == null ? null :
     await deps.subscriptions.findByProviderSubscriptionId(tenantId, subscriptionId);
+  if (subscription !== null && subscription.mode !== (event.mode ?? 'live')) return ok('other-mode');
   const order = subscription !== null || event.objectId === null ? null :
     await deps.paymentRefunds.findOrderByProviderObjectIds(tenantId, { invoice: event.objectId }, event.mode ?? 'live');
   return ok(subscription !== null || order !== null ? 'owned' : 'unknown');
@@ -1386,7 +1492,7 @@ export const validateStoredStripeWebhookTenant = async (
   const invoice = event.checkoutSession?.invoiceId ?? event.adjustment?.invoiceId ??
     (event.type.startsWith('invoice.') ? event.objectId : null);
   const paymentIntent = event.checkoutSession?.paymentIntentId ?? event.invoice?.paymentIntentId ?? event.adjustment?.paymentIntentId;
-  const charge = event.invoice?.chargeId ?? event.adjustment?.chargeId;
+  const charge = event.checkoutSession?.chargeId ?? event.invoice?.chargeId ?? event.adjustment?.chargeId;
   const foreign = await deps.stripeWebhookOwnership.hasForeignOwner(tenantId, {
     ...(event.customerId == null ? {} : { customer: event.customerId }),
     ...(subscription == null ? {} : { subscription }),
@@ -1461,6 +1567,8 @@ export const fulfillStripeWebhook = async (
   if (!('claim' in prepared.value)) return ok(prepared.value);
   const { claim: claimed, workerId } = prepared.value;
 
+  const closedFreeCheckout = async (transaction: PaymentTransactionDeps): Promise<boolean> =>
+    await transaction.freeCheckoutFulfilments.lockStatus(tenant.id, receivedEventId) === 'failed';
   const recheckApplication = async (
     operation: (transaction: PaymentTransactionDeps) => Promise<Result<EventApplication, AppError>>,
   ): Promise<StripeWebhookSourceDecision<Result<EventApplication, AppError>>> => admission === undefined
@@ -1470,6 +1578,7 @@ export const fulfillStripeWebhook = async (
     onConsumed?.();
     if (!CHECKOUT_SESSION_EVENT_TYPES.has(event.type)) return ok({ processed: false });
     const retry = await recheckApplication(async (transaction) => {
+      if (await closedFreeCheckout(transaction)) return err(appError('conflict', FREE_CHECKOUT_FULFILMENT_CLOSED));
       const job = await transaction.checkoutConsentJobs.lockPending(tenant.id, event.objectId ?? '');
       if (job === null) return ok({ processed: false });
       const consent = await processCheckoutConsent(tenant, {
@@ -1481,7 +1590,9 @@ export const fulfillStripeWebhook = async (
             memberEmail: job.email, language: null, checkoutConsentCaptureId: job.captureId,
           },
         },
-      }, { id: job.orderId, productId: job.productId }, { ...deps, ...transaction.webhookReads }, transaction);
+      }, { id: job.orderId, productId: job.productId }, {
+        ...deps, ...transaction.webhookReads, surfaceOrigins: surfaceOriginsReadingFrom(deps.surfaceOrigins, transaction.webhookReads),
+      }, transaction);
       if (!consent.ok) return consent;
       if (consent.value.pendingConsent === null) {
         await transaction.checkoutConsentJobs.complete(tenant.id, job.checkoutSessionId, deps.clock.nowIso());
@@ -1498,12 +1609,16 @@ export const fulfillStripeWebhook = async (
     return ok({ processed: retried.value.processed });
   }
   if (claimed === 'in_progress') {
-    return err(appError('conflict', 'Payment event is being processed'));
+    return err(appError('conflict', PAYMENT_EVENT_IN_PROGRESS));
   }
 
   const applyEvent = (settledCancellation?: PaymentAdjustmentCancellation) =>
     async (transactionDeps: PaymentTransactionDeps) => {
-      const branchDeps = { ...deps, ...transactionDeps.webhookReads, ...transactionDeps };
+      if (await closedFreeCheckout(transactionDeps)) return err(appError('conflict', FREE_CHECKOUT_FULFILMENT_CLOSED));
+      const branchDeps = {
+        ...deps, ...transactionDeps.webhookReads, ...transactionDeps,
+        surfaceOrigins: surfaceOriginsReadingFrom(deps.surfaceOrigins, transactionDeps.webhookReads),
+      };
       if (event.mode === 'test' && event.checkoutSession !== null && event.objectId !== null
         && await transactionDeps.purchaseSmoke?.hasCheckout(tenant.id, event.objectId)
         && (event.checkoutSession.email ?? event.checkoutSession.metadata.memberEmail) !== SMOKE_TENANT_MEMBER_EMAIL) {

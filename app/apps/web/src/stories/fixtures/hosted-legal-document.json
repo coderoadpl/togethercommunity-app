@@ -22,6 +22,7 @@
       "bunnyStreamLibraryId": null,
       "checkoutAppearance": null,
       "checkoutReturnOrigins": [],
+      "crossBorderVat": null,
       "defaultHomeSpaceId": null,
       "defaultLanguage": "en",
       "directMessagesEnabled": true,
@@ -70,7 +71,7 @@
   "slug": "privacy-policy",
   "title": "Privacy policy",
   "version": {
-    "publishedAt": "2026-06-01 12:00:00+00",
+    "publishedAt": "2026-06-01T12:00:00.000Z",
     "version": 1
   }
 }

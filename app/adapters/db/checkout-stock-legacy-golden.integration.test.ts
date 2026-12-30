@@ -181,6 +181,7 @@ describe('legacy checkout stock on Postgres', () => {
               netCents: 2000,
               vatCents: 100,
               productId: 'printed-1',
+              priceId: 'price-printed-1',
               grossCents: 2100,
               issuedCount: 0,
               productType: 'physical',

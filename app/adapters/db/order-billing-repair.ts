@@ -311,7 +311,7 @@ export const applyOrderBillingRepair = async (
     await options.saveRestorePoint(planned.changes.map(({ id, before, after }) => ({ id, before, after })));
     for (const change of planned.changes) await writeOrder(tx, tenantId, change);
     return planned.report;
-  });
+  }, { isolationLevel: 'read committed' });
   return { applied };
 };
 
@@ -360,4 +360,4 @@ export const restoreOrderBillingRepair = async (db: Db, tenantId: string, entrie
       changedSinceApply: report(lists.changedSinceApply),
       missing: report(lists.missing),
     };
-  });
+  }, { isolationLevel: 'read committed' });

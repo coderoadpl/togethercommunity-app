@@ -235,6 +235,77 @@ describe('tenant redirect repository', () => {
     });
   });
 
+  it('reads a directly written target path as a path and skips one that is not a local path', async () => {
+    const repository = createTenantRedirectRepository(db);
+    const readBack = async (targetPath: string) => {
+      await db.insert(tenantRedirects).values({
+        ...mutation({ id: 'redirect-direct', fromPath: '/direct' }).resource,
+        targetPath,
+      });
+      const redirect = await repository.findByFromPath(TENANT_ID, '/direct');
+      await db.delete(tenantRedirects).where(eq(tenantRedirects.id, 'redirect-direct'));
+      return redirect?.targetPath ?? null;
+    };
+
+    expect(await readBack('/a\r\nb c')).toBe('/a%0D%0Ab%20c');
+    expect(await readBack('/\n/other.example')).toBe('/%0A/other.example');
+    expect(await readBack('/a?x=1#y')).toBe('/a%3Fx=1%23y');
+    for (const notLocal of ['', 'relative', '//other.example/x', 'https://example.org/x']) {
+      expect(await readBack(notLocal)).toBeNull();
+    }
+  });
+
+  it('lists the other redirects when a directly written row cannot be shown', async () => {
+    const repository = createTenantRedirectRepository(db);
+    const search = '/unlistable';
+    expect(await repository.create(TENANT_ID, mutation({ id: 'redirect-listable', fromPath: `${search}/a` }).resource))
+      .toBe('saved');
+
+    for (const unusable of [
+      { targetPath: '' },
+      { targetPath: 'relative' },
+      { targetPath: '//other.example/x' },
+      { targetPath: 'https://example.org/x' },
+      { targetPath: `/${' '.repeat(700)}` },
+      { targetAnchor: 'Not An Anchor' },
+      { fromPath: `${search}/b c` },
+    ]) {
+      await db.insert(tenantRedirects).values({
+        ...mutation({ id: 'redirect-unlistable', fromPath: `${search}/b` }).resource,
+        ...unusable,
+      });
+      const page = await repository.listPage(TENANT_ID, { limit: 50, offset: 0, search });
+      await db.delete(tenantRedirects).where(eq(tenantRedirects.id, 'redirect-unlistable'));
+      expect(page.redirects.map((entry) => entry.id)).toEqual(['redirect-listable']);
+      expect(page.total).toBe(2);
+    }
+    await db.delete(tenantRedirects).where(eq(tenantRedirects.id, 'redirect-listable'));
+  });
+
+  it('finds a directly written target path by the form the list shows', async () => {
+    const repository = createTenantRedirectRepository(db);
+    const everyEncodedCharacter = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code))
+      .filter((character) => /[\s?#]/u.test(character));
+    const findIds = async (search: string) =>
+      (await repository.listPage(TENANT_ID, { limit: 50, offset: 0, search })).redirects.map((entry) => entry.id);
+
+    for (const targetPath of [
+      '/direct-target/a b%20c',
+      `/direct-target/${everyEncodedCharacter.join('-')}`,
+    ]) {
+      await db.insert(tenantRedirects).values({
+        ...mutation({ id: 'redirect-shown', fromPath: '/shown' }).resource,
+        targetPath,
+      });
+      const shown = (await repository.findById(TENANT_ID, 'redirect-shown'))?.targetPath ?? '';
+      expect(shown).not.toBe(targetPath);
+      expect(await findIds(shown)).toEqual(['redirect-shown']);
+      expect(await findIds(targetPath)).toEqual(['redirect-shown']);
+      expect(await findIds(shown.replaceAll('%20', '_20'))).toEqual([]);
+      await db.delete(tenantRedirects).where(eq(tenantRedirects.id, 'redirect-shown'));
+    }
+  });
+
   it('refuses to let an import update a manual row', async () => {
     const repository = createTenantRedirectRepository(db);
     const manual = {

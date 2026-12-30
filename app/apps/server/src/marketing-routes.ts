@@ -24,6 +24,7 @@ import {
   marketingSuppressionApiSchema,
   marketingSuppressionQuerySchema,
   normalizeEmail,
+  notFound,
   ok,
   snsWebhookMessageType,
   scrubErasedEmailEvent,
@@ -44,7 +45,6 @@ import {
 import {
   addManualSuppression,
   authenticateApiKey,
-  authLinkBaseUrl,
   authorizeTenant,
   claimIdempotencyKey,
   completeIdempotentRequest,
@@ -57,8 +57,8 @@ import {
   sendM2mTransactionalMessage,
   enqueueMarketingMessages,
   getM2mTransactionalMessage,
-  createTenantOriginResolver,
-  resolveTenantOrigin,
+  createSurfaceLinkResolver,
+  marketingConfirmationBaseUrl,
   unsubscribeAllMarketing,
   unsubscribeOneClick,
   type Ctx,
@@ -131,7 +131,7 @@ export const authenticateMarketingApiKey = async (
 };
 
 const sendDeps = (deps: AppDeps, marketing: MarketingAppDeps) => {
-  const resolveOrigin = createTenantOriginResolver(deps);
+  const surfaceLink = createSurfaceLinkResolver(deps.tenants, deps.surfaceOrigins);
   return {
     htmlToText: marketing.htmlToText,
     delivery: marketing.delivery,
@@ -155,7 +155,7 @@ const sendDeps = (deps: AppDeps, marketing: MarketingAppDeps) => {
     ids: deps.ids,
     tokens: { nextToken: () => randomBytes(24).toString('base64url') },
     clock: deps.clock,
-    unsubscribeBaseUrl: async (tenantId: string) => `${await resolveOrigin(tenantId)}/u`,
+    unsubscribeBaseUrl: async (tenantId: string) => `${await surfaceLink(tenantId, 'member')}/u`,
   };
 };
 
@@ -292,6 +292,13 @@ export const registerAuthenticatedMarketingRoutes = (app: Hono<Vars>, deps: AppD
       }
       templates.set(message.templateId, template);
     }
+    for (const definitionId of new Set(parsed.data.messages.map((message) => message.consentDefinitionId))) {
+      const definition = await marketingResult.value.definitions.findById(authenticated.value.tenant.id, definitionId);
+      if (definition === null) {
+        if (idempotencyKey !== undefined) await completeIdempotentRequest(authenticated.value.ctx, { key: idempotencyKey, status: 404 }, { repository: marketingResult.value.idempotency });
+        return response(err(notFound('Consent definition was not found')));
+      }
+    }
     const campaignIds = new Map<string, string>();
     const existingCampaigns = await marketingResult.value.campaigns.list(authenticated.value.tenant.id);
     for (const message of parsed.data.messages) {
@@ -370,7 +377,7 @@ export const registerAuthenticatedMarketingRoutes = (app: Hono<Vars>, deps: AppD
     return response(await recordMarketingConsent(authenticated.value.ctx, {
       email, memberId, definitionId, source,
       evidence: { collectedAt, proofRef, ...(ip === undefined ? {} : { ip }), ...(userAgent === undefined ? {} : { userAgent }) },
-      confirmationBaseUrl: `${await resolveTenantOrigin(authenticated.value.tenant, deps)}/marketing/confirm`,
+      confirmationBaseUrl: await marketingConfirmationBaseUrl(authenticated.value.tenant, deps.surfaceOrigins),
     }, {
       definitions: marketing.value.definitions, consents: marketing.value.marketingConsents,
       confirmations: marketing.value.confirmations, members: deps.members, tenants: deps.tenants,
@@ -569,6 +576,11 @@ const snsDeliveryRecorder = (deps: AppDeps, marketing: MarketingAppDeps, c: Cont
     });
   };
 
+const FORM_MEDIA_TYPES = new Set(['application/x-www-form-urlencoded', 'multipart/form-data']);
+
+export const isFormContentType = (contentType: string | undefined): boolean =>
+  FORM_MEDIA_TYPES.has((contentType ?? '').split(';')[0]?.trim().toLowerCase() ?? '');
+
 export const registerPublicMarketingRoutes = (app: Hono<Vars>, deps: AppDeps): void => {
   app.post('/api/webhooks/ses/:webhookToken', async (c) => {
     const marketing = requireMarketing(deps);
@@ -593,7 +605,7 @@ export const registerPublicMarketingRoutes = (app: Hono<Vars>, deps: AppDeps): v
       await recordDelivery({
         tenantId: settings.tenantId, outcome: 'signature_failed', errorMessage: verified.error.message,
       });
-      return response(verified);
+      return response(err(appError(verified.error.code, 'SNS message refused')));
     }
     if (verified.value.topicArn !== settings.snsTopicArn) {
       logSnsDelivery(deps, {
@@ -689,7 +701,9 @@ export const registerPublicMarketingRoutes = (app: Hono<Vars>, deps: AppDeps): v
     const resolved = await resolveTenant(c.req.header('host') ?? '', c.req.header(TENANT_HEADER) ?? null, deps);
     if (!resolved.ok || resolved.value === null) return response(resolved.ok ? err(tenantNotFound()) : resolved);
     const token = c.req.param('token');
-    const form = await c.req.formData();
+    if (!isFormContentType(c.req.header('content-type'))) return c.body(null, 415);
+    const form = await c.req.formData().catch(() => null);
+    if (form === null) return tokenFailurePage(c, resolved.value.tenant, token, validation('Malformed preferences form'));
     const selectedDefinitionIds = form.getAll('consent').filter((value): value is string => typeof value === 'string');
     const presentDefinitionIds = form.getAll('present-consent').filter((value): value is string => typeof value === 'string');
     const result = await saveMarketingConsentPreferences(tokenCtx(resolved.value.tenant), {
@@ -701,7 +715,7 @@ export const registerPublicMarketingRoutes = (app: Hono<Vars>, deps: AppDeps): v
         proofRef: `preference:${token}`,
         ...(c.req.header('user-agent') === undefined ? {} : { userAgent: c.req.header('user-agent') }),
       },
-      confirmationBaseUrl: `${await authLinkBaseUrl(resolved.value, deps)}/marketing/confirm`,
+      confirmationBaseUrl: await marketingConfirmationBaseUrl(resolved.value.tenant, deps.surfaceOrigins),
     }, {
       ...unsubscribeDeps(deps, marketing.value),
       confirmations: marketing.value.confirmations,

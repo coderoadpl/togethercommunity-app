@@ -11,7 +11,7 @@ the named staging environment.
 Magic-link exposure fails closed at boot. `AUTH_DEV_EXPOSE_MAGIC_LINKS` defaults
 to `false` (`envSchema` in `apps/server/src/env.ts`), and every environment
 except local development rejects `true`. Local development means `NODE_ENV`
-other than `production` with `APP_ENV` unset or `development`
+other than `production` with `APP_ENV` unset, empty or `development`
 (`isLocalDevelopmentEnvironment` in `apps/server/src/env.ts`), so staging and
 preview refuse to boot with the flag on. In local development the auth adapter
 writes issued links to `dev_magic_links` (`adapters/auth/create-auth.ts`), the
@@ -91,8 +91,23 @@ applied through the operator's deployment configuration.
 
 Open **Integrations → Payments** and save an `rk_live_…` restricted key with write
 access to Checkout Sessions, Coupons, Promotion Codes, Subscriptions, Webhook
-Endpoints, and Charges and Refunds (`charge_write`). The refund permission lets
-Together return the payment automatically when an order is cancelled because the
+Endpoints, and Charges and Refunds (`charge_write`), plus read access to Invoices
+(`invoice_read`). When cross-border VAT decisions or invoice previews are needed,
+also grant PaymentIntents (read) and ensure Charges (read) is available under the
+Charges and Refunds write grant. The card-country reader retrieves the payment
+intent with `latest_charge` expanded; it makes no separate Charges request. With
+cross-border VAT off, no stored decision and no continuing destination-taxation
+choice covering the order, invoice handling does not call that reader. Existing
+pending decisions and a continuing choice can still need it after the switch is
+off. A completed stored decision is reused without a new card-country read.
+These conditional read permissions are not tested by **Check key permissions**;
+see [card-country evidence](cross-border-vat.md#how-together-applies-the-rules).
+Do not request or save a publishable key for go-live:
+inline checkout is limited to local development and automated tests, and server
+environment validation refuses its flag on every deployment. SetupIntents write
+access is needed only for that local inline key-pair check, not for hosted
+checkout. The permission probe includes an Invoices (read) row, which must be `ok`. The refund permission lets Together return the
+payment automatically when an order is cancelled because the
 goods sold out before the payment arrived. **Check key permissions** reports
 the refund permission definitively: the Charges and Refunds row is `ok` when the
 key has it and `missing` when it does not; an `error` row means Stripe gave
@@ -126,6 +141,52 @@ serving Studio but cannot start a checkout. Move that key to the test-mode card
 and save a live key here before accepting payments.
 
 Complete item 11 before accepting payments.
+
+#### Configured-price repair cutover
+
+Before accepting new purchases, configure an active, non-imported product price
+for every sellable product. An intentionally free product needs an explicit
+zero price; the legacy product amount is not a configured price. Use the
+read-only [unpriced-product inventory](predeploy-unpriced-products.sql) before
+cutover and the read-only [stale-session inventory](open-stale-sessions.sql)
+afterward; cross-check its results with the provider's session status.
+Adding a configured price before deployment does not rescue sessions opened
+before that price existed: expire those sessions and start a new checkout.
+
+After the last old application instance stops, inventory its open provider
+sessions immediately. Expire invalid sessions and ask their buyers to start a
+new checkout. Include both stale positive product amounts and zero product
+amounts with paid delivery; a positive order total does not prove that the
+products were correctly priced. Catalogue price changes do not universally
+expire already open sessions. Observe the longest old-session expiry window,
+delayed settlements and webhook retries as well as the cutover itself.
+
+Every product line in a stored checkout snapshot must match a non-imported
+configured price in the same workspace, for that product and currency, including
+its quantity and pre-discount gross amount. The price row must have existed when
+the snapshot was captured. A recorded price ID can prove a valid original quote
+even after that price is deactivated and replaced: the buyer keeps that quoted
+price, not the current replacement price. Old lines without a price ID need an
+unambiguous matching active price, or a matching price ID recovered from the
+single-product checkout metadata. A stale or synthetic amount that was never
+configured is refused, even if it matches the snapshot and provider total.
+Fully discounted configured products and intentional configured zero prices
+remain valid, including a separate delivery charge. Paid historical events
+without a stored snapshot retain a separate provider-amount compatibility path;
+that path is not configured-price evidence.
+
+**OWNER ACTION:** Reconcile every configured-price refusal with the provider's
+payment status. A provider can collect payment before the webhook refuses a
+stale session. This refusal does not create its order, access grants or coupon
+redemption, and does not automatically refund the payment. Expire still-open
+invalid sessions and manually refund paid refused sessions through the provider.
+Search webhook validation logs for `Checkout does not match its configured
+prices`, `Checkout requires configured price evidence`, and
+`Stripe checkout metadata references an unknown price` (a single-product
+checkout's price row may have been removed). An event retry does not repair an
+invalid quote. Do not silently rewrite the captured amount or invent a historical
+price row to make it pass. Rolling back reopens the original
+price-integrity defect.
 
 ### 6. Production e-mail provider
 
@@ -308,6 +369,11 @@ The existing 30/min public-write IP budget also applies to magic links, and the
 authentication provider retains its password sign-in limits. The new budgets
 are configurable with `PUBLIC_RATE_LIMIT_SIGN_IN_PER_IP_PER_MINUTE` and
 `PUBLIC_RATE_LIMIT_SIGN_IN_PER_EMAIL_PER_10_MINUTES`.
+Image requests the built-in storefront answers itself (`GET` and `HEAD` of the paths
+in [Stored images](shop.md#stored-images)) spend `storefront-image:ip`, 600 per five
+minutes per client address; redirects and other paths under `/shop/images/` do not.
+The bucket has its own count but takes its limit from
+`PUBLIC_RATE_LIMIT_CHECKOUT_STATUS_PER_IP_PER_5_MINUTES`.
 The existing six limits are configurable
 (`PUBLIC_RATE_LIMIT_WRITES_PER_IP_PER_MINUTE`,
 `PUBLIC_RATE_LIMIT_WRITES_PER_TENANT_PER_MINUTE`,
@@ -463,8 +529,12 @@ Both results must be zero.
 The seed creates `creator@together.dev` and
 `kontakt+smoke-creator@togethercommunity.app` with `demo-password-15` (`adapters/db/seed.ts:62`; applied on creation at
 `adapters/db/seed.ts:127` and converged for existing local fixtures at
-`adapters/db/seed.ts:129`; `CLAUDE.md`). On serverless staging deployments built
-through `vercel-build`, the build runs migrations, checks for seed markers, and
+`adapters/db/seed.ts:129`; `CLAUDE.md`). Kubernetes staging is
+[seeded by an operator](staging.md#seeding); from the first release that reads
+`DEPLOYMENT_EXPOSURE`, each reseed removes the credentials that accept the demo
+password. On a
+serverless deployment of the `staging` branch built through `vercel-build`, the
+build runs migrations, checks for seed markers, and
 applies `db:seed` only when those markers are absent. Existing seeded staging
 data is left in place; Kubernetes production releases follow the
 [signed release workflow](promotion.md#runbook) with migrations separate from
@@ -625,22 +695,23 @@ production hosting, database, or credential boundary.
 
 The following hosting integration checks apply when running serverless
 deployments on Vercel (including verifying any Production Branch setting
-above). Verify that a `staging` merge creates staging only. Staging is the
-`staging`-branch Vercel Preview deployment: it must carry `APP_ENV=staging` scoped
-to Preview with branch `staging`, and its pooled and unpooled database URLs must
-point at the empty database on the protected Neon branch described in
-[staging.md](staging.md). Migrations must run from `0000` at build time, the
-deployed seed must populate that database, and the build must refuse a
-schema-only copy. A fourth verified trap is member-role mapping on the
-hosting team: when a git identity that pushes or merges (including a machine account
-merging pull requests) maps to a hosting-team member whose role cannot create
-deployments (a read-only viewer seat), the platform silently drops every
-deployment that identity triggers — no record, no error. An UNMAPPED git
-identity deploys fine, so adding a viewer seat for an active git account is
-strictly worse than no seat. Keep deploy-triggering git identities either
-unmapped or mapped to a role that may create deployments, and re-test a push
-after any team-membership change. A third verified trap sits on the GitHub
-side: when the
+above). Staging itself runs on Kubernetes, as described in
+[staging.md](staging.md): a `staging` merge builds an image and deploys nothing.
+Verify that no linked project deploys a `staging` merge to production. If a
+linked project still builds the `staging` branch, that Preview deployment must
+carry `APP_ENV=staging` scoped to Preview with branch `staging`, and its pooled
+and unpooled database URLs must point at an empty database on a protected Neon
+branch. Migrations must run from `0000` at build time, the deployed seed must
+populate that database, and the build must refuse a schema-only copy. A fourth
+verified trap is member-role mapping on the hosting team: when a git identity
+that pushes or merges (including a machine account merging pull requests) maps
+to a hosting-team member whose role cannot create deployments (a read-only
+viewer seat), the platform silently drops every deployment that identity
+triggers — no record, no error. An UNMAPPED git identity deploys fine, so adding
+a viewer seat for an active git account is strictly worse than no seat. Keep
+deploy-triggering git identities either unmapped or mapped to a role that may
+create deployments, and re-test a push after any team-membership change. A third
+verified trap sits on the GitHub side: when the
 hosting provider's GitHub App requests updated permissions, the pending
 request can silently stop ALL deployment creation for the installation —
 pushes produce no deployment records and deploy-hook jobs die without a
@@ -651,8 +722,8 @@ requested" badge before any deeper debugging, and re-approve deliberately
 traps: the integration only participates in
 push-triggered deployments, so a manual redeploy silently falls back to
 whatever static database variable is in scope, and a static Preview-scoped
-production database URL therefore must not exist at all. Staging may carry its
-own branch-scoped static database URLs, but they must be scoped only to the
+production database URL therefore must not exist at all. Such a `staging`-branch
+Preview may carry its own static database URLs, but they must be scoped only to the
 staging branch Preview environment. Review the
 live hosting-team membership, Git integration, Production Branch setting, and
 environment scopes; repository files cannot prove any of them. Record
@@ -664,11 +735,18 @@ launch record.
 **STATUS:** pre-launch-verify
 
 `smoke:remote` silently skips its SHA comparison when `EXPECTED_SHA` is absent.
-On Kubernetes, the supported `prod-smoke` path is manual `workflow_dispatch`
-passing the full 40-character `expected_sha` (its `deployment_status` trigger
-fires only if an external delivery step publishes a GitHub `Production`
-deployment status); the `staging-smoke` workflow runs the same script as
-`smoke:staging` on
+Today's Kubernetes path is manual `workflow_dispatch` with the full
+40-character `expected_sha` until `PROD_SMOKE_DELIVERY` is switched to `cluster`
+under the [switching prerequisites](observability.md#prod_smoke_delivery).
+With `PROD_SMOKE_DELIVERY=cluster`, `prod-smoke` polls verified served commits
+every ten minutes until a current pass marker exists; manual `workflow_dispatch`
+on `main` with the full 40-character `expected_sha` repeats a passed commit.
+A green skipped tick is not a measurement. Unset or `hosting` preserves
+successful `Production` deployment-status and manual triggers, with scheduled
+ticks skipped before credentials. Neither release publication nor rollback
+approval deploys or starts smoke. See
+[trigger semantics and limits](observability.md#post-deploy-remote-smoke).
+The `staging-smoke` workflow runs the same script as `smoke:staging` on
 `staging` pushes, daily, and on manual dispatch. Those runs are post-deployment
 monitors that do not block a deployment, not this attestation. For launch,
 `EXPECTED_SHA` is mandatory. Fetch the promoted branch, resolve its exact head,

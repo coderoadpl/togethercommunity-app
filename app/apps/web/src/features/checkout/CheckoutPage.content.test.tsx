@@ -29,7 +29,7 @@ const courier = () => screen.getByRole('radio', { name: new RegExp(`^Courier —
 
 const product = (change: Record<string, unknown> = {}) => ({
   id: 'stand', type: 'physical', deliveryMethod: 'shipping', slug: 'stand', title: 'Printed stand', description: 'A small stand.',
-  coverUrl: null, priceCents: 4900, currency: 'PLN', prices: [], ...change,
+  coverUrl: null, priceCents: 4900, currency: 'PLN', prices: [{ id: 'price-configured', kind: 'one_time', interval: null, amountCents: typeof change['priceCents'] === 'number' ? change['priceCents'] : 4900, currency: 'PLN' }], ...change,
 });
 
 const coupon = {
@@ -118,6 +118,26 @@ describe('checkout content', () => {
       `${en.checkout.breakdownTotal} ${pln(5919)}`,
     ]);
     expect(screen.queryByText(/^Total: /u)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['first', (exactId: unknown, namesake: unknown) => [exactId, namesake]],
+    ['last', (exactId: unknown, namesake: unknown) => [namesake, exactId]],
+  ] as const)('sells the product with the referenced id, offered %s, when another product has it as its slug', async (_position, order) => {
+    serve();
+    server.use(http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: {
+      tenant: { slug: 'acme', name: 'Acme School', legal }, contentVersion: 1,
+      products: order(
+        product({ slug: 'printed-stand' }),
+        product({ id: 'namesake', title: 'Namesake', priceCents: 9900, stock: { tracked: true, soldOut: true, low: true } }),
+      ),
+    } })));
+    renderCheckout();
+
+    expect(await screen.findByRole('heading', { name: 'Printed stand' })).toBeVisible();
+    expect(screen.queryByText('Namesake')).not.toBeInTheDocument();
+    expect(screen.getByTestId('checkout-summary-total')).toHaveTextContent(exact(pln(4900)));
+    expect(screen.getByTestId('checkout-pay-cta')).not.toHaveTextContent(en.checkout.soldOut);
   });
 
   it('recalculates product VAT from the discounted gross without including delivery', async () => {

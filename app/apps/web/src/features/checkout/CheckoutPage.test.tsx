@@ -24,7 +24,7 @@ const offerBody = {
       coverUrl: null,
       priceCents: 4900,
       currency: 'PLN',
-      prices: [],
+      prices: [{ id: 'price-configured', kind: 'one_time', interval: null, amountCents: 4900, currency: 'PLN' }],
     },
   ],
 };
@@ -339,6 +339,7 @@ describe('CheckoutPage', () => {
       invoiceRequested: false,
       email: 'buyer@together.dev',
       productId: 'course-1',
+      priceId: 'price-configured',
       language: 'en',
     }]);
   });
@@ -546,6 +547,7 @@ describe('CheckoutPage', () => {
       ...(invoiceRequested ? { billing: { nip: null, companyName: 'Buyer Ltd', address: 'Main Street 2', postalCode: '00-001', city: 'Warsaw', country: 'PL' } } : {}),
       email: 'buyer@together.dev',
       productId: 'course-1',
+      priceId: 'price-configured',
       language: 'en',
       termsAccepted: true,
     }]);
@@ -623,6 +625,7 @@ describe('CheckoutPage', () => {
       invoiceRequested: false,
       email: 'buyer@together.dev',
       productId: 'course-1',
+      priceId: 'price-configured',
       language: 'en',
       marketingConsentDefinitionIds: ['consent-news'],
     }]);
@@ -761,7 +764,7 @@ describe('CheckoutPage', () => {
   });
 
   it('renders webhook-driven success guidance without fulfilling from the page', async () => {
-    window.history.replaceState(null, '', '/checkout/course-1?status=success&session_id=cs_test_example');
+    window.history.replaceState(null, '', '/checkout/course-1?status=success&session_id=cs_live_example');
     renderCheckout('course-1');
 
     expect(await screen.findByRole('heading', { name: en.checkout.successTitle })).toBeInTheDocument();
@@ -775,6 +778,8 @@ describe('CheckoutPage', () => {
       '',
       '/checkout/course-1?status=success&purchase_kind=subscription&session_id=cs_test_example',
     );
+    server.use(http.get('/api/public/checkout/session-status', () =>
+      HttpResponse.json({ ok: true, data: { status: 'paid', mode: 'live', purchaseKind: 'subscription' } })));
     renderCheckout('course-1');
 
     expect(await screen.findByRole('heading', { name: en.checkout.successTitle })).toBeInTheDocument();
@@ -857,7 +862,7 @@ describe('CheckoutPage', () => {
   });
 
   it('keeps the live success copy when a buyer opens a forged test-purchase return URL', async () => {
-    window.history.replaceState(null, '', '/checkout/course-1?status=success&test_purchase=1&session_id=cs_test_example');
+    window.history.replaceState(null, '', '/checkout/course-1?status=success&test_purchase=1&session_id=cs_live_example');
     renderCheckout('course-1');
 
     expect(await screen.findByRole('heading', { name: en.checkout.successTitle })).toBeInTheDocument();
@@ -872,12 +877,35 @@ describe('CheckoutPage', () => {
         stripeConfigured: true, simulatedPaymentsEnabled: false,
         canTest: true, testConfigured: true, testEnabled: false,
       } })),
+      http.get('/api/public/checkout/session-status', () =>
+        HttpResponse.json({ ok: true, data: { status: 'paid', mode: 'test', purchaseKind: 'one_time' } })),
     );
     renderCheckout('course-1');
 
     expect(await screen.findByText(en.checkout.testPurchase)).toBeInTheDocument();
     expect(await screen.findByText(en.checkout.testPurchaseBody)).toBeInTheDocument();
     expect(screen.queryByText(en.checkout.successBody)).not.toBeInTheDocument();
+  });
+
+  it('describes a paid return by the confirmed order, not by what the return address claims', async () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/checkout/course-1?status=success&test_purchase=1&purchase_kind=subscription&session_id=cs_live_example',
+    );
+    server.use(
+      http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
+        stripeConfigured: true, simulatedPaymentsEnabled: false,
+        canTest: true, testConfigured: true, testEnabled: false,
+      } })),
+      http.get('/api/public/checkout/session-status', () =>
+        HttpResponse.json({ ok: true, data: { status: 'paid', mode: 'live', purchaseKind: 'one_time' } })),
+    );
+    renderCheckout('course-1');
+
+    expect(await screen.findByText(en.checkout.successBody)).toBeInTheDocument();
+    expect(screen.queryByText(en.checkout.testPurchaseBody)).not.toBeInTheDocument();
+    expect(screen.queryByText(en.checkout.subscriptionSuccessBody)).not.toBeInTheDocument();
   });
 
   it('renders an unavailable offer as a not-found state with an escape action', async () => {
@@ -1049,7 +1077,7 @@ it('loads a direct unlisted checkout and enables a free purchase without a payme
     http.get('/api/public/offer', ({ request }) => {
       const direct = new URL(request.url).searchParams.get('productRef') === 'course-1';
       return HttpResponse.json({ ok: true, data: {
-        ...offerBody, products: direct ? [{ ...offerBody.products[0], priceCents: 0 }] : [],
+        ...offerBody, products: direct ? [{ ...offerBody.products[0], priceCents: 0, prices: [{ id: 'price-free', kind: 'one_time', interval: null, amountCents: 0, currency: 'PLN' }] }] : [],
       } });
     }),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {

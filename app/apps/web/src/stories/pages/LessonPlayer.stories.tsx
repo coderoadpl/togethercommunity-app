@@ -96,6 +96,60 @@ export const LightboxDarkMobile: Story = {
   globals: { viewport: { value: 'mobile' } },
   play: openLightbox,
 };
+const longModuleLessonNames = Array.from({ length: 33 }, (_, index) => `${String(index + 1)}. Long module lesson about syntax and the basics of the language`);
+const buildLongModuleFixture = () => {
+  const structureCall = fixture.calls['studentCourseStructure:["course-js"]'];
+  const [basics, ...rest] = structureCall.value.structure.modules;
+  if (basics === undefined) return fixture;
+  const [introduction, variables] = basics.chapters;
+  if (introduction === undefined || variables === undefined) return fixture;
+  const [activeLesson] = variables.lessons;
+  if (activeLesson === undefined) return fixture;
+  const lessonCall = fixture.calls['studentLesson:["lesson-js-variables-1"]'];
+  const longLesson = (moduleIndex: number, lessonIndex: number) => ({
+    lessonId: `lesson-long-${String(moduleIndex)}-${String(lessonIndex)}`,
+    contentId: `content-long-${String(moduleIndex)}-${String(lessonIndex)}`,
+    name: longModuleLessonNames[lessonIndex] ?? '',
+  });
+  const generatedLessons = [0, 1].flatMap((moduleIndex) => longModuleLessonNames
+    .map((_, lessonIndex) => longLesson(moduleIndex, lessonIndex))
+    .filter((_, lessonIndex) => moduleIndex !== 0 || lessonIndex !== 7));
+  const longModule = (index: number) => ({
+    ...basics,
+    id: index === 0 ? basics.id : `${basics.id}-${String(index)}`,
+    name: `${basics.name} ${String(index + 1)}`,
+    chapters: [...(index === 0 ? [introduction] : []), {
+      ...variables,
+      id: index === 0 ? variables.id : `${variables.id}-${String(index)}`,
+      lessons: longModuleLessonNames.map((_, lessonIndex) => index === 0 && lessonIndex === 7
+        ? activeLesson
+        : { ...activeLesson, ...longLesson(index, lessonIndex), completionStatus: 'not-completed' }),
+    }],
+  });
+  return {
+    ...fixture,
+    calls: {
+      ...fixture.calls,
+      ...Object.fromEntries(generatedLessons.map(({ lessonId, name }) => [
+        `studentLesson:${JSON.stringify([lessonId])}`,
+        { ...lessonCall, value: { ...lessonCall.value, lesson: { ...lessonCall.value.lesson, id: lessonId, name } } },
+      ])),
+      'studentCourseStructure:["course-js"]': {
+        ...structureCall,
+        value: {
+          structure: {
+            ...structureCall.value.structure,
+            modules: [longModule(0), longModule(1), ...rest],
+          },
+        },
+      },
+    },
+  };
+};
+const longModuleFixture = buildLongModuleFixture();
+export const LongModuleDesktop: Story = { parameters: { fixture: longModuleFixture, colorScheme: 'dark' }, globals: { viewport: { value: 'desktop' } } };
+export const LongModuleMobile: Story = { parameters: { fixture: longModuleFixture, colorScheme: 'dark' }, globals: { viewport: { value: 'mobile' } } };
+
 const actionFixture = (completed: boolean, next: 'unlocked' | 'locked' | 'none') => ({
   ...fixture,
   calls: {

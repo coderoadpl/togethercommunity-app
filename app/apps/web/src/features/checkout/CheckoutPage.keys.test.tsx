@@ -85,10 +85,12 @@ const serve = (input: { pageTerms?: boolean; map?: boolean; longWarning?: boolea
   return calls;
 };
 
-const renderCheckout = (wrap: (page: React.JSX.Element) => React.JSX.Element = (page) => page) => {
+const renderCheckout = async (wrap: (page: React.JSX.Element) => React.JSX.Element = (page) => page) => {
   const root = createRootRoute({ component: () => wrap(<CheckoutPage productRef="stand" />) });
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [`${window.location.pathname}${window.location.search}`] }) });
-  return renderWithProviders(<RouterProvider router={router} />);
+  const view = renderWithProviders(<RouterProvider router={router} />);
+  await userEvent.click(within(await screen.findByTestId('checkout-price-price-a')).getByRole('radio'));
+  return view;
 };
 
 const pay = () => screen.getByTestId('checkout-pay-cta');
@@ -418,7 +420,7 @@ describe('Enter and Escape on the checkout page', () => {
   it.each(enterCases)('Enter on $control ($state) $outcome', async ({ setup, arrange, outcome, after }) => {
     if (setup?.url !== undefined) window.history.replaceState(null, '', setup.url);
     const calls = serve(setup ?? {});
-    renderCheckout();
+    await renderCheckout();
     const element = await arrange();
     element.focus();
     await userEvent.keyboard('{Enter}');
@@ -429,7 +431,7 @@ describe('Enter and Escape on the checkout page', () => {
 
   it('leaves Enter on the variant chips, the document links and the language switch to the browser', async () => {
     serve({ pageTerms: true });
-    renderCheckout((page) => <LanguageProvider>{page}</LanguageProvider>);
+    await renderCheckout((page) => <LanguageProvider>{page}</LanguageProvider>);
     await chooseCourier();
     await userEvent.click(screen.getByRole('button', { name: en.productSafety.detailsFor({ name: manufacturer }) }));
     const natives = [
@@ -450,7 +452,7 @@ describe('Enter and Escape on the checkout page', () => {
 
   it('closes the open discount row on Escape from a field inside it and returns focus to its header', async () => {
     serve();
-    renderCheckout();
+    await renderCheckout();
     const header = await openRow(en.checkout.couponReveal);
     const code = screen.getByLabelText(en.checkout.couponLabel);
     await userEvent.type(code, 'SAVE');
@@ -463,7 +465,7 @@ describe('Enter and Escape on the checkout page', () => {
 
   it('closes the open order details on Escape from a link inside them and returns focus to the toggle', async () => {
     serve();
-    renderCheckout();
+    await renderCheckout();
     const toggle = await openRow(en.checkout.summaryDetails);
     const link = screen.getByRole('link', { name: 'Care guide' });
     link.focus();
@@ -478,7 +480,7 @@ describe('Enter and Escape on the checkout page', () => {
 
   it('closes the open safety details on Escape from a link inside them and returns focus to the toggle', async () => {
     serve();
-    renderCheckout();
+    await renderCheckout();
     const toggle = await openRow(en.productSafety.detailsFor({ name: manufacturer }));
     screen.getByRole('link', { name: en.productSafety.instructions }).focus();
     await userEvent.keyboard('{Escape}');
@@ -488,7 +490,7 @@ describe('Enter and Escape on the checkout page', () => {
 
   it('collapses an expanded warning on Escape from its Show less toggle and keeps focus on the toggle', async () => {
     serve({ longWarning: true });
-    renderCheckout();
+    await renderCheckout();
     const toggle = await openRow(en.productSafety.showMore);
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
     toggle.focus();
@@ -506,7 +508,7 @@ describe('Enter and Escape on the checkout page', () => {
     { target: 'the manufacturer email link', find: () => screen.getByRole('link', { name: 'safety@example.com' }) },
   ])('leaves an expanded warning expanded and the focus in place on Escape from $target', async ({ find }) => {
     serve({ longWarning: true });
-    renderCheckout();
+    await renderCheckout();
     const warningToggle = await openRow(en.productSafety.showMore);
     const target = find();
     target.focus();
@@ -518,7 +520,7 @@ describe('Enter and Escape on the checkout page', () => {
 
   it('keeps the invoice row open on Escape, because closing it withdraws the invoice request', async () => {
     const calls = serve();
-    renderCheckout();
+    await renderCheckout();
     await chooseCourier();
     await fillInvoice();
     const header = screen.getByRole('button', { name: en.checkout.invoiceReveal });
@@ -533,7 +535,7 @@ describe('Enter and Escape on the checkout page', () => {
 
   it('closes the locker picker on Escape from inside it, keeps the chosen locker, leaves the open rows open and returns focus to Change', async () => {
     const calls = serve({ map: true });
-    renderCheckout();
+    await renderCheckout();
     await pickLockerOnMap();
     const discount = await openRow(en.checkout.couponReveal);
     const change = screen.getByRole('button', { name: en.shipping.lockerChangeLabel });
@@ -550,7 +552,7 @@ describe('Enter and Escape on the checkout page', () => {
 
   it('leaves Escape alone outside a collapsible row', async () => {
     serve();
-    renderCheckout();
+    await renderCheckout();
     await userEvent.click(await screen.findByRole('radio', { name: rateName('Parcel locker', 1499) }));
     expect(fireEvent.keyDown(screen.getByLabelText(en.shipping.lockerCodeLabel), { key: 'Escape' })).toBe(true);
   });
@@ -565,14 +567,14 @@ describe('checkout state kept across neighbouring edits', () => {
   it('keeps the picked locker, the personalisation, the invoice, the email, the terms and the link code through edits in the other fields', async () => {
     window.history.replaceState(null, '', '/checkout/stand?code=SAVE');
     const calls = serve({ pageTerms: true, map: true });
-    renderCheckout();
+    await renderCheckout();
 
     await pickLockerOnMap();
     await userEvent.click(screen.getByRole('button', { name: en.shipping.lockerKnowCode }));
     await tickEngraving();
     await fillInvoice();
     const email = screen.getByLabelText(en.checkout.emailLabel);
-    await userEvent.type(email, 'buyer@example.org');
+    fireEvent.change(email, { target: { value: 'buyer@example.org' } });
     await userEvent.click(within(screen.getByTestId('terms-consent')).getByRole('checkbox'));
 
     const everythingKept = async () => {
@@ -624,8 +626,8 @@ describe('checkout state kept across neighbouring edits', () => {
     const router = createRouter({ routeTree: root.addChildren([checkout]), history });
     try {
       renderWithProviders(<RouterProvider router={router} />);
+      await userEvent.click(within(await screen.findByTestId('checkout-price-price-b')).getByRole('radio'));
       await chooseCourier();
-      await userEvent.click(within(screen.getByTestId('checkout-price-price-b')).getByRole('radio'));
       await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.org');
       await fillInvoice();
       await openRow(en.checkout.couponReveal);
@@ -650,7 +652,8 @@ describe('checkout state kept across neighbouring edits', () => {
       expect(screen.getByLabelText(en.checkout.addressLabel)).toHaveValue('Main Street 2');
       expect(screen.getByLabelText(en.checkout.postalCodeLabel)).toHaveValue('00-001');
       expect(screen.getByLabelText(en.checkout.cityLabel)).toHaveValue('Warsaw');
-      expect(within(screen.getByTestId('checkout-price-walnut-price-a')).getByRole('radio')).toBeChecked();
+      expect(within(screen.getByTestId('checkout-price-walnut-price-a')).getByRole('radio')).not.toBeChecked();
+      await userEvent.click(within(screen.getByTestId('checkout-price-walnut-price-a')).getByRole('radio'));
       expect(screen.queryByTestId('checkout-price-price-b')).not.toBeInTheDocument();
       expect(terms()).not.toBeChecked();
       expect(news()).not.toBeChecked();
@@ -678,7 +681,7 @@ describe('checkout state kept across neighbouring edits', () => {
   it('validates a code applied by hand again for the new price instead of dropping it', async () => {
     window.history.replaceState(null, '', '/checkout/stand');
     const calls = serve();
-    renderCheckout();
+    await renderCheckout();
     await chooseCourier();
     await openRow(en.checkout.couponReveal);
     await userEvent.type(screen.getByLabelText(en.checkout.couponLabel), 'SAVE');

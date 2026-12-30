@@ -22,6 +22,7 @@ import { OrderDetailPage } from './OrderDetailPage.js';
 import { OrderStaffRefundHistory } from './OrderStaffRefunds.js';
 import { SalesPanel } from './SalesPanel.js';
 import { expectedStaffRefundHelpPl } from './staff-refund-help.expected.pl.js';
+import { expectedRefundPreviewPl } from './refund-preview.expected.pl.js';
 
 const messages = en.sales.staffRefund;
 const pln = (cents: number) => formatMinorUnitsPrice(cents, 'PLN', 'en').replace(/\s/g, ' ');
@@ -49,7 +50,7 @@ const paidOrder: OrderListItem = {
 const preview: StaffRefundPreview = {
   orderId: 'o1', refundable: true, blockedReason: null, paidCents: 24900, refundedCents: 0, remainderCents: 24900, currency: 'PLN',
   mode: 'live', remainderSource: 'provider', refundedAmountUnknown: false, grantsAccess: true, returnableStock: [{ productId: 'mug', quantity: 1 }], onPackingList: true,
-  hasShipment: false, hasInvoice: false, cancelsSubscription: false, waitingRefundId: null, providerListedRefundIds: [], providerNotFinalCents: 0,
+  hasShipment: false, hasInvoice: false, cancelsSubscription: false, leavesSubscriptionRunning: false, subscriptionUnverified: false, orderStatusUnverified: false, waitingRefundId: null, providerListedRefundIds: [], providerNotFinalCents: 0,
   fullRefundOptions: { restockOffered: true, restockDefault: true, removeFromPackingListOffered: true, removeFromPackingListDefault: true },
 };
 
@@ -751,6 +752,125 @@ describe('staff refund dialog', () => {
     expect(within(consequences).queryByText(qualifier)).toBeNull();
   });
 
+  it.each([
+    { language: 'en', t: en, expected: {
+      action: 'Refund',
+      access: "Whether the customer keeps access depends on the subscription's latest payment.",
+      running: 'Stripe may still collect subscription payments, including an unpaid invoice.',
+      unverified: 'The subscription could not be checked and may keep running.',
+      hint: 'To stop future renewals, cancel the subscription in the Stripe Dashboard. Check unpaid invoices too.',
+      title: 'After a full refund, Stripe may still collect subscription payments',
+      body: "Stock and the packing list stay as they are. Whether the customer keeps access depends on the subscription's latest payment. Change stock or packing by hand if needed.",
+    } },
+    { language: 'pl', t: pl, expected: expectedRefundPreviewPl },
+  ] as const)('renders literal subscription warnings and qualified access in $language for full, smaller and whole-remainder amounts', async ({ language, t, expected }) => {
+    languagePreference.save(language);
+    const messages = t.sales.staffRefund;
+    serve({ order: { ...paidOrder, kind: 'recurring' } }, { ...preview, leavesSubscriptionRunning: true });
+    await renderAt('/panel/sales/$orderId', () => <LanguageProvider><OrderDetailPage orderId="o1" /></LanguageProvider>);
+    await userEvent.click(await screen.findByRole('button', { name: expected.action }));
+    const dialog = await screen.findByRole('dialog');
+    const consequences = within(dialog).getByTestId('staff-refund-consequences');
+    const running = [expected.running, expected.hint, expected.access];
+    for (const text of running) expect(within(consequences).getAllByText(text)[0]).toBeVisible();
+    expect(within(consequences).queryByText(messages.consequenceAccessEnds)).toBeNull();
+    expect(within(consequences).queryByText(messages.consequenceSubscriptionCancelled)).toBeNull();
+
+    await userEvent.click(within(dialog).getByRole('switch', { name: new RegExp(messages.partialSwitch) }));
+    const amount = within(dialog).getByLabelText(messages.amountLabel);
+    await userEvent.clear(amount);
+    await userEvent.type(amount, '10');
+    const info = within(dialog).getByTestId('staff-refund-partial-info');
+    const qualifier = messages.partialMayEndAccess({ access: true, subscription: false });
+    for (const text of running) {
+      expect(within(consequences).getAllByText(text)).toHaveLength(1);
+      expect(within(consequences).getByText(text)).not.toBeVisible();
+    }
+    expect(within(consequences).getByText(messages.consequenceAccessStays)).toBeVisible();
+    expect(within(consequences).getByText(qualifier)).toBeVisible();
+    expect(info).toHaveTextContent(`${messages.partialInfoTitle}${messages.partialInfoBody} ${qualifier}`);
+
+    await userEvent.clear(amount);
+    await userEvent.type(amount, '249');
+    for (const text of running) expect(within(consequences).getAllByText(text)).toHaveLength(2);
+    expect(within(consequences).queryByText(messages.consequenceAccessStays)).toBeNull();
+    expect(within(consequences).queryByText(messages.consequenceAccessEnds)).toBeNull();
+    expect(info).toHaveTextContent(`${expected.title}${expected.body}`);
+    languagePreference.save('en');
+  });
+
+  it('warns about a running subscription without a word about access when the order grants none', async () => {
+    const goodsOnly = paidOrder.lines?.filter((line) => line.productType === 'physical');
+    serve({ order: { ...paidOrder, kind: 'recurring', lines: goodsOnly } }, { ...preview, grantsAccess: false, leavesSubscriptionRunning: true });
+    await renderDetail();
+    const consequences = within(await openDialog()).getByTestId('staff-refund-consequences');
+    expect(within(consequences).getAllByText(messages.consequenceSubscriptionRunning)[0]).toBeVisible();
+    expect(within(consequences).queryByText(messages.consequenceAccessMayContinue)).toBeNull();
+  });
+
+  it.each([
+    { language: 'en', action: 'Refund', warning: 'The subscription could not be checked and may keep running.', access: 'Check access after the refund.', title: 'After a full refund, check access and the order status', body: 'Stock and the packing list stay as they are. Check access after the refund. Change stock or packing by hand if needed.' },
+    { language: 'pl', action: expectedRefundPreviewPl.action, warning: expectedRefundPreviewPl.unverified, access: expectedRefundPreviewPl.unverifiedAccess, title: expectedRefundPreviewPl.unverifiedTitle, body: expectedRefundPreviewPl.unverifiedBody },
+  ] as const)('renders only the literal unchecked warning in $language when all three flags are true, for full and whole-remainder amounts', async ({ language, action, warning, access, title, body }) => {
+    languagePreference.save(language);
+    serve({ order: { ...paidOrder, kind: 'recurring' } }, { ...preview, leavesSubscriptionRunning: true, subscriptionUnverified: true, orderStatusUnverified: true });
+    await renderAt('/panel/sales/$orderId', () => <LanguageProvider><OrderDetailPage orderId="o1" /></LanguageProvider>);
+    await userEvent.click(await screen.findByRole('button', { name: action }));
+    const consequences = within(await screen.findByRole('dialog')).getByTestId('staff-refund-consequences');
+    expect(within(consequences).getAllByText(warning)[0]).toBeVisible();
+    expect(within(consequences).getAllByText(access)[0]).toBeVisible();
+    const messages = (language === 'pl' ? pl : en).sales.staffRefund;
+    expect(within(consequences).queryByText(messages.consequenceSubscriptionCancelled)).toBeNull();
+    expect(within(consequences).queryByText(messages.consequenceAccessEnds)).toBeNull();
+    expect(within(consequences).queryByText(messages.consequenceSubscriptionRunning)).toBeNull();
+    expect(within(consequences).queryByText(messages.consequenceAccessMayContinue)).toBeNull();
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('switch', { name: new RegExp(messages.partialSwitch) }));
+    expect(within(consequences).getAllByText(warning)[1]).toBeVisible();
+    expect(within(consequences).getAllByText(access)[1]).toBeVisible();
+    expect(within(dialog).getByTestId('staff-refund-partial-info')).toHaveTextContent(`${title}${body}`);
+    expect(within(consequences).queryByText(messages.consequenceSubscriptionRunning)).toBeNull();
+    expect(within(consequences).queryByText(messages.consequenceAccessMayContinue)).toBeNull();
+    languagePreference.save('en');
+  });
+
+  it.each([
+    { language: 'en', t: en, action: 'Refund', status: 'Check the order status after the refund.', access: 'Check access after the refund.', title: 'After a full refund, check access and the order status' },
+    { language: 'pl', t: pl, action: expectedRefundPreviewPl.action, status: expectedRefundPreviewPl.status, access: expectedRefundPreviewPl.unverifiedAccess, title: expectedRefundPreviewPl.unverifiedTitle },
+  ] as const)('does not promise an order status change in $language when the refund effect cannot be checked', async ({ language, t, action, status, access, title }) => {
+    for (const flags of [{ subscriptionUnverified: true }, { orderStatusUnverified: true }]) {
+      languagePreference.save(language);
+      serve({ order: { ...paidOrder, kind: 'recurring' } }, { ...preview, ...flags });
+      const { unmount } = await renderAt('/panel/sales/$orderId', () => <LanguageProvider><OrderDetailPage orderId="o1" /></LanguageProvider>);
+      await userEvent.click(await screen.findByRole('button', { name: action }));
+      const dialog = await screen.findByRole('dialog');
+      const consequences = within(dialog).getByTestId('staff-refund-consequences');
+      const messages = t.sales.staffRefund;
+      expect(within(consequences).getAllByText(status)[0]).toBeVisible();
+      expect(within(consequences).getAllByText(access)[0]).toBeVisible();
+      expect(within(consequences).queryByText(messages.consequenceAccessEnds)).toBeNull();
+      expect(within(consequences).queryByText(messages.consequenceStatusFull)).toBeNull();
+      expect(within(consequences).queryByText(messages.consequenceStatusPartial)).toBeNull();
+      if ('orderStatusUnverified' in flags) expect(within(consequences).queryByText(messages.consequenceSubscriptionUnverified)).toBeNull();
+      await userEvent.click(within(dialog).getByRole('switch', { name: new RegExp(messages.partialSwitch) }));
+      const amount = within(dialog).getByLabelText(messages.amountLabel);
+      for (const value of ['10', '249']) {
+        await userEvent.clear(amount);
+        await userEvent.type(amount, value);
+        expect(within(consequences).getAllByText(status)[1]).toBeVisible();
+        expect(within(consequences).queryByText(messages.consequenceStatusFull)).toBeNull();
+        expect(within(consequences).queryByText(messages.consequenceStatusPartial)).toBeNull();
+        if (value === '249') {
+          expect(within(consequences).getAllByText(access)[1]).toBeVisible();
+          expect(within(consequences).queryByText(messages.consequenceAccessEnds)).toBeNull();
+          if ('orderStatusUnverified' in flags) expect(within(dialog).getByTestId('staff-refund-partial-info')).toHaveTextContent(title);
+        }
+      }
+      unmount();
+    }
+    languagePreference.save('en');
+  });
+
   it('says access ends unless another purchase keeps it', async () => {
     serve({ order: paidOrder });
     await renderDetail();
@@ -758,6 +878,7 @@ describe('staff refund dialog', () => {
     expect(messages.consequenceAccessEnds).toContain('unless another purchase keeps it');
     expect(within(within(dialog).getByTestId('staff-refund-consequences')).getByText(messages.consequenceAccessEnds)).toBeVisible();
     expect(within(within(dialog).getByTestId('staff-refund-consequences')).queryByText(messages.consequenceSubscriptionCancelled)).toBeNull();
+    expect(within(within(dialog).getByTestId('staff-refund-consequences')).queryByText(messages.consequenceSubscriptionRunning)).toBeNull();
   });
 
   it('keeps the refusal outside the scrolling content, right above the buttons', async () => {
@@ -1022,7 +1143,7 @@ describe('staff refund history and ship anyway', () => {
       http.get('/api/orders', () => HttpResponse.json({ ok: true, data: { orders, total: orders.length, page: 1, pageSize: 25, sources: [] } })),
       http.get('/api/orders/consumer-sales-summary', ({ request }) => {
         const params = new URL(request.url).searchParams;
-        return HttpResponse.json({ ok: true, data: { from: params.get('from'), to: params.get('to'), timezone: 'Europe/Warsaw', currency: 'PLN', rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [] } });
+        return HttpResponse.json({ ok: true, data: { from: params.get('from'), to: params.get('to'), timezone: 'Europe/Warsaw', currency: 'PLN', rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [], generatedAt: '2026-12-01T10:00:00.000Z', details: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [], crossBorderOrders: [], refundsToReconcile: [], ordersNeedingManualHandling: [] } }, { headers: { 'x-consumer-sales-version': '3' } });
       }),
       http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: [] } })),
       http.get('/api/coupons/options', () => HttpResponse.json({ ok: true, data: { coupons: [] } })),

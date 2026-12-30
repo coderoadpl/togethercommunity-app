@@ -6,7 +6,7 @@ import { Link } from '@tanstack/react-router';
 import { actions } from '../../../api.js';
 import { SectionCard, StatusView } from '../../../components/layout/index.js';
 import { localizeError, useTranslations } from '../../../i18n/index.js';
-import { useCanOpenStudio } from '../viewer.js';
+import { useCanOpenStudio, useStudioLink } from '../viewer.js';
 import { EventSummaryCard } from './EventSummaryCard.js';
 
 const PAGE_SIZE = 5;
@@ -17,6 +17,7 @@ export const SpaceEventsSection = ({ spaceId }: { spaceId: string }) => {
   const t = useTranslations();
   const [scope, setScope] = useState<Scope>('upcoming');
   const staff = useCanOpenStudio();
+  const addEvent = useStudioLink(`/panel/spaces/${encodeURIComponent(spaceId)}/events/new`);
   const upcoming = useQuery(actions.spaceEvents({ spaceId, scope: 'upcoming', limit: PAGE_SIZE }));
   const past = useQuery(actions.spaceEvents({ spaceId, scope: 'past', limit: PAGE_SIZE }));
   const empty = upcoming.isSuccess && past.isSuccess &&
@@ -70,10 +71,10 @@ export const SpaceEventsSection = ({ spaceId }: { spaceId: string }) => {
           ))}
         </Stack>
       )}
-      {empty && staff ? (
+      {empty && addEvent !== null ? (
         <Button
           component={Link}
-          to={`/panel/spaces/${encodeURIComponent(spaceId)}/events/new`}
+          to={addEvent}
           variant="text"
           data-testid="space-events-add"
         >

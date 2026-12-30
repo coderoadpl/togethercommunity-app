@@ -243,6 +243,8 @@ export const ORGANIZATION_SECRET_GROUP: Readonly<Record<OrganizationSecretKey, C
 export const CONFIG_GROUP_POLICY: Readonly<Record<TenantSecretKey, ConfigGroup | 'workspace'>> = {
   ...ORGANIZATION_SECRET_GROUP,
   analyticsMetaCapiAccessToken: 'workspace',
+  'stripe.publishableKey': 'workspace',
+  'stripe.testPublishableKey': 'workspace',
   'stripe.webhookSecret': 'workspace',
   'stripe.webhookEndpointId': 'workspace',
   'stripe.testWebhookSecret': 'workspace',

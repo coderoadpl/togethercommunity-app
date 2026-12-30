@@ -1,11 +1,11 @@
 import { Alert, Box, Button } from '@mui/material';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
 
 import { ApiError } from '#core/client/index.js';
 
 import { actions } from '../../../api.js';
 import { localizePanelError, useTranslations, type Messages } from '../../../i18n/index.js';
+import { useSurfaceNavigate } from '../../../host-surfaces.js';
 
 const startErrorMessage = (error: Error, t: Messages): string =>
   error instanceof ApiError && error.appError.code === 'rate_limited'
@@ -16,15 +16,11 @@ const startErrorMessage = (error: Error, t: Messages): string =>
 
 export const MessageMemberButton = ({ memberId }: { memberId: string }) => {
   const t = useTranslations();
-  const navigate = useNavigate();
+  const surfaceNavigate = useSurfaceNavigate();
   const settings = useQuery(actions.tenantSettings);
   const start = useMutation({
     ...actions.startConversation,
-    onSuccess: (data) =>
-      navigate({
-        to: '/messages/$conversationId',
-        params: { conversationId: data.conversation.id },
-      }),
+    onSuccess: (data) => surfaceNavigate(`/messages/${encodeURIComponent(data.conversation.id)}`),
   });
 
   if (settings.data?.settings.directMessagesEnabled === false) return null;

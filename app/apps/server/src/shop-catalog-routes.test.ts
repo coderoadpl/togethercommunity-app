@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
@@ -26,6 +26,8 @@ import {
   SHOP_CATALOG_ROUTES,
   shopCatalogContracts,
 } from '#core/contract/index.js';
+
+import * as coreServer from '#core/server/index.js';
 
 import { buildApp } from './app.js';
 import { createDeps } from './composition.js';
@@ -248,6 +250,21 @@ describe('shop catalog routes with a shop management key', () => {
     expect((await errorOf(changed)).code).toBe('forbidden');
     const listed = envelope(shopCatalogContracts.listProducts.output).parse(await (await keyed(secret, 'GET', SHOP_CATALOG_ROUTES.listProducts.path)).json()).data;
     expect(listed.products.find((entry) => entry.id === product.id)?.accessItems).toEqual([{ level: 'lessons', courseId: 'grant-course-a', lessonIds: ['grant-lesson-a'] }]);
+  });
+
+  it('passes the configured consent definition reader to product access updates without bypassing key authorization', async () => {
+    if (deps.marketing === undefined) throw new Error('Expected marketing dependencies');
+    const { secret } = await createShopKey(['shop:catalog:write']);
+    const update = vi.spyOn(coreServer, 'updateProductAccessItems');
+    try {
+      const response = await keyed(secret, 'POST', SHOP_CATALOG_ROUTES.setProductAccess.path, { id: 'example-product', accessItems: [] });
+      expect(response.status).toBe(403);
+      expect((await errorOf(response)).code).toBe('forbidden');
+      expect(update).toHaveBeenCalledOnce();
+      expect(update.mock.calls[0]?.[2].checkoutConsentDefinitions).toBe(deps.marketing.definitions);
+    } finally {
+      update.mockRestore();
+    }
   });
 
   it('unpublishes, deactivates a price and deletes only a never-published draft', async () => {
@@ -492,6 +509,25 @@ describe('shop catalog routes with a shop management key', () => {
       title: 'Session product', type: 'physical', priceCents: 300, pricecents: 300,
     });
     expect(response.status).toBe(200);
+  });
+
+  it('tells the owner when to retry an access save that found the product busy', async () => {
+    const created = await ownerRequest(API_ROUTES.productsCreate.method, API_ROUTES.productsCreate.path, {
+      title: 'Busy course', type: 'course', priceCents: 300,
+    });
+    const { product } = envelope(shopCatalogContracts.createProduct.output).parse(await created.json()).data;
+    await database.db.insert(courses).values({ id: 'busy-course', tenantId: 'acme', name: 'Busy course', description: '', createdAt: now });
+    const productBusy = buildApp({ ...deps, products: { ...deps.products, updateAccessItems: async () => 'busy' } });
+
+    const refused = await productBusy.request(`${baseUrl}${API_PATHS.productsAccessItems}`, {
+      method: 'POST',
+      headers: { host: acmeHost, authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ id: product.id, accessItems: [{ level: 'course', courseId: 'busy-course' }] }),
+    });
+
+    expect(refused.status).toBe(503);
+    expect(await errorOf(refused)).toEqual({ code: 'unavailable', message: 'The product is busy; nothing was changed, retry the request' });
+    expect(refused.headers.get('retry-after')).toBe('1');
   });
 
   it('blocks the very next call once the owner revokes the key', async () => {

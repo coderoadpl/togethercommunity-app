@@ -5,10 +5,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   ACCESS_RETAINING_ORDER_STATUSES,
+  appError,
   allocateOrderLineGross,
   checkoutShippingFromStripe,
   err,
   internal,
+  isSameMoment,
   newOrderStaffRefund,
   ok,
   refundCoverage,
@@ -32,7 +34,7 @@ import {
 } from '#core/domain/index.js';
 
 import { InMemoryConsentDefinitionRepository, InMemoryMarketingConsentRepository, InMemoryConsentConfirmationTokenRepository } from '../testing/marketing-fakes.js';
-import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
+import { NO_CUSTOM_DOMAIN, SURFACE_SCENARIOS, type SurfaceScenario } from '../testing/surface-origin-fakes.js';
 import { createOrderRefundJobFake } from '../testing/order-refund-job-fake.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
 import { createStripeWebhookSourceFake, workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
@@ -42,8 +44,8 @@ import { createLegacyCheckoutHarness, legacyTenant } from '../testing/legacy-che
 import { applyStripeWebhookDelivery } from './stripe-webhook-delivery.js';
 import { type StripeWebhookAdmission } from './stripe-webhook-source.js';
 import { m2mEnroll } from './m2m-enroll.js';
-import { queueEnrollmentWelcome } from './fulfill-enrollment.js';
-import { fulfillStripeWebhook, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
+import { fulfillEnrollment, queueEnrollmentWelcome } from './fulfill-enrollment.js';
+import { FREE_CHECKOUT_FULFILMENT_CLOSED, fulfillStripeWebhook, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
 import { simulateSubscriptionCycle, simulateSubscriptionFailure } from './subscription-simulate.js';
 
 /** Mirrors the partial unique index on processed_events: one fulfilment per object. */
@@ -96,7 +98,8 @@ const completedEvent = (overrides?: {
   priceId?: string;
   subscriptionId?: string;
   email?: string;
-  paymentIntentId?: string;
+  paymentIntentId?: string | null;
+  chargeId?: string;
   invoiceId?: string;
   amountTotalCents?: number;
   discountTotalCents?: number;
@@ -110,9 +113,10 @@ const completedEvent = (overrides?: {
     email: overrides?.email ?? 'buyer@example.com',
     paymentStatus: overrides?.paymentStatus ?? 'paid',
     subscriptionId: overrides?.subscriptionId ?? null,
-    paymentIntentId: overrides?.paymentIntentId ?? 'pi-1',
+    paymentIntentId: overrides?.paymentIntentId === undefined ? 'pi-1' : overrides.paymentIntentId,
+    ...(overrides?.chargeId === undefined ? {} : { chargeId: overrides.chargeId }),
     invoiceId: overrides?.invoiceId ?? null,
-    amountTotalCents: overrides?.amountTotalCents ?? null,
+    amountTotalCents: overrides?.amountTotalCents ?? (overrides?.priceId === 'price-monthly' ? 2900 : 4900),
     discountTotalCents: overrides?.discountTotalCents ?? null,
     metadata: {
       tenantId: overrides?.tenantId ?? 'tenant-a',
@@ -194,7 +198,7 @@ const subscriptionEvent = (input: {
 });
 
 const harness = (
-  options: { prices?: ProductPrice[]; productType?: Product['type']; rejectPaymentCommit?: boolean } = {},
+  options: { prices?: ProductPrice[]; productType?: Product['type']; rejectPaymentCommit?: boolean; surfaces?: SurfaceScenario } = {},
 ) => {
   const members = new Map<string, Member>();
   const grants = new Map<string, ProductGrant>();
@@ -208,7 +212,7 @@ const harness = (
   const warnings: string[] = [];
   const errors: string[] = [];
   const subscriptions = new Map<string, MemberSubscription>();
-  const prices = options.prices ?? [];
+  const prices = options.prices ?? [{ ...monthlyPrice(tenantA.id), id: 'price-one-time', kind: 'one_time' as const, interval: null, amountCents: 4900 }];
   const sent: string[] = [];
   const enrollmentEmails: { id: string; tenantId: string | null; to: string; payload: EmailOutboxPayload }[] = [];
   const queued: { to: string; payload: EmailOutboxPayload }[] = [];
@@ -222,11 +226,12 @@ const harness = (
   let refundKicks = 0;
   const consents: TermsConsent[] = [];
   const consentJobs: CheckoutConsentJob[] = [];
-  const marketingConsents = new InMemoryMarketingConsentRepository();
   const confirmations = new InMemoryConsentConfirmationTokenRepository();
+  const marketingConsents = new InMemoryMarketingConsentRepository(confirmations);
   let sequence = 0;
   let clockNow = now;
   let refundTransitions = 0;
+  const transferredRevocations: (Parameters<StripeWebhookDeps['paymentRefunds']['revokeTransferredAccess']>[1] & { tenantId: string })[] = [];
   const providerCancellations: Parameters<PaymentProvider['cancelSubscription']>[0][] = [];
 
   const deps: StripeWebhookDeps = {
@@ -324,15 +329,19 @@ const harness = (
               ([key, value]) => order.providerObjectIds[key] === value,
             ),
         ) ?? null,
-      findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId, mode) =>
+      findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId, mode, exceptInvoiceId) =>
         [...orders]
           .reverse()
           .find(
             (order) =>
               order.tenantId === tenantId &&
               order.providerObjectIds['subscription'] === providerSubscriptionId &&
-              (mode === undefined || order.mode === mode),
+              (mode === undefined || order.mode === mode) &&
+              (exceptInvoiceId === undefined || order.providerObjectIds['invoice'] !== exceptInvoiceId),
           ) ?? null,
+      hasOtherFailedSubscriptionInvoice: async (tenantId, providerSubscriptionId, mode, paidInvoiceId) =>
+        orders.some((order) => order.tenantId === tenantId && order.providerObjectIds.subscription === providerSubscriptionId &&
+          order.mode === mode && order.provider === 'stripe' && order.status === 'failed' && order.providerObjectIds.invoice !== paidInvoiceId),
       listAccessRetainingOrdersForMemberProduct: async (tenantId, memberId, productId) =>
         orders.filter(
           (order) =>
@@ -364,6 +373,30 @@ const harness = (
         const partiallyRefunded: Order = { ...current, status: 'partially_refunded' };
         orders[index] = partiallyRefunded;
         return partiallyRefunded;
+      },
+      markOrderPaid: async (tenantId, orderId, references, paidAt, settlement) => {
+        const index = orders.findIndex(
+          (order) => order.tenantId === tenantId && order.id === orderId && order.status === 'failed',
+        );
+        if (index < 0) return null;
+        const current = orders[index];
+        if (!current) return null;
+        const providerObjectIds = { ...current.providerObjectIds };
+        delete providerObjectIds.paymentIntent;
+        delete providerObjectIds.charge;
+        const paid: Order = { ...current, ...settlement, status: 'paid', paidAt, providerObjectIds: { ...providerObjectIds, ...references } };
+        orders[index] = paid;
+        return paid;
+      },
+      attachPaymentReferences: async (tenantId, orderId, references) => {
+        const index = orders.findIndex((order) => order.tenantId === tenantId && order.id === orderId);
+        const current = orders[index];
+        if (!current) return;
+        orders[index] = { ...current, providerObjectIds: { ...references, ...current.providerObjectIds } };
+      },
+      revokeTransferredAccess: async (tenantId, input) => {
+        transferredRevocations.push({ tenantId, ...input });
+        return 0;
       },
     },
     payment: {
@@ -404,13 +437,18 @@ const harness = (
           (grant) => grant.tenantId === tenantId && grant.memberId === memberId && grant.productId === productId && grant.mode === mode,
         ) ?? null,
       createGrant: async (tenantId, grant) => {
+        const taken = Array.from(grants.values()).some((stored) => stored.tenantId === tenantId
+          && stored.memberId === grant.memberId && stored.productId === grant.productId && stored.mode === grant.mode);
+        if (taken) return false;
         grants.set(`${tenantId}:${grant.id}`, grant);
         return true;
       },
-      setGrantWindow: async (tenantId, grantId, window) => {
+      setGrantWindow: async (tenantId, grantId, { startsAt, expiresAt, expected }) => {
         const existing = grants.get(`${tenantId}:${grantId}`);
         if (!existing) return null;
-        const updated = { ...existing, ...window };
+        if (expected !== undefined && (existing.memberId !== expected.memberId
+          || !isSameMoment(existing.startsAt, expected.startsAt) || !isSameMoment(existing.expiresAt, expected.expiresAt))) return 'changed';
+        const updated = { ...existing, startsAt, expiresAt };
         grants.set(`${tenantId}:${grantId}`, updated);
         return updated;
       },
@@ -485,6 +523,7 @@ const harness = (
         const autoInvoiceJobsSnapshot = [...autoInvoiceJobs];
         const refundJobsSnapshot = structuredClone(refundJobs.jobs);
         const refundSnapshot = refundTransitions;
+        const transferredRevocationSnapshot = [...transferredRevocations];
         const consentSnapshot = [...consents];
         const marketingSnapshot = marketingConsents.snapshot();
         const confirmationSnapshot = structuredClone(confirmations.rows);
@@ -509,8 +548,8 @@ const harness = (
               return true;
             },
             claimDue: async () => null,
-            reschedule: async () => undefined,
-            complete: async () => undefined,
+            reschedule: async () => false,
+            complete: async () => false,
           },
           orderRefundJobs: refundJobs.repository,
           orderStaffRefunds: {
@@ -555,6 +594,7 @@ const harness = (
           },
           processedPaymentEvents: deps.processedPaymentEvents,
           enrollmentTransaction: deps.enrollmentTransaction,
+          freeCheckoutFulfilments: { lockStatus: async () => null },
         }).catch((cause: unknown) => err(internal(String(cause))));
         if (result.ok && !options.rejectPaymentCommit) return result;
         members.clear();
@@ -577,6 +617,7 @@ const harness = (
         autoInvoiceJobs.splice(0, autoInvoiceJobs.length, ...autoInvoiceJobsSnapshot);
         refundJobs.jobs.splice(0, refundJobs.jobs.length, ...refundJobsSnapshot);
         refundTransitions = refundSnapshot;
+        transferredRevocations.splice(0, transferredRevocations.length, ...transferredRevocationSnapshot);
         consents.splice(0, consents.length, ...consentSnapshot);
         marketingConsents.restore(marketingSnapshot);
         confirmations.rows.splice(0, confirmations.rows.length, ...confirmationSnapshot);
@@ -595,9 +636,10 @@ const harness = (
             enrollmentEmails.push(message);
             return ok({ id: message.id });
           },
+          deferTenant: async () => undefined,
           claimBatch: async () => ok([]),
           markSent: async () => ok(undefined),
-          markFailed: async () => ok({ redacted: false }),
+          markFailed: async () => ok({ applied: true, redacted: false }),
         },
       }),
     },
@@ -606,9 +648,10 @@ const harness = (
         queued.push({ to: message.to, payload: message.payload });
         return ok({ id: message.id });
       },
+      deferTenant: async () => undefined,
       claimBatch: async () => ok([]),
       markSent: async () => ok(undefined),
-      markFailed: async () => ok({ redacted: false }),
+      markFailed: async () => ok({ applied: true, redacted: false }),
     },
     dispatchEmail: () => undefined,
     dispatchOrderRefunds: () => { refundKicks += 1; },
@@ -616,10 +659,7 @@ const harness = (
     ids: { nextId: () => `id-${++sequence}` },
     consentTokens: { nextToken: () => `confirmation-${++sequence}` },
     clock: { nowIso: () => clockNow },
-    tenantDomains: createInMemoryTenantDomainRepository(),
-    appBaseUrl: 'https://alpha.example.com',
-    baseDomain: 'example.com',
-    singleTenantMode: false,
+    surfaceOrigins: (options.surfaces ?? NO_CUSTOM_DOMAIN).origins(tenantA.id, { appBaseUrl: 'https://alpha.example.com', baseDomain: 'example.com', singleTenantMode: false }),
     exposeMagicLinks: false,
     logger: {
       error: (message: string) => { errors.push(message); },
@@ -649,6 +689,7 @@ const harness = (
     providerCancellations,
     warnings,
     refundTransitions: () => refundTransitions,
+    transferredRevocations,
     staffRefundNotes,
     waitingStaffRefunds,
     carrierRefundOutcomes,
@@ -660,8 +701,8 @@ const harness = (
   };
 };
 
-const subscribedHarness = async () => {
-  const h = harness({ prices: [monthlyPrice('tenant-a')] });
+const subscribedHarness = async (surfaces?: SurfaceScenario) => {
+  const h = harness({ prices: [monthlyPrice('tenant-a')], ...(surfaces === undefined ? {} : { surfaces }) });
   const checkout = await fulfillStripeWebhook(
     tenantA,
     completedEvent({ priceId: 'price-monthly', subscriptionId: 'sub-1' }),
@@ -688,7 +729,7 @@ const couponHarness = (
   } = {},
 ) => {
   const price = options.price;
-  const h = harness({ prices: price === undefined ? [] : [price] });
+  const h = harness(price === undefined ? {} : { prices: [price] });
   const coupon: Coupon = {
     id: 'coupon-1',
     tenantId: tenantA.id,
@@ -771,6 +812,34 @@ const couponHarness = (
     },
   };
   return { ...h, coupon, redemptions };
+};
+
+const fullDiscountCheckout = (input: { legacySnapshot?: boolean; replacedPrice?: boolean; oneTime?: boolean } = {}) => {
+  const price: ProductPrice = { ...monthlyPrice(tenantA.id), active: input.replacedPrice !== true,
+    ...(input.oneTime === true ? { kind: 'one_time', interval: null } : {}) };
+  const h = couponHarness({
+    price,
+    coupon: { value: 100, appliesTo: price.kind === 'recurring' ? 'recurring' : 'one_time', recurringDuration: 'first_invoice' },
+    session: { originalCents: 2900, discountCents: 2900, finalCents: 0 },
+  });
+  const line: OrderLine = {
+    productId: 'product-1', name: 'Membership', productType: 'membership',
+    grossCents: 2900, netCents: 2900, vatRate: 'exempt', vatCents: 0, vatExemptionBasis: null, issuedCount: null,
+    ...(input.legacySnapshot === true ? {} : { priceId: price.id }),
+  };
+  h.deps.checkoutSnapshots = {
+    create: async () => undefined,
+    attachProviderSession: async () => undefined, findByProviderSession: async () => null,
+    findById: async () => ({ id: 'snapshot-subscription', tenantId: tenantA.id, salesLinkId: null,
+      lines: [line], currency: 'PLN', createdAt: now, providerSessionId: 'cs-coupon' }),
+  };
+  const event = completedEvent({ objectId: 'cs-coupon', priceId: price.id,
+    ...(input.oneTime === true ? {} : { subscriptionId: 'sub-full-discount' }),
+    invoiceId: 'in-free-first', paymentStatus: 'no_payment_required', amountTotalCents: 0,
+    discountTotalCents: 2900, couponCheckoutSessionId: 'coupon-session-1' });
+  if (event.checkoutSession === null) throw new Error('Missing checkout session fixture');
+  event.checkoutSession.metadata.checkoutSnapshotId = 'snapshot-subscription';
+  return { ...h, event, line, price };
 };
 
 const consentHarness = async () => {
@@ -1002,7 +1071,7 @@ describe('fulfillStripeWebhook', () => {
     expect(h.queued.filter((message) => message.payload.kind === 'marketing-consent-confirmation')).toHaveLength(1);
   });
 
-  it.each(['legal-config-change', 'missing-capture', 'missing-marketing', 'invalid-definition'] as const)(
+  it.each(['legal-config-change', 'missing-capture', 'missing-marketing'] as const)(
     'preserves paid access and pending consent on permanent %s failures', async (failure) => {
       const h = await consentHarness();
       const captures = h.deps.checkoutConsentCaptures;
@@ -1017,7 +1086,7 @@ describe('fulfillStripeWebhook', () => {
           return {
             ...capture,
             termsAccepted: failure !== 'legal-config-change',
-            selectedDefinitionIds: failure === 'invalid-definition' && !repaired ? ['news', 'missing'] : ['news'],
+            selectedDefinitionIds: ['news'],
             attachedDefinitionIds: ['news', 'missing'],
           };
         },
@@ -1059,6 +1128,38 @@ describe('fulfillStripeWebhook', () => {
       expect(h.autoInvoiceJobs).toHaveLength(1);
     },
   );
+
+  it('completes paid checkout and valid consents when a selected stored definition is missing', async () => {
+    const h = await consentHarness();
+    const captures = h.deps.checkoutConsentCaptures;
+    if (captures === undefined) throw new Error('Missing capture fixture');
+    h.deps.checkoutConsentCaptures = { ...captures, findById: async (tenantId, captureId) => {
+      const capture = await captures.findById(tenantId, captureId);
+      return capture === null ? null : { ...capture, selectedDefinitionIds: ['missing', 'news'], attachedDefinitionIds: ['missing', 'news'] };
+    } };
+    const event = completedEvent({
+      type: 'checkout.session.async_payment_succeeded', id: 'evt_valid_consent',
+      checkoutConsentCaptureId: 'capture-valid', priceId: 'price-monthly', subscriptionId: 'sub-valid',
+    });
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.members.size).toBe(1);
+    expect(h.grants.size).toBe(1);
+    expect(h.orders).toHaveLength(1);
+    expect(h.subscriptions.size).toBe(1);
+    expect(h.autoInvoiceJobs).toHaveLength(1);
+    expect(h.consents).toHaveLength(1);
+    expect(h.marketingConsents.snapshot()).toMatchObject([{ definitionId: 'news' }]);
+    expect(h.confirmations.rows).toHaveLength(1);
+    expect(h.queued.filter((message) => message.payload.kind === 'marketing-consent-confirmation')).toHaveLength(1);
+    expect(h.consentJobs).toEqual([]);
+    expect(h.errors).toEqual([]);
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: false }));
+    expect(h.orders).toHaveLength(1);
+    expect(h.consents).toHaveLength(1);
+    expect(h.marketingConsents.snapshot()).toHaveLength(1);
+    expect(h.confirmations.rows).toHaveLength(1);
+    expect(h.consentJobs).toEqual([]);
+  });
 
   it('limits unsafe consent marker identifiers without changing stored event ids', async () => {
     const h = await consentHarness();
@@ -1291,8 +1392,23 @@ describe('fulfillStripeWebhook', () => {
     expect(h.warnings).toEqual([expect.stringContaining('evt_async_failed')]);
   });
 
-  it('fulfills a session that required no payment', async () => {
+  it('refuses a paid checkout without an amount or captured price evidence', async () => {
     const h = harness();
+    const event = completedEvent();
+    if (event.checkoutSession === null) throw new Error('Missing checkout session fixture');
+    event.checkoutSession.amountTotalCents = null;
+
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual({
+      ok: false, error: { code: 'validation', message: 'Checkout total is missing' },
+    });
+    expect(h.orders).toEqual([]);
+    expect(h.grants.size).toBe(0);
+    expect(h.sent).toEqual([]);
+    expect(h.autoInvoiceJobs).toEqual([]);
+  });
+
+  it('fulfills a session that required no payment', async () => {
+    const h = harness({ prices: [{ ...monthlyPrice(tenantA.id), kind: 'one_time', interval: null, amountCents: 0 }] });
 
     const fulfilled = await fulfillStripeWebhook(
       tenantA,
@@ -1374,6 +1490,7 @@ describe('fulfillStripeWebhook', () => {
     const event = completedEvent({
       checkoutConsentCaptureId: 'coupon-capture',
       id: 'event-coupon',
+      amountTotalCents: 2450,
       objectId: 'cs-coupon',
       couponCheckoutSessionId: 'coupon-session-1',
     });
@@ -1446,7 +1563,7 @@ describe('fulfillStripeWebhook', () => {
 
   it('refuses a free coupon checkout once the redemption limit is consumed', async () => {
     const h = couponHarness({
-      coupon: { maxRedemptions: 1 },
+      coupon: { value: 100, maxRedemptions: 1 },
       session: {
         providerSessionId: null,
         originalCents: 4900,
@@ -1472,7 +1589,7 @@ describe('fulfillStripeWebhook', () => {
     expect(await fulfillStripeWebhook(tenantA, freeEvent('evt-free-2', 'second@example.com'), h.deps))
       .toEqual({
         ok: false,
-        error: { code: 'validation', message: 'Coupon redemption limit reached' },
+        error: { code: 'validation', message: 'A payment-free checkout requires a full validated discount or zero configured prices' },
       });
     expect(h.grants.size).toBe(1);
     expect(h.orders).toHaveLength(1);
@@ -1481,7 +1598,7 @@ describe('fulfillStripeWebhook', () => {
 
   it('refuses a free coupon checkout when the coupon was archived after its payment page opened', async () => {
     const h = couponHarness({
-      coupon: { status: 'archived' },
+      coupon: { value: 100, status: 'archived' },
       session: { providerSessionId: null, originalCents: 4900, discountCents: 4900, finalCents: 0 },
     });
     const event = completedEvent({
@@ -1490,27 +1607,178 @@ describe('fulfillStripeWebhook', () => {
 
     expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual({
       ok: false,
-      error: { code: 'validation', message: 'Coupon redemption limit reached' },
+      error: { code: 'validation', message: 'A payment-free checkout requires a full validated discount or zero configured prices' },
     });
     expect(h.grants.size).toBe(0);
     expect(h.orders).toHaveLength(0);
     expect(h.redemptions).toHaveLength(0);
   });
 
+  it.each([
+    { name: 'a legacy snapshot without a price ID', legacySnapshot: true },
+    { name: 'a price replaced while the provider session was open', replacedPrice: true },
+    { name: 'a legacy snapshot and a replaced price', legacySnapshot: true, replacedPrice: true },
+  ])('fulfills a fully discounted subscription with $name and its subsequent paid renewal', async (scenario) => {
+    const h = fullDiscountCheckout(scenario);
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: false }));
+    expect(h.orders).toHaveLength(1);
+    expect(h.orders).toMatchObject([{ amountCents: 0, discountCents: 2900, priceId: 'price-monthly', kind: 'recurring' }]);
+    expect(h.grants.size).toBe(1);
+    expect(Array.from(h.subscriptions.values())).toMatchObject([{ priceId: 'price-monthly', providerSubscriptionId: 'sub-full-discount', status: 'active' }]);
+    expect(h.redemptions).toHaveLength(1);
+    h.setNow('1998-08-14T10:01:00.000Z');
+    const event = invoiceEvent({ id: 'evt-paid-renewal', type: 'invoice.paid', invoiceId: 'in-paid-renewal',
+      subscriptionId: 'sub-full-discount', periodEnd: '1998-09-14T10:00:00.000Z' });
+    if (event.invoice === undefined || event.invoice === null) throw new Error('Missing invoice fixture');
+    event.invoice.amountCents = 2900;
+    event.invoice.currency = 'PLN';
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: false }));
+    expect(h.grants.size).toBe(1);
+    expect(h.redemptions).toHaveLength(1);
+    expect(h.orders).toHaveLength(2);
+    expect(h.orders[1]).toMatchObject({ amountCents: 2900, kind: 'recurring', status: 'paid' });
+    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-09-17T10:00:00.000Z');
+  });
+
+  it.each([
+    { name: 'a legacy snapshot', legacySnapshot: true },
+    { name: 'a replaced price', replacedPrice: true },
+    { name: 'a legacy snapshot and replaced price', legacySnapshot: true, replacedPrice: true },
+  ])('fulfills a fully discounted one-time purchase with $name without duplicate completion', async (scenario) => {
+    const h = fullDiscountCheckout({ ...scenario, oneTime: true });
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: false }));
+    expect(h.orders).toHaveLength(1);
+    expect(h.orders[0]).toMatchObject({ amountCents: 0, discountCents: 2900, kind: 'one_time' });
+    expect(h.grants.size).toBe(1);
+    expect(h.redemptions).toHaveLength(1);
+    expect(h.subscriptions.size).toBe(0);
+  });
+
+  it('refuses a partial-coupon payment below the captured discounted price', async () => {
+    const h = fullDiscountCheckout({ legacySnapshot: true, replacedPrice: true, oneTime: true });
+    h.coupon.value = 50;
+    if (h.deps.couponCheckoutSessions === undefined || h.event.checkoutSession === null) throw new Error('Missing coupon fixture');
+    const findSession = h.deps.couponCheckoutSessions.findById;
+    h.deps.couponCheckoutSessions.findById = async (...args) => {
+      const session = await findSession(...args);
+      return session === null ? null : { ...session, discountCents: 1450, finalCents: 1450 };
+    };
+    h.event.checkoutSession.paymentStatus = 'paid';
+    h.event.checkoutSession.amountTotalCents = 1449;
+    h.event.checkoutSession.discountTotalCents = 1450;
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Checkout total does not match its lines')));
+    expect(h.orders).toEqual([]);
+    expect(h.grants.size).toBe(0);
+    expect(h.redemptions).toEqual([]);
+  });
+
+  it.each(['legacy snapshot', 'price ID', 'quantity', 'partial coupon', 'replaced price'] as const)(
+    'refuses a positive snapshot amount that was never configured: %s', async (scenario) => {
+      const h = fullDiscountCheckout({ legacySnapshot: scenario === 'legacy snapshot', oneTime: true, replacedPrice: scenario === 'replaced price' });
+      if (h.event.checkoutSession === null) throw new Error('Missing checkout session fixture');
+      h.line.grossCents = scenario === 'quantity' ? 3300 : 1100;
+      h.line.netCents = h.line.grossCents;
+      if (scenario === 'quantity') h.line.quantity = 3;
+      h.event.checkoutSession.paymentStatus = 'paid';
+      h.event.checkoutSession.amountTotalCents = h.line.grossCents;
+      h.event.checkoutSession.discountTotalCents = 0;
+      h.event.checkoutSession.metadata.couponCheckoutSessionId = null;
+      if (scenario === 'legacy snapshot') h.event.checkoutSession.metadata.priceId = null;
+      if (scenario === 'partial coupon') {
+        h.coupon.value = 50;
+        if (h.deps.couponCheckoutSessions === undefined) throw new Error('Missing coupon fixture');
+        const find = h.deps.couponCheckoutSessions.findById;
+        h.deps.couponCheckoutSessions.findById = async (...args) => {
+          const captured = await find(...args);
+          return captured === null ? null : { ...captured, originalCents: 1100, discountCents: 550, finalCents: 550 };
+        };
+        h.event.checkoutSession.metadata.couponCheckoutSessionId = 'coupon-session-1';
+        h.event.checkoutSession.amountTotalCents = 550;
+        h.event.checkoutSession.discountTotalCents = 550;
+      }
+      expect(h.price.amountCents).toBe(2900);
+      expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Checkout does not match its configured prices')));
+      expect(h.orders).toEqual([]);
+      expect(h.grants.size).toBe(0);
+      expect(h.redemptions).toEqual([]);
+    },
+  );
+
+  it('honors a paid quote proven by its recorded configured price after that price is replaced', async () => {
+    const h = fullDiscountCheckout({ oneTime: true, replacedPrice: true });
+    if (h.event.checkoutSession === null) throw new Error('Missing checkout session fixture');
+    h.event.checkoutSession.paymentStatus = 'paid';
+    h.event.checkoutSession.amountTotalCents = 2900;
+    h.event.checkoutSession.discountTotalCents = 0;
+    h.event.checkoutSession.metadata.couponCheckoutSessionId = null;
+    h.deps.prices.listActiveByProducts = async () => [{ ...h.price, id: 'price-new', active: true, amountCents: 4900 }];
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders).toMatchObject([{ amountCents: 2900, priceId: h.price.id, status: 'paid' }]);
+    expect(h.grants.size).toBe(1);
+  });
+
+  it('refuses a snapshot price row created only after the quote was captured', async () => {
+    const h = fullDiscountCheckout({ oneTime: true });
+    if (h.event.checkoutSession === null) throw new Error('Missing checkout session fixture');
+    h.price.createdAt = '1998-07-15T10:00:00.000Z';
+    h.event.checkoutSession.paymentStatus = 'paid';
+    h.event.checkoutSession.amountTotalCents = 2900;
+    h.event.checkoutSession.discountTotalCents = 0;
+    h.event.checkoutSession.metadata.couponCheckoutSessionId = null;
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Checkout does not match its configured prices')));
+    expect(h.orders).toEqual([]);
+    expect(h.grants.size).toBe(0);
+  });
+
+  it.each(['lower captured amount', 'zero captured amount', 'missing discount', 'wrong currency', 'imported price', 'foreign tenant'] as const)(
+    'refuses a replaced subscription price with %s', async (reason) => {
+      const h = fullDiscountCheckout({ legacySnapshot: true, replacedPrice: true });
+      if (h.event.checkoutSession === null) throw new Error('Missing checkout session fixture');
+      if (reason === 'lower captured amount') {
+        h.line.grossCents = 1100;
+        h.event.checkoutSession.discountTotalCents = 1100;
+      }
+      if (reason === 'zero captured amount') {
+        h.line.grossCents = 0;
+        h.event.checkoutSession.discountTotalCents = 0;
+      }
+      if (reason === 'missing discount') h.event.checkoutSession.discountTotalCents = 0;
+      if (reason === 'wrong currency') h.price.currency = 'EUR';
+      if (reason === 'imported price') h.price.imported = true;
+      if (reason === 'foreign tenant') h.price.tenantId = 'tenant-other';
+      expect((await fulfillStripeWebhook(tenantA, h.event, h.deps)).ok).toBe(false);
+      expect(h.orders).toEqual([]);
+      expect(h.grants.size).toBe(0);
+      expect(h.subscriptions.size).toBe(0);
+      expect(h.redemptions).toEqual([]);
+    },
+  );
+
+  it('refuses a replaced subscription price for immediate simulated fulfillment', async () => {
+    const h = fullDiscountCheckout({ replacedPrice: true });
+    expect((await fulfillStripeWebhook(tenantA, h.event, h.deps, 'simulated')).ok).toBe(false);
+    expect(h.orders).toEqual([]);
+    expect(h.grants.size).toBe(0);
+    expect(h.subscriptions.size).toBe(0);
+  });
+
   it('refuses a subscription checkout whose free first invoice used a coupon archived after its payment page opened', async () => {
     const h = couponHarness({
       price: monthlyPrice('tenant-a'),
       coupon: { status: 'archived', value: 100, appliesTo: 'recurring', recurringDuration: 'forever' },
-      session: { originalCents: 4900, discountCents: 4900, finalCents: 0 },
+      session: { originalCents: 2900, discountCents: 2900, finalCents: 0 },
     });
     const event = completedEvent({
       id: 'evt-free-sub-archived', objectId: 'cs-coupon', priceId: 'price-monthly', subscriptionId: 'sub-free-archived',
-      invoiceId: 'in-free-archived-1', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 0, discountTotalCents: 4900,
+      invoiceId: 'in-free-archived-1', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 0, discountTotalCents: 2900,
     });
 
     expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual({
       ok: false,
-      error: { code: 'validation', message: 'Coupon redemption limit reached' },
+      error: { code: 'validation', message: 'A payment-free checkout requires a full validated discount or zero configured prices' },
     });
     expect(h.grants.size).toBe(0);
     expect(h.orders).toHaveLength(0);
@@ -1847,6 +2115,31 @@ describe('fulfillStripeWebhook', () => {
     },
   );
 
+  it.each(['invoice.paid', 'invoice.payment_failed'] as const)('refuses an unparseable %s of an owned subscription as retryable without changing it', async (type) => {
+    const h = await subscribedHarness();
+    const orders = [...h.orders];
+    const event = { ...invoiceEvent({ id: 'evt_unparseable', type, invoiceId: 'in-unparseable', subscriptionId: 'sub-1' }), invoiceUnparseable: true as const };
+
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(err(internal('Stripe invoice could not be parsed')));
+
+    expect(h.subscriptions.get(h.subscription.id)).toEqual(h.subscription);
+    expect(h.orders).toEqual(orders);
+  });
+
+  it.each(['invoice.paid', 'invoice.payment_failed'] as const)('acknowledges an unparseable %s of a stored subscription of the other payment mode', async (type) => {
+    const h = await subscribedHarness();
+    const subscription = { ...h.subscription, mode: 'test' as const };
+    h.subscriptions.set(h.subscription.id, subscription);
+    const orders = [...h.orders];
+    const event = { ...invoiceEvent({ id: 'evt_unparseable_other_mode', type, invoiceId: 'in-unparseable', subscriptionId: 'sub-1' }), mode: 'live' as const, invoiceUnparseable: true as const };
+
+    expect(await validateStripeInvoiceTenant(tenantA.id, event, h.deps)).toEqual(ok('other-mode'));
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: false }));
+
+    expect(h.subscriptions.get(h.subscription.id)).toEqual(subscription);
+    expect(h.orders).toEqual(orders);
+  });
+
   it.each([false, true].flatMap((metadata) => (['customer', 'invoice'] as const).map((record) => ({ record, metadata }))))(
     'acknowledges a stored foreign $record with tenant metadata $metadata even when the invoice subscription is local', async ({ record, metadata }) => {
     const h = await subscribedHarness();
@@ -2149,6 +2442,28 @@ describe('fulfillStripeWebhook', () => {
     });
   });
 
+  it.each([
+    { given: 'lifetime access', staffExpiry: null, kept: null },
+    { given: 'access that ends later', staffExpiry: '1999-01-01T00:00:00.000Z', kept: '1999-01-01T00:00:00.000Z' },
+    { given: 'access that ends sooner', staffExpiry: '1998-08-20T00:00:00.000Z', kept: '1998-09-17T10:00:00.000Z' },
+  ])('keeps the longer access when staff first gave $given while a renewal was creating its grant', async ({ staffExpiry, kept }) => {
+    const h = await subscribedHarness();
+    const [stored] = h.grants.values();
+    if (stored === undefined) throw new Error('checkout did not create a grant');
+    h.grants.clear();
+    const { createGrant } = h.deps.grants;
+    vi.spyOn(h.deps.grants, 'createGrant').mockImplementationOnce(async (tenantId, grant) => {
+      await createGrant(tenantId, { ...stored, id: 'grant-staff', source: 'manual', expiresAt: staffExpiry });
+      return createGrant(tenantId, grant);
+    });
+
+    expect(await fulfillStripeWebhook(tenantA, invoiceEvent({
+      id: 'evt-overlap', type: 'invoice.paid', invoiceId: 'in-overlap', subscriptionId: 'sub-1', periodEnd: '1998-09-14T10:00:00.000Z',
+    }), h.deps)).toEqual({ ok: true, value: { processed: true } });
+
+    expect(Array.from(h.grants.values())).toEqual([expect.objectContaining({ id: 'grant-staff', expiresAt: kept })]);
+  });
+
   it('leaves a renewal unknown if its initial order has no invoice choice', async () => {
     const h = await subscribedHarness();
     const result = await fulfillStripeWebhook(tenantA, invoiceEvent({ id: 'evt-renew', type: 'invoice.paid', invoiceId: 'in-renew', subscriptionId: 'sub-1' }), h.deps);
@@ -2257,6 +2572,162 @@ describe('fulfillStripeWebhook', () => {
     ]);
   });
 
+  it('records a paid proration without renewing a past-due subscription or its grant', async () => {
+    const h = await subscribedHarness();
+    await fulfillStripeWebhook(tenantA, invoiceEvent({
+      id: 'evt-unpaid-cycle', type: 'invoice.payment_failed', invoiceId: 'in-unpaid-cycle', subscriptionId: 'sub-1',
+    }), h.deps);
+    const subscriptionBefore = h.subscriptions.get(h.subscription.id);
+    const grantBefore = structuredClone([...h.grants.values()]);
+    const event: PaymentWebhookEvent = {
+      ...invoiceEvent({ id: 'evt-proration', type: 'invoice.paid', invoiceId: 'in-proration', subscriptionId: 'sub-1' }),
+      invoice: { subscriptionId: 'sub-1', periodEnd: null, renewsSubscription: false, amountCents: 500, currency: 'PLN', paymentIntentId: 'pi-proration' },
+    };
+
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: false }));
+
+    expect(h.subscriptions.get(h.subscription.id)).toEqual(subscriptionBefore);
+    expect([...h.grants.values()]).toEqual(grantBefore);
+    expect(h.orders).toHaveLength(3);
+    expect(h.orders[2]).toMatchObject({ status: 'paid', amountCents: 500, providerObjectIds: { invoice: 'in-proration', paymentIntent: 'pi-proration' } });
+  });
+
+  it.each(['none', 'older renewal', 'newer renewal'] as const)('settles a failed proration without extending access and preserves an independent %s', async (unpaid) => {
+    const h = await subscribedHarness();
+    const initial = h.orders[0];
+    if (initial === undefined) throw new Error('Missing subscription order');
+    h.orders[0] = { ...initial, invoiceRequested: true };
+    const failRenewal = () => fulfillStripeWebhook(tenantA, invoiceEvent({
+      id: 'evt-independent-failure', type: 'invoice.payment_failed', invoiceId: 'in-independent', subscriptionId: 'sub-1',
+    }), h.deps);
+    if (unpaid === 'older renewal') expect(await failRenewal()).toEqual(ok({ processed: true }));
+    const failed = invoiceEvent({ id: 'evt-proration-failed', type: 'invoice.payment_failed', invoiceId: 'in-proration-recovery', subscriptionId: 'sub-1' });
+    expect(await fulfillStripeWebhook(tenantA, { ...failed, invoice: { ...failed.invoice, subscriptionId: 'sub-1', periodEnd: null, amountCents: 500, currency: 'PLN' } }, h.deps))
+      .toEqual(ok({ processed: true }));
+    const failedOrder = h.orders.find((order) => order.providerObjectIds.invoice === 'in-proration-recovery');
+    expect(failedOrder).toMatchObject({ status: 'failed', invoiceRequested: true });
+    if (unpaid === 'newer renewal') expect(await failRenewal()).toEqual(ok({ processed: true }));
+    const subscriptionBefore = h.subscriptions.get(h.subscription.id);
+    const grantsBefore = structuredClone([...h.grants.values()]);
+    const orderCount = h.orders.length;
+    const paidAt = '1998-07-15T10:00:00.000Z';
+    h.setNow(paidAt);
+    const paid: PaymentWebhookEvent = {
+      ...invoiceEvent({ id: 'evt-proration-recovered', type: 'invoice.paid', invoiceId: 'in-proration-recovery', subscriptionId: 'sub-1' }),
+      invoice: { subscriptionId: 'sub-1', periodEnd: null, renewsSubscription: false, amountCents: 500, currency: 'PLN',
+        paymentIntentId: 'pi-successful-attempt', chargeId: 'ch-successful-attempt' },
+    };
+    expect(await fulfillStripeWebhook(tenantA, paid, h.deps)).toEqual(ok({ processed: true }));
+    const restored = h.subscriptions.get(h.subscription.id);
+    expect(restored).toEqual({ ...subscriptionBefore, status: unpaid === 'none' ? 'active' : 'past_due',
+      updatedAt: unpaid === 'none' ? paidAt : subscriptionBefore?.updatedAt });
+    expect([...h.grants.values()]).toEqual(grantsBefore);
+    expect(h.orders.find((order) => order.id === failedOrder?.id)).toMatchObject({ status: 'paid', paidAt, amountCents: 500, invoiceRequested: true,
+      providerObjectIds: { invoice: 'in-proration-recovery', subscription: 'sub-1', paymentIntent: 'pi-successful-attempt', charge: 'ch-successful-attempt' } });
+    const ordersBeforeReplay = structuredClone(h.orders);
+    h.setNow('1998-07-16T10:00:00.000Z');
+    expect(await fulfillStripeWebhook(tenantA, paid, h.deps)).toEqual(ok({ processed: false }));
+    expect(await fulfillStripeWebhook(tenantA, { ...paid, id: 'evt-proration-another-paid' }, h.deps)).toEqual(ok({ processed: false }));
+    expect(h.orders).toHaveLength(orderCount);
+    expect(h.orders).toEqual(ordersBeforeReplay);
+    expect(h.subscriptions.get(h.subscription.id)).toEqual(restored);
+    expect([...h.grants.values()]).toEqual(grantsBefore);
+  });
+
+  it.each(['past_due', 'unpaid', 'active'])(
+    'keeps the paid period and access when an unpaid renewal is reported as %s',
+    async (status) => {
+      const h = await subscribedHarness();
+      const rolled = await fulfillStripeWebhook(
+        tenantA,
+        subscriptionEvent({
+          id: 'evt-unpaid-roll',
+          type: 'customer.subscription.updated',
+          subscriptionId: 'sub-1',
+          status,
+          currentPeriodEnd: '1998-09-14T10:00:00.000Z',
+        }),
+        h.deps,
+      );
+      const failed = await fulfillStripeWebhook(
+        tenantA,
+        invoiceEvent({ id: 'evt-unpaid-renewal', type: 'invoice.payment_failed', invoiceId: 'in-2', subscriptionId: 'sub-1' }),
+        h.deps,
+      );
+
+      expect(rolled).toEqual(ok({ processed: true }));
+      expect(failed).toEqual(ok({ processed: true }));
+      expect(h.subscriptions.get(h.subscription.id)).toMatchObject({
+        status: 'past_due',
+        currentPeriodEnd: '1998-08-14T10:00:00.000Z',
+      });
+      expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-08-17T10:00:00.000Z');
+      expect(h.queued.map((message) => message.payload)).toEqual([
+        expect.objectContaining({ kind: 'subscription-payment-failed', accessEndsAt: '1998-08-17T10:00:00.000Z' }),
+      ]);
+
+      const ended = await fulfillStripeWebhook(
+        tenantA,
+        subscriptionEvent({
+          id: 'evt-unpaid-deleted',
+          type: 'customer.subscription.deleted',
+          subscriptionId: 'sub-1',
+          status: 'canceled',
+          currentPeriodEnd: '1998-09-14T10:00:00.000Z',
+        }),
+        h.deps,
+      );
+
+      expect(ended).toEqual(ok({ processed: true }));
+      expect(h.subscriptions.get(h.subscription.id)).toMatchObject({
+        status: 'canceled',
+        currentPeriodEnd: '1998-08-14T10:00:00.000Z',
+      });
+      expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-08-14T10:00:00.000Z');
+      expect(h.queued.at(-1)?.payload).toMatchObject({ kind: 'subscription-ended', accessEndsAt: '1998-08-14T10:00:00.000Z' });
+    },
+  );
+
+  it('extends the period and access once the renewal of a past_due subscription is paid', async () => {
+    const h = await subscribedHarness();
+    await fulfillStripeWebhook(
+      tenantA,
+      invoiceEvent({ id: 'evt-renewal-failed', type: 'invoice.payment_failed', invoiceId: 'in-2', subscriptionId: 'sub-1' }),
+      h.deps,
+    );
+    await fulfillStripeWebhook(
+      tenantA,
+      subscriptionEvent({
+        id: 'evt-renewal-past-due',
+        type: 'customer.subscription.updated',
+        subscriptionId: 'sub-1',
+        status: 'past_due',
+        currentPeriodEnd: '1998-09-14T10:00:00.000Z',
+      }),
+      h.deps,
+    );
+
+    const paid = await fulfillStripeWebhook(
+      tenantA,
+      invoiceEvent({
+        id: 'evt-renewal-paid',
+        type: 'invoice.paid',
+        invoiceId: 'in-2',
+        subscriptionId: 'sub-1',
+        periodEnd: '1998-09-14T10:00:00.000Z',
+      }),
+      h.deps,
+    );
+
+    expect(paid).toEqual(ok({ processed: true }));
+    expect(h.subscriptions.get(h.subscription.id)).toMatchObject({
+      status: 'active',
+      currentPeriodEnd: '1998-09-14T10:00:00.000Z',
+    });
+    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-09-17T10:00:00.000Z');
+  });
+
   it('does not inherit an invoice request from a subscription order in another mode', async () => {
     const h = await subscribedHarness();
     const [initial] = h.orders;
@@ -2341,11 +2812,16 @@ describe('fulfillStripeWebhook', () => {
     expect(h.queued).toEqual([]);
   });
 
-  it('expires the grant at the paid period end when cancellation is scheduled', async () => {
-    const h = await subscribedHarness();
-    h.deps.tenantDomains = createInMemoryTenantDomainRepository([
-      tenantDomainFixture({ id: 'domain-1', tenantId: tenantA.id, domain: 'courses.example.org', verified: true }),
-    ]);
+  it.each(SURFACE_SCENARIOS)('links the payment-failed notice to the member origin: $name', async (surfaces) => {
+    const h = await subscribedHarness(surfaces);
+    h.deps.tenants.findSettings = async () => tenantSettingsSchema.parse({ name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null, supportEmail: 'help@example.com' });
+    await fulfillStripeWebhook(tenantA, invoiceEvent({ id: 'evt-3', type: 'invoice.payment_failed', invoiceId: 'in-2', subscriptionId: 'sub-1' }), h.deps);
+    const member = `https://${surfaces.host('member', 'alpha.example.com')}`;
+    expect(h.queued.at(-1)?.payload).toMatchObject({ contactUrl: `${member}/account?support=open`, workspaceUrl: `${member}/` });
+  });
+
+  it.each(SURFACE_SCENARIOS)('expires the grant at the paid period end when cancellation is scheduled: $name', async (surfaces) => {
+    const h = await subscribedHarness(surfaces);
 
     await fulfillStripeWebhook(
       tenantA,
@@ -2355,16 +2831,16 @@ describe('fulfillStripeWebhook', () => {
         subscriptionId: 'sub-1',
         cancelAtPeriodEnd: true,
         status: 'active',
-        currentPeriodEnd: '1998-08-20T10:00:00.000Z',
+        currentPeriodEnd: '1998-08-14T10:00:00.000Z',
       }),
       h.deps,
     );
     expect(h.subscriptions.get(h.subscription.id)).toMatchObject({
       status: 'active',
       cancelAtPeriodEnd: true,
-      currentPeriodEnd: '1998-08-20T10:00:00.000Z',
+      currentPeriodEnd: '1998-08-14T10:00:00.000Z',
     });
-    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-08-20T10:00:00.000Z');
+    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-08-14T10:00:00.000Z');
 
     await fulfillStripeWebhook(
       tenantA,
@@ -2372,23 +2848,23 @@ describe('fulfillStripeWebhook', () => {
         id: 'evt-5',
         type: 'customer.subscription.deleted',
         subscriptionId: 'sub-1',
-        currentPeriodEnd: '1998-08-20T10:00:00.000Z',
+        currentPeriodEnd: '1998-08-14T10:00:00.000Z',
       }),
       h.deps,
     );
     expect(h.subscriptions.get(h.subscription.id)).toMatchObject({
       status: 'canceled',
-      currentPeriodEnd: '1998-08-20T10:00:00.000Z',
+      currentPeriodEnd: '1998-08-14T10:00:00.000Z',
     });
-    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-08-20T10:00:00.000Z');
+    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-08-14T10:00:00.000Z');
     expect(h.orders).toHaveLength(1);
     expect(h.queued).toEqual([
       {
         to: 'buyer@example.com',
         payload: expect.objectContaining({
           kind: 'subscription-ended',
-          offerUrl: 'https://courses.example.org/',
-          accessEndsAt: '1998-08-20T10:00:00.000Z',
+          offerUrl: `https://${surfaces.host('storefront', 'alpha.example.com')}/`,
+          accessEndsAt: '1998-08-14T10:00:00.000Z',
         }),
       },
     ]);
@@ -2405,7 +2881,7 @@ describe('fulfillStripeWebhook', () => {
         subscriptionId: 'sub-1',
         cancelAtPeriodEnd: true,
         status: 'active',
-        currentPeriodEnd: '1998-08-20T10:00:00.000Z',
+        currentPeriodEnd: '1998-08-14T10:00:00.000Z',
       }),
       h.deps,
     );
@@ -2417,7 +2893,7 @@ describe('fulfillStripeWebhook', () => {
         subscriptionId: 'sub-1',
         cancelAtPeriodEnd: false,
         status: 'active',
-        currentPeriodEnd: '1998-08-20T10:00:00.000Z',
+        currentPeriodEnd: '1998-08-14T10:00:00.000Z',
       }),
       h.deps,
     );
@@ -2427,9 +2903,9 @@ describe('fulfillStripeWebhook', () => {
     expect(h.subscriptions.get(h.subscription.id)).toMatchObject({
       status: 'active',
       cancelAtPeriodEnd: false,
-      currentPeriodEnd: '1998-08-20T10:00:00.000Z',
+      currentPeriodEnd: '1998-08-14T10:00:00.000Z',
     });
-    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-08-23T10:00:00.000Z');
+    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-08-17T10:00:00.000Z');
   });
 
   it('ignores a subscription update created before the last applied one', async () => {
@@ -2443,7 +2919,7 @@ describe('fulfillStripeWebhook', () => {
         subscriptionId: 'sub-1',
         cancelAtPeriodEnd: true,
         status: 'active',
-        currentPeriodEnd: '1998-08-20T10:00:00.000Z',
+        currentPeriodEnd: '1998-08-14T10:00:00.000Z',
         createdAt: '1998-07-14T10:05:00.000Z',
       }),
       h.deps,
@@ -2465,7 +2941,7 @@ describe('fulfillStripeWebhook', () => {
     expect(stale).toEqual({ ok: true, value: { processed: false } });
     expect(h.subscriptions.get(h.subscription.id)).toMatchObject({
       cancelAtPeriodEnd: true,
-      currentPeriodEnd: '1998-08-20T10:00:00.000Z',
+      currentPeriodEnd: '1998-08-14T10:00:00.000Z',
     });
   });
 
@@ -2671,6 +3147,14 @@ describe('fulfillStripeWebhook', () => {
     expect(h.orders[0]?.status).toBe('refunded');
     expect(Array.from(h.grants.values())[0]?.expiresAt).toBe(now);
     expect(h.refundTransitions()).toBe(1);
+    expect(h.transferredRevocations).toEqual([{
+      tenantId: tenantA.id,
+      originMemberId: h.orders[0]?.memberId,
+      productId: h.orders[0]?.productId,
+      mode: h.orders[0]?.mode,
+      at: now,
+      keep: 0,
+    }]);
   });
 
   it('cancels Stripe before locally canceling a refunded recurring subscription', async () => {
@@ -2789,6 +3273,120 @@ describe('fulfillStripeWebhook', () => {
       }]);
     },
   );
+
+  const firstInvoiceHarness = async (checkout: { paymentIntentId?: string | null; chargeId?: string } = {}) => {
+    const h = harness({ prices: [monthlyPrice('tenant-a')] });
+    const completed = await fulfillStripeWebhook(
+      tenantA,
+      completedEvent({
+        priceId: 'price-monthly',
+        subscriptionId: 'sub-1',
+        invoiceId: 'in-first',
+        paymentIntentId: checkout.paymentIntentId ?? null,
+        ...(checkout.chargeId === undefined ? {} : { chargeId: checkout.chargeId }),
+      }),
+      h.deps,
+    );
+    expect(completed).toEqual(ok({ processed: true }));
+    return h;
+  };
+  const firstInvoicePaid = (id: string) => invoiceEvent({
+    id,
+    type: 'invoice.paid',
+    invoiceId: 'in-first',
+    subscriptionId: 'sub-1',
+    periodEnd: '1998-08-14T10:00:00.000Z',
+  });
+
+  it.each([
+    ['charge.refunded', 'paymentIntent'],
+    ['charge.refunded', 'charge'],
+    ['charge.dispute.created', 'paymentIntent'],
+    ['charge.dispute.created', 'charge'],
+  ] as const)(
+    'handles %s for the first subscription payment correlated only by %s after invoice.paid stores it',
+    async (type, correlation) => {
+      const h = await firstInvoiceHarness();
+      expect(h.orders[0]?.providerObjectIds).not.toHaveProperty('paymentIntent');
+      expect(h.orders[0]?.providerObjectIds).not.toHaveProperty('charge');
+
+      expect(await fulfillStripeWebhook(tenantA, firstInvoicePaid('evt-first-paid'), h.deps)).toEqual(ok({ processed: true }));
+      expect(await fulfillStripeWebhook(tenantA, firstInvoicePaid('evt-first-paid-again'), h.deps)).toEqual(ok({ processed: false }));
+
+      expect(h.orders).toHaveLength(1);
+      expect(h.orders[0]?.providerObjectIds).toMatchObject({
+        checkoutSession: 'cs-1',
+        invoice: 'in-first',
+        subscription: 'sub-1',
+        paymentIntent: 'pi-in-first',
+        charge: 'ch-in-first',
+      });
+      expect(h.grants.size).toBe(1);
+      expect(new Set(h.autoInvoiceJobs.map((job) => job.orderId))).toEqual(new Set([h.orders[0]?.id]));
+
+      const chargeId = correlation === 'charge' ? 'ch-in-first' : null;
+      const paymentIntentId = correlation === 'paymentIntent' ? 'pi-in-first' : null;
+      const adjustment: PaymentWebhookEvent = {
+        id: 'evt-first-adjustment',
+        type,
+        objectId: type === 'charge.refunded' ? 'ch-in-first' : 'dp-first',
+        checkoutSession: null,
+        adjustment: {
+          chargeId,
+          paymentIntentId,
+          invoiceId: null,
+          ...(type === 'charge.refunded'
+            ? { refund: { full: true, amountRefundedCents: 2900, amountCents: 2900 } }
+            : {}),
+        },
+      };
+
+      expect(await fulfillStripeWebhook(tenantA, adjustment, h.deps)).toEqual(ok({ processed: true }));
+      expect(h.orders.map((order) => order.status)).toEqual(['refunded']);
+      expect(h.subscriptions.get(Array.from(h.subscriptions.keys())[0] ?? '')?.status).toBe('canceled');
+      expect(Array.from(h.grants.values())[0]?.expiresAt).toBe(now);
+      expect(h.refundTransitions()).toBe(1);
+      expect(h.providerCancellations).toHaveLength(1);
+    },
+  );
+
+  it('keeps payment references the first order already holds when invoice.paid reports others', async () => {
+    const h = await firstInvoiceHarness({ paymentIntentId: 'pi-checkout' });
+
+    expect(await fulfillStripeWebhook(tenantA, firstInvoicePaid('evt-first-paid'), h.deps)).toEqual(ok({ processed: true }));
+
+    expect(h.orders).toHaveLength(1);
+    expect(h.orders[0]?.providerObjectIds).toMatchObject({ paymentIntent: 'pi-checkout', charge: 'ch-in-first' });
+  });
+
+  it('matches a dispute of the first payment when invoice.paid arrived before the checkout', async () => {
+    const h = harness({ prices: [monthlyPrice('tenant-a')] });
+    expect(await fulfillStripeWebhook(tenantA, firstInvoicePaid('evt-early-paid'), h.deps)).toEqual(ok({ processed: false }));
+    expect(await fulfillStripeWebhook(
+      tenantA,
+      completedEvent({
+        priceId: 'price-monthly',
+        subscriptionId: 'sub-1',
+        invoiceId: 'in-first',
+        paymentIntentId: 'pi-in-first',
+        chargeId: 'ch-in-first',
+      }),
+      h.deps,
+    )).toEqual(ok({ processed: true }));
+    expect(h.orders[0]?.providerObjectIds).toMatchObject({ paymentIntent: 'pi-in-first', charge: 'ch-in-first' });
+
+    const dispute: PaymentWebhookEvent = {
+      id: 'evt-early-dispute',
+      type: 'charge.dispute.created',
+      objectId: 'dp-early',
+      checkoutSession: null,
+      adjustment: { chargeId: 'ch-in-first', paymentIntentId: null, invoiceId: null },
+    };
+
+    expect(await fulfillStripeWebhook(tenantA, dispute, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders.map((order) => order.status)).toEqual(['refunded']);
+    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe(now);
+  });
 
   it('applies a subscription deletion that lands after a refund-driven cancellation', async () => {
     const h = await subscribedHarness();
@@ -2979,6 +3577,14 @@ describe('fulfillStripeWebhook', () => {
     expect(result).toEqual({ ok: true, value: { processed: true } });
     expect(h.orders.map((order) => order.status)).toEqual(['refunded', 'paid']);
     expect(Array.from(h.grants.values())[0]?.expiresAt).toBeNull();
+    expect(h.transferredRevocations).toEqual([{
+      tenantId: tenantA.id,
+      originMemberId: h.orders[0]?.memberId,
+      productId: h.orders[0]?.productId,
+      mode: h.orders[0]?.mode,
+      at: now,
+      keep: 0,
+    }]);
   });
 
   it('keeps the grant and the subscription when only part of the charge is refunded', async () => {
@@ -3367,7 +3973,7 @@ describe('checkout stock commit in the payment webhook', () => {
   });
 
   it('records a cancelled order paid with zero without a refund job', async () => {
-    const h = harness({ productType: 'physical' });
+    const h = harness({ productType: 'physical', prices: [{ ...monthlyPrice(tenantA.id), kind: 'one_time', interval: null, amountCents: 0 }] });
     const stock = createStockRepositoryFake();
     stock.track(tenantA.id, 'product-1', 0);
     h.deps.stock = stock.repository;
@@ -3422,6 +4028,66 @@ describe('Stripe payment mode isolation', () => {
     expect(h.events.size).toBe(eventsBefore);
     expect(h.sent).toHaveLength(1);
     expect(h.warnings.some((message) => message.includes('ignored'))).toBe(true);
+  });
+
+  it.each([
+    ['without a recorded order', undefined],
+    ['against a staff test order', 'cs-test'],
+  ] as const)('never provisions an anonymous buyer from a test-mode checkout %s', async (_case, objectId) => {
+    const { h } = await testCheckout();
+    const ensureUser = vi.spyOn(h.deps.authPort, 'ensureUser');
+    const membersBefore = structuredClone([...h.members.values()]);
+    const grantsBefore = structuredClone([...h.grants.values()]);
+    const ordersBefore = structuredClone(h.orders);
+    const event = completedEvent({ id: 'evt-anonymous-test', objectId: objectId ?? 'cs-anonymous-test', paymentIntentId: 'pi-anonymous-test', email: 'anonymous@example.com' });
+    if (event.checkoutSession === null) throw new Error('Missing checkout');
+
+    expect(await fulfillStripeWebhook(tenantA, {
+      ...event, mode: 'test', livemode: false,
+      checkoutSession: { ...event.checkoutSession, metadata: { ...event.checkoutSession.metadata, memberEmail: 'anonymous@example.com' } },
+    }, h.deps)).toEqual(ok({ processed: false }));
+
+    expect(ensureUser).not.toHaveBeenCalled();
+    expect([...h.members.values()]).toEqual(membersBefore);
+    expect([...h.grants.values()]).toEqual(grantsBefore);
+    expect(h.orders).toEqual(ordersBefore);
+    expect(h.queued).toEqual([]);
+  });
+
+  it('refuses to provision the buyer of a matching staff test order whose member row is gone at fulfilment', async () => {
+    const { h, event, liveOrder } = await testCheckout();
+    const staffMember = h.members.get(`${tenantA.id}:${liveOrder.memberId}`);
+    if (staffMember === undefined) throw new Error('Missing staff member fixture');
+    h.members.delete(`${tenantA.id}:${liveOrder.memberId}`);
+    const findById = vi.spyOn(h.deps.members, 'findById').mockResolvedValueOnce(staffMember);
+    const ensureUser = vi.spyOn(h.deps.authPort, 'ensureUser');
+    const membersBefore = structuredClone([...h.members.values()]);
+    const grantsBefore = structuredClone([...h.grants.values()]);
+    const ordersBefore = structuredClone(h.orders);
+
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+
+    expect(findById).toHaveBeenCalledWith(tenantA.id, liveOrder.memberId);
+    expect(ensureUser).not.toHaveBeenCalled();
+    expect([...h.members.values()]).toEqual(membersBefore);
+    expect([...h.grants.values()]).toEqual(grantsBefore);
+    expect(h.orders).toEqual(ordersBefore);
+    expect(h.queued).toEqual([]);
+  });
+
+  it('refuses to create a member or account when test-mode fulfilment meets an unknown buyer', async () => {
+    const h = harness();
+    const ensureUser = vi.spyOn(h.deps.authPort, 'ensureUser');
+
+    expect(await fulfillEnrollment(tenantA, {
+      mode: 'test', email: 'anonymous@example.com', productId: 'product-1', expiresAt: null,
+      language: null, source: 'stripe', sendEmail: true, allowUnpublished: true,
+    }, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+
+    expect(ensureUser).not.toHaveBeenCalled();
+    expect(h.members.size).toBe(0);
+    expect(h.grants.size).toBe(0);
+    expect(h.queued).toEqual([]);
   });
 
   it('fulfills a recorded test checkout and queues one invoice job without email or consent', async () => {
@@ -3617,6 +4283,7 @@ it('renews and cancels an adopted subscription without Together checkout metadat
   h.members.set(`${member.tenantId}:${member.id}`, member);
   const adopted = await m2mAdoptStripeSubscription(tenantA.id, { subscriptionId: 'sub_existing', email: member.email, productId: price.productId }, {
     clock: h.deps.clock, ids: h.deps.ids, stripeWebhookOwnership: h.deps.stripeWebhookOwnership, paymentSource: workspaceOnlyPaymentSource,
+    subscriptions: h.deps.subscriptions,
     payment: { retrieveStripeSubscription: async () => ok({ id: 'sub_existing', status: 'active',
       customerId: 'cus_existing', customerEmail: member.email, metadataTenantId: null, currentPeriodEnd: '1998-08-14T10:00:00.000Z', cancelAtPeriodEnd: false,
       price: { id: 'price_existing', amountCents: price.amountCents, currency: price.currency, interval: 'month', intervalCount: 1 } }) },
@@ -3640,6 +4307,16 @@ it('renews and cancels an adopted subscription without Together checkout metadat
   expect(h.errors).toEqual([]);
 });
 
+const configureSnapshotPrices = (deps: Pick<StripeWebhookDeps, 'prices'>, items: readonly { productId: string; amountCents: number }[], currency = 'PLN') => {
+  const configured: ProductPrice[] = items.map((item) => ({
+    id: `price-${item.productId}`, tenantId: tenantA.id, productId: item.productId,
+    kind: 'one_time', interval: null, amountCents: item.amountCents, currency, active: true, createdAt: now,
+  }));
+  const find = deps.prices.findById;
+  deps.prices.listActiveByProducts = async (tenantId, ids) => configured.filter((price) => price.tenantId === tenantId && ids.includes(price.productId));
+  deps.prices.findById = async (tenantId, id) => configured.find((price) => price.tenantId === tenantId && price.id === id) ?? find(tenantId, id);
+};
+
 const bundlePayment = (currency = 'PLN') => {
   const h = harness();
   const lines: OrderLine[] = [
@@ -3647,6 +4324,7 @@ const bundlePayment = (currency = 'PLN') => {
     { productId: 'product-2', name: 'Course item', productType: 'course', grossCents: 5400, netCents: 5000, vatRate: 8, vatCents: 400, vatExemptionBasis: null, issuedCount: null },
     { productId: 'product-3', name: 'Printed item', productType: 'physical', grossCents: 2100, netCents: 2000, vatRate: 5, vatCents: 100, vatExemptionBasis: null, issuedCount: 0 },
   ];
+  configureSnapshotPrices(h.deps, lines.map((line) => ({ productId: line.productId, amountCents: line.grossCents })), currency);
   h.deps.products.findById = async (tenantId, id) => {
     const line = lines.find((item) => item.productId === id);
     return line === undefined || line.productType === 'shipping' ? null : product(tenantId, { id, type: line.productType, title: 'Edited after checkout', priceCents: 1 });
@@ -3666,6 +4344,18 @@ const bundlePayment = (currency = 'PLN') => {
   }
   return { ...h, event, lines };
 };
+
+it('refuses a positive cart line below its configured price even when the paid snapshot total matches', async () => {
+  const h = bundlePayment();
+  const line = h.lines[1];
+  if (line === undefined || h.event.checkoutSession === null) throw new Error('Missing cart fixture');
+  line.grossCents = 1100;
+  line.netCents = 1100;
+  h.event.checkoutSession.amountTotalCents = 8100;
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Checkout does not match its configured prices')));
+  expect(h.orders).toEqual([]);
+  expect(h.grants.size).toBe(0);
+});
 
 it('fulfills and refunds a EUR snapshot while keeping EUR amounts in the confirmation', async () => {
   const h = bundlePayment('EUR');
@@ -3735,6 +4425,7 @@ it.each([
     { productId: 'product-1', name: 'Poster', productType: 'physical', quantity: 2, grossCents: 9800, netCents: 9074, vatRate: 8, vatCents: 726, vatExemptionBasis: null, issuedCount: 0 },
     { productId: 'product-2', name: 'Course item', productType: 'course', quantity: 1, grossCents: 5400, netCents: 5000, vatRate: 8, vatCents: 400, vatExemptionBasis: null, issuedCount: null },
   ];
+  configureSnapshotPrices(h.deps, [{ productId: 'product-1', amountCents: 4900 }, { productId: 'product-2', amountCents: 5400 }]);
   h.deps.products.findById = async (tenantId, id) => {
     const line = lines.find((item) => item.productId === id);
     return line === undefined || line.productType === 'shipping' ? null : product(tenantId, { id, type: line.productType, title: line.name, priceCents: 1 });
@@ -3812,6 +4503,7 @@ it('fulfils a sales-link payment for products sold only through sales links', as
 it('carries a line quantity above one into the purchase confirmation only for that line', async () => {
   const h = bundlePayment();
   h.lines[2] = { productId: 'product-3', name: 'Printed item', productType: 'physical', quantity: 2, grossCents: 2100, netCents: 2000, vatRate: 5, vatCents: 100, vatExemptionBasis: null, issuedCount: 0 };
+  configureSnapshotPrices(h.deps, [{ productId: 'product-1', amountCents: 4900 }, { productId: 'product-2', amountCents: 5400 }, { productId: 'product-3', amountCents: 1050 }]);
   expect((await fulfillStripeWebhook(tenantA, h.event, h.deps)).ok).toBe(true);
   const payload = h.enrollmentEmails[0]?.payload;
   if (payload?.kind !== 'welcome-sign-in' || payload.purchase === undefined) throw new Error('Expected a purchase confirmation');
@@ -3834,6 +4526,7 @@ it('queues the paid per-unit line amounts without discounting an ineligible prod
     { productId: 'product-2', name: 'Other item', productType: 'course', grossCents: 3500, netCents: 2846, vatCents: 654, vatRate: 23, vatExemptionBasis: null, issuedCount: null },
   );
   if (h.event.checkoutSession === null) throw new Error('Missing checkout fixture');
+  configureSnapshotPrices(h.deps, [{ productId: 'product-1', amountCents: 2500 }, { productId: 'product-2', amountCents: 3500 }]);
   h.event.checkoutSession.amountTotalCents = 8000;
   h.event.checkoutSession.discountTotalCents = 3000;
   expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
@@ -3847,11 +4540,34 @@ it('queues the paid per-unit line amounts without discounting an ineligible prod
   expect(payload.purchase.totalCents).toBe(8000);
 });
 
+it('honors configured cart prices when a coupon zeroes only one paid product line', async () => {
+  const bundle = bundlePayment();
+  const lines = bundle.lines.slice(0, 2);
+  const h = couponHarness({
+    coupon: { kind: 'amount', value: 4900, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'products', productIds: ['product-1'], mode: 'per_unit' } },
+    session: { originalCents: 10300, discountCents: 4900, finalCents: 5400 },
+  });
+  h.deps.products = bundle.deps.products;
+  h.deps.prices = bundle.deps.prices;
+  h.deps.checkoutSnapshots = {
+    create: async () => undefined, attachProviderSession: async () => undefined, findByProviderSession: async () => null,
+    findById: async () => ({ id: 'snapshot-1', tenantId: tenantA.id, salesLinkId: null, lines, currency: 'PLN', createdAt: now }),
+  };
+  const event = completedEvent({ objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 5400, discountTotalCents: 4900 });
+  if (event.checkoutSession === null) throw new Error('Missing checkout session');
+  event.checkoutSession.metadata.checkoutSnapshotId = 'snapshot-1';
+  expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+  expect(h.orders).toMatchObject([{ amountCents: 5400, discountCents: 4900 }]);
+  expect(h.grants.size).toBe(2);
+  expect(h.redemptions).toHaveLength(1);
+});
+
 it('queues allocated amounts for a coupon-discounted two-line order', async () => {
   const bundle = bundlePayment();
   const lines = bundle.lines.slice(0, 2);
   const h = couponHarness({ session: { originalCents: 10300, discountCents: 5151, finalCents: 5149 } });
   h.deps.products = bundle.deps.products;
+  h.deps.prices = bundle.deps.prices;
   h.deps.checkoutSnapshots = {
     findByProviderSession: async () => null,
     create: async () => undefined,
@@ -4181,6 +4897,7 @@ it('fulfills the page-terms fallback of a workspace checkout from the terms acce
 
 const stripeTermsTestPayment = async (salesLink = true) => {
   const h = await stripeTermsPayment();
+  configureSnapshotPrices(h.deps, [{ productId: 'product-1', amountCents: 4900 }]);
   h.event.mode = 'test';
   h.event.livemode = false;
   if (h.event.checkoutSession === null) throw new Error('Missing session');
@@ -4329,14 +5046,15 @@ it('copies snapshot attribution to the paid order before metadata fallback', asy
   expect(h.orders[0]?.attribution).toEqual(attribution);
 });
 
-it('uses metadata attribution when a historical checkout has no snapshot', async () => {
+it('keeps the explicit snapshotless paid historical path at the provider amount with metadata attribution', async () => {
   const h = harness();
-  const event = completedEvent();
+  const event = completedEvent({ amountTotalCents: 1100 });
   if (event.checkoutSession === null) throw new Error('Missing checkout fixture');
   const attribution = { utmSource: 'meta', fbclid: 'X', capturedAt: now };
   event.checkoutSession.metadata.attribution = attribution;
   expect((await fulfillStripeWebhook(tenantA, event, h.deps)).ok).toBe(true);
-  expect(h.orders[0]?.attribution).toEqual(attribution);
+  expect(h.orders[0]).toMatchObject({ amountCents: 1100, attribution });
+  expect(h.grants.size).toBe(1);
 });
 
 it.each(['stripe', 'simulated'] as const)('binds an unbound checkout snapshot to the %s session for member erasure', async (provider) => {
@@ -4349,10 +5067,33 @@ it.each(['stripe', 'simulated'] as const)('binds an unbound checkout snapshot to
   expect(h.orders[0]?.providerObjectIds.checkoutSession).toBe(h.event.objectId);
 });
 
+it('refuses a zero-value event whose fulfilment intent is closed and applies it only while the intent is open', async () => {
+  const h = harness({ prices: [{ ...monthlyPrice(tenantA.id), kind: 'one_time', interval: null, amountCents: 0 }] });
+  const event = completedEvent({ id: 'event_free_capture-closed', objectId: 'free_capture-closed', paymentStatus: 'no_payment_required', amountTotalCents: 0, paymentIntentId: '' });
+  const lockStatus = vi.fn(async (): Promise<'pending' | 'failed'> => 'failed');
+  const transaction = h.deps.paymentTransaction;
+  h.deps.paymentTransaction = {
+    run: (operation, tenantId) => transaction.run((repositories) => operation({ ...repositories, freeCheckoutFulfilments: { lockStatus } }), tenantId),
+  };
+  const closed = err(appError('conflict', FREE_CHECKOUT_FULFILMENT_CLOSED));
+  expect(await fulfillStripeWebhook(tenantA, event, h.deps, 'simulated')).toEqual(closed);
+  expect(lockStatus).toHaveBeenCalledWith(tenantA.id, 'event_free_capture-closed');
+  expect(h.members.size).toBe(0);
+  expect(h.grants.size).toBe(0);
+  expect(h.orders).toEqual([]);
+  lockStatus.mockResolvedValue('pending');
+  expect(await fulfillStripeWebhook(tenantA, event, h.deps, 'simulated')).toEqual(ok({ processed: true }));
+  expect(h.members.size).toBe(1);
+  expect(h.grants.size).toBe(1);
+  lockStatus.mockResolvedValue('failed');
+  expect(await fulfillStripeWebhook(tenantA, event, h.deps, 'simulated')).toEqual(closed);
+  expect(h.members.size).toBe(1);
+  expect(h.grants.size).toBe(1);
+});
 
 it('records a direct coupon redemption for the email collected by Stripe', async () => {
   const h = couponHarness({ session: { memberEmail: null } });
-  const event = completedEvent({ id: 'event-direct-coupon', objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', email: 'direct-buyer@example.com' });
+  const event = completedEvent({ amountTotalCents: 2450, id: 'event-direct-coupon', objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', email: 'direct-buyer@example.com' });
   expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
   expect(h.orders).toMatchObject([{ couponId: h.coupon.id, amountCents: 2450, discountCents: 2450 }]);
   expect(h.redemptions).toMatchObject([{ couponId: h.coupon.id, email: 'direct-buyer@example.com', discountCents: 2450 }]);
@@ -4499,6 +5240,37 @@ describe('external refund fulfilment', () => {
 });
 
 describe('shipped checkout fulfilment', () => {
+  const zeroProductShipping = () => {
+    const h = shippedPayment((lines) => lines.slice(0, 1));
+    const productLine = h.snapshot.lines[0];
+    const shipping = h.snapshot.lines[1];
+    if (productLine === undefined || shipping === undefined) throw new Error('Missing shipped checkout lines');
+    h.snapshot.lines = [{ ...productLine, grossCents: 0, netCents: 0, vatCents: 0 }, shipping];
+    h.session.amountTotalCents = shipping.grossCents;
+    h.session.discountTotalCents = 0;
+    h.session.metadata.priceId = null;
+    return h;
+  };
+
+  it('rejects a shipped historical checkout with a zero product line when the configured price is positive', async () => {
+    const h = zeroProductShipping();
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Checkout does not match its configured prices')));
+    expect(h.orders).toHaveLength(0);
+    expect(h.grants.size).toBe(0);
+  });
+
+  it('accepts a shipped checkout with a zero product line when the configured price is explicitly free', async () => {
+    const h = zeroProductShipping();
+    h.deps.prices.listActiveByProducts = async () => [{
+      id: 'price-free-shipped', tenantId: tenantA.id, productId: 'product-1', kind: 'one_time', interval: null,
+      amountCents: 0, currency: 'PLN', active: true, createdAt: now,
+    }];
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders).toMatchObject([{ amountCents: 1499 }]);
+    expect(h.orders[0]?.lines?.[0]).toMatchObject({ productId: 'product-1', grossCents: 0 });
+    expect(h.grants.size).toBe(1);
+  });
+
   it.each([true, false])('accepts a foreign paid address only when the snapshot allows it: %s', async (allowed) => {
     const h = shippedPayment(undefined, { ...lockerShipping, carrier: 'other', pickupPoint: null, allowedCountries: allowed ? ['GB'] : ['PL'] });
     h.session.shipping = { ...collectedShipping, phone: '+44 7700 900000', address: { ...collectedShipping.address, country: 'GB', postalCode: 'SW1A 1AA' } };
@@ -4560,6 +5332,7 @@ describe('shipped checkout fulfilment', () => {
     const bundle = shippedPayment((lines) => lines.slice(0, 2), shipping);
     const h = couponHarness({ session: { originalCents: 10300, discountCents: 5151, finalCents: 5149 } });
     h.deps.products = bundle.deps.products;
+    h.deps.prices = bundle.deps.prices;
     if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
     h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
     const event = completedEvent({ objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 6648, discountTotalCents: 5151 });
@@ -4594,6 +5367,7 @@ describe('shipped checkout fulfilment', () => {
   it('commits the quantity of a snapshot line late when the snapshot held no stock', async () => {
     const h = shippedPayment();
     h.snapshot.lines = h.lines.map((line) => line.productId === 'product-3' ? { ...line, quantity: 3 } : line);
+    configureSnapshotPrices(h.deps, [{ productId: 'product-1', amountCents: 4900 }, { productId: 'product-2', amountCents: 5400 }, { productId: 'product-3', amountCents: 700 }]);
     const stock = createStockRepositoryFake();
     stock.track(tenantA.id, 'product-3', 5);
     h.deps.stock = stock.repository;
@@ -4662,6 +5436,7 @@ describe('shipped checkout fulfilment', () => {
     const bundle = shippedPayment((lines) => lines.slice(0, 2));
     const h = couponHarness({ session: { originalCents: 10300, discountCents: 5151, finalCents: 5149 } });
     h.deps.products = bundle.deps.products;
+    h.deps.prices = bundle.deps.prices;
     if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
     h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
     const event = completedEvent({ objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 6648, discountTotalCents: 5151 });
@@ -4679,10 +5454,34 @@ describe('shipped checkout fulfilment', () => {
     expect(amounts.reduce((sum, amount) => sum + amount, 0)).toBe(6648);
   });
 
+  it('refuses a shipping-only payment when its positive product gross was never a configured price', async () => {
+    const bundle = shippedPayment((lines) => lines.slice(0, 1));
+    const line = bundle.snapshot.lines[0];
+    if (line === undefined) throw new Error('Missing product line');
+    line.grossCents = 1100;
+    line.netCents = 1100;
+    const h = couponHarness({ coupon: { value: 100 }, session: { originalCents: 1100, discountCents: 1100, finalCents: 0 } });
+    h.deps.products = bundle.deps.products;
+    h.deps.prices = bundle.deps.prices;
+    if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
+    h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
+    const event = completedEvent({ objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 1499, discountTotalCents: 1100 });
+    if (event.checkoutSession === null) throw new Error('Missing checkout session');
+    event.checkoutSession.metadata.checkoutSnapshotId = 'snapshot-1';
+    event.checkoutSession.metadata.salesLinkId = 'link-1';
+    event.checkoutSession.shippingCostCents = 1499;
+    event.checkoutSession.shipping = collectedShipping;
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(err(validation('Checkout does not match its configured prices')));
+    expect(h.orders).toEqual([]);
+    expect(h.grants.size).toBe(0);
+    expect(h.redemptions).toEqual([]);
+  });
+
   it('records a fully discounted shipped product at the shipping fee and claims the coupon redemption', async () => {
     const bundle = shippedPayment((lines) => lines.slice(0, 2));
     const h = couponHarness({ coupon: { kind: 'percent', value: 100, maxRedemptions: 1 }, session: { originalCents: 10300, discountCents: 10300, finalCents: 0 } });
     h.deps.products = bundle.deps.products;
+    h.deps.prices = bundle.deps.prices;
     if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
     h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
     const event = completedEvent({ objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 1499, discountTotalCents: 10300 });
@@ -4701,6 +5500,7 @@ describe('shipped checkout fulfilment', () => {
     const bundle = shippedPayment((lines) => lines.slice(0, 2));
     const h = couponHarness({ claim: false, session: { originalCents: 10300, discountCents: 10300, finalCents: 0 } });
     h.deps.products = bundle.deps.products;
+    h.deps.prices = bundle.deps.prices;
     if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
     h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
     const event = completedEvent({ id: 'evt_over_redeemed', objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 1499, discountTotalCents: 10300 });
@@ -4737,6 +5537,7 @@ describe('shipped checkout fulfilment', () => {
     const objectId = 'cs_bad\n\u001b';
     const h = couponHarness({ claim: false, session: { providerSessionId: objectId, originalCents: 10300, discountCents: 10300, finalCents: 0 } });
     h.deps.products = bundle.deps.products;
+    h.deps.prices = bundle.deps.prices;
     if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
     h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
     const event = completedEvent({ objectId, couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 1499, discountTotalCents: 10300 });
@@ -4757,6 +5558,7 @@ describe('shipped checkout fulfilment', () => {
     const bundle = shippedPayment((lines) => lines.slice(0, 2));
     const h = couponHarness({ claim: false, session: { originalCents: 10300, discountCents: 10300, finalCents: 0 } });
     h.deps.products = bundle.deps.products;
+    h.deps.prices = bundle.deps.prices;
     if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
     h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
     const event = completedEvent({ id: 'evt_over_redeemed_old_api', objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 1499, discountTotalCents: 10300 });
@@ -4838,6 +5640,7 @@ describe('an old-API sales-link delivery that arrives after its stock hold', () 
   });
   const pendingDelivery = async (hold: 'expired' | 'active') => {
     const h = harness();
+    configureSnapshotPrices(h.deps, [{ productId: 'product-course', amountCents: 4900 }, { productId: 'product-book', amountCents: 3900 }]);
     h.deps.products.findById = async (tenantId, id) => {
       const line = lines.find((item) => item.productId === id);
       return line === undefined || line.productType === 'shipping' ? null : product(tenantId, { id, type: line.productType, title: line.name });
@@ -4967,6 +5770,53 @@ it.each(['workspace', 'organization'] as const)('keeps the %s refusal marker sin
   }
 });
 
+it('records invoice enrichment failure for retry and fulfills after the permission is corrected', async () => {
+  const h = createLegacyCheckoutHarness();
+  const { secretCrypto, tenantSecrets } = h.checkoutDeps;
+  if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
+  let permissionCorrected = false;
+  const enrichWebhookInvoice = vi.fn<NonNullable<PaymentProvider['enrichWebhookInvoice']>>(async (event) => {
+    if (!permissionCorrected) return err(internal('Stripe invoice enrichment failed'));
+    if (event.checkoutSession === null) return err(internal('Stripe invoice enrichment failed'));
+    return ok({ ...event, checkoutSession: { ...event.checkoutSession, paymentIntentId: 'pi_first', chargeId: 'ch_first' } });
+  });
+  const record = vi.fn<PaymentEventRejectionRepository['record']>(async (tenantId, input) => ({
+    tenantId, ...input, firstSeenAt: input.seenAt, lastSeenAt: input.seenAt, attempts: 1, resolvedAt: null,
+  }));
+  const resolve = vi.fn<PaymentEventRejectionRepository['resolve']>(async () => undefined);
+  const deps = { ...h.webhookDeps, tenantSecrets,
+    payment: { ...h.webhookDeps.payment, enrichWebhookInvoice },
+    paymentEventRejections: {
+      recordSourceRefusal: async () => undefined, record, resolve, listUnresolved: async () => [],
+    },
+  };
+  const state: StripeWebhookSourceState = {
+    organizationId: null, source: 'workspace', latestSwitch: null, credentialDigest: '', observedAt: now,
+  };
+  const admission: StripeWebhookAdmission = {
+    endpoint: { kind: 'workspace' }, mode: 'live', secretCrypto,
+    stripeWebhookSource: createStripeWebhookSourceFake(() => deps, async () => state),
+  };
+  const event = { ...completedEvent({
+    id: 'evt_enrichment_retry', tenantId: legacyTenant.id, productId: 'course-1', paymentIntentId: null, invoiceId: 'in_first',
+  }), mode: 'live' as const, livemode: true };
+  const claim = vi.spyOn(h.webhookDeps.processedPaymentEvents, 'claim');
+
+  expect(await applyStripeWebhookDelivery(legacyTenant, event, admission, deps))
+    .toEqual(err(internal('Stripe invoice enrichment failed')));
+  expect(record).toHaveBeenCalledWith(legacyTenant.id, expect.objectContaining({
+    eventId: event.id, eventType: event.type, checkoutSessionId: event.objectId,
+    reasonCode: 'internal', reasonMessage: 'Stripe invoice lookup failed',
+  }));
+  expect(claim).not.toHaveBeenCalled();
+
+  permissionCorrected = true;
+  expect(await applyStripeWebhookDelivery(legacyTenant, event, admission, deps))
+    .toEqual(ok({ received: true, processed: true }));
+  expect(h.orders).toHaveLength(1);
+  expect(resolve).toHaveBeenCalledWith(legacyTenant.id, event.id, expect.any(String));
+});
+
 it('refuses an expired grace delivery before contacting the provider or claiming the event', async () => {
   const h = await subscribedHarness();
   const claim = vi.spyOn(h.deps.processedPaymentEvents, 'claim');
@@ -5001,4 +5851,45 @@ it('refuses an expired grace delivery before contacting the provider or claiming
   expect(record).not.toHaveBeenCalled();
   expect(h.subscriptions.get(h.subscription.id)?.status).toBe('active');
   expect(h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${tenantA.id} mode=live event=evt_expired_grace type=${event.type}`]);
+});
+
+describe('Studio links built by the payment webhook', () => {
+  const routing = { appBaseUrl: 'https://alpha.example.com', baseDomain: 'example.com', singleTenantMode: false };
+  const owner = { userId: 'owner', email: 'owner@example.test', staffRole: 'owner' as const, language: 'en' as const };
+  const originOf = (surfaces: SurfaceScenario, surface: 'studio' | 'member') => `https://${surfaces.host(surface, 'alpha.example.com')}`;
+
+  it.each(SURFACE_SCENARIOS)('links the out-of-stock staff alert to the Studio order page: $name', async (surfaces) => {
+    const h = harness({ productType: 'physical', surfaces });
+    const stock = createStockRepositoryFake();
+    stock.track(tenantA.id, 'product-1', 0);
+    h.deps.stock = stock.repository;
+    h.deps.tenantAccess = { listStaffForTenant: async () => [owner] };
+    const event = completedEvent({ id: 'evt-async', type: 'checkout.session.async_payment_succeeded', paymentIntentId: 'pi-async', amountTotalCents: 4900 });
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    const orderId = h.orders[0]?.id ?? '';
+    expect(h.queued.find(({ to }) => to === owner.email)?.payload)
+      .toMatchObject({ kind: 'order-out-of-stock', orderUrl: `${originOf(surfaces, 'studio')}/panel/sales/${encodeURIComponent(orderId)}` });
+  });
+
+  it.each(SURFACE_SCENARIOS)('links the external refund review to the Studio order page: $name', async (surfaces) => {
+    const h = shippedPayment();
+    h.deps.surfaceOrigins = surfaces.origins(tenantA.id, routing);
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+    const orderId = h.orders[0]?.id ?? '';
+    h.deps.tenantAccess = { listStaffForTenant: async () => [owner] };
+    expect(await fulfillStripeWebhook(tenantA, adjustmentEvent({ refund: { full: true, amountRefundedCents: 13899, amountCents: 13899 } }), h.deps)).toEqual(ok({ processed: true }));
+    expect(await fulfillStripeWebhook(tenantA, adjustmentEvent({ id: 'evt-later-succeeded', refund: { full: true, amountRefundedCents: 13899, amountCents: 13899, allRefundsSucceeded: true } }), h.deps)).toEqual(ok({ processed: true }));
+    const review = h.queued.find(({ to }) => to === owner.email)?.payload;
+    expect(review).toMatchObject({ kind: 'm2m-transactional', text: expect.stringContaining(`${originOf(surfaces, 'studio')}/panel/sales/${encodeURIComponent(orderId)}`) });
+  });
+
+  it.each(SURFACE_SCENARIOS)('puts the order verification address on Studio and the QR image on the member origin: $name', async (surfaces) => {
+    const h = bundlePayment();
+    h.deps.surfaceOrigins = surfaces.origins(tenantA.id, routing);
+    expect((await fulfillStripeWebhook(tenantA, h.event, h.deps)).ok).toBe(true);
+    expect(h.enrollmentEmails[0]?.payload).toMatchObject({ purchase: {
+      verificationUrl: `${originOf(surfaces, 'studio')}/panel/orders/verify/${'b'.repeat(64)}`,
+      qrImageUrl: `${originOf(surfaces, 'member')}/api/public/orders/qr/${'b'.repeat(64)}`,
+    } });
+  });
 });

@@ -1,6 +1,10 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
+import { parseCLI } from 'vitest/node';
 
 import pkg from './package.json' with { type: 'json' };
+import postgresTestFiles from './postgres-test-files.json' with { type: 'json' };
+
+const commandLineExclusions = parseCLI(['vitest', ...process.argv.slice(2)], { allowUnknownOptions: true }).options.exclude ?? [];
 
 export default defineConfig({
   define: {
@@ -46,7 +50,7 @@ export default defineConfig({
         test: {
           name: 'node',
           environment: 'node',
-          globalSetup: ['adapters/db/test-database-setup.ts'],
+          exclude: [...configDefaults.exclude, ...commandLineExclusions, ...postgresTestFiles],
           hookTimeout: 60000,
           include: [
             'core/**/*.test.ts',
@@ -67,12 +71,26 @@ export default defineConfig({
       {
         extends: true,
         test: {
+          name: 'postgres',
+          environment: 'node',
+          globalSetup: ['adapters/db/test-database-setup.ts'],
+          hookTimeout: 60000,
+          include: postgresTestFiles,
+        },
+      },
+      {
+        extends: true,
+        test: {
           name: 'web',
           environment: 'jsdom',
           hookTimeout: 60000,
           testTimeout: 15000,
           include: ['apps/web/src/**/*.test.ts', 'apps/web/src/**/*.test.tsx'],
-          setupFiles: ['apps/web/src/test/setup.ts', 'apps/web/src/components/ui/markdown-editor-test-setup.ts'],
+          setupFiles: [
+            'apps/web/src/test/setup.ts',
+            'apps/web/src/components/ui/markdown-editor-test-setup.ts',
+            'apps/web/src/i18n/dictionaries-test-setup.ts',
+          ],
         },
       },
     ],

@@ -1,4 +1,5 @@
 import { isLocalHostname } from '#core/domain/network.js';
+import { parsedUrl } from '#core/domain/web-address.js';
 
 const normalizeHostname = (hostname: string): string => hostname.toLowerCase().replace(/\.$/, '');
 
@@ -11,9 +12,10 @@ export const resolveRemovedDomainRedirect = (
   canonicalOrigin: string,
 ): string | null => {
   if (!isOnDomain(location, removedDomain)) return null;
-  if (!/^https?:\/\/[^/\\?#@\s]+\/?$/i.test(canonicalOrigin) || !URL.canParse(canonicalOrigin)) return null;
+  if (!/^https?:\/\/[^/\\?#@\s]+\/?$/i.test(canonicalOrigin)) return null;
 
-  const target = new URL(canonicalOrigin);
+  const target = parsedUrl(canonicalOrigin);
+  if (target === null) return null;
   if (target.protocol === 'http:' && !isLocalHostname(target.hostname)) return null;
   if (isOnDomain(target, removedDomain)) return null;
 

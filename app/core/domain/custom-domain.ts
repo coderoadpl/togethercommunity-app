@@ -4,9 +4,27 @@ import { DNS_DOMAIN_REASONS } from './dns-domain-reasons.js';
 import { err, ok, type Result } from './result.js';
 import { validation, type AppError } from './errors.js';
 
-export const MAX_CUSTOM_DOMAINS_PER_TENANT = 3;
+export const MAX_CUSTOM_DOMAINS_PER_TENANT = 6;
 export const CUSTOM_DOMAIN_ADDS_PER_HOUR = 10;
 export const CUSTOM_DOMAIN_CHECKS_PER_HOUR = 60;
+export const PENDING_CUSTOM_DOMAIN_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
+export const pendingCustomDomainExpiresAt = (domain: {
+  kind: 'subdomain' | 'custom';
+  verified: boolean;
+  verifiedAt: string | null;
+  ownershipVerifiedAt: string | null;
+  providerVerified: boolean;
+  createdAt: string;
+}): string | null => domain.kind !== 'custom' || domain.verified || domain.verifiedAt !== null ||
+  domain.ownershipVerifiedAt !== null || domain.providerVerified
+  ? null
+  : new Date(Date.parse(domain.createdAt) + PENDING_CUSTOM_DOMAIN_TTL_MS).toISOString();
+
+export const certificateAdmissionNameSchema = z.object({
+  kind: z.enum(['workspace', 'domain']),
+  name: z.string(),
+});
 
 export const dnsRecordSchema = z.object({
   type: z.enum(['CNAME', 'TXT', 'A']),
@@ -30,6 +48,7 @@ export type TenantDomainProvider = 'manual' | 'vercel' | 'dns';
 export type TenantDomainEventKind =
   | 'domain_added'
   | 'domain_verified'
+  | 'domain_ownership_verified'
   | 'domain_check_failed'
   | 'domain_removed'
   | 'ses_webhook_resubscribed'
@@ -128,7 +147,7 @@ const stripPort = (value: string): string => {
   return value.charCodeAt(digitsStart - 1) === CHAR_COLON ? value.slice(0, digitsStart - 1) : value;
 };
 
-const stripTrailingDots = (value: string): string => {
+export const stripTrailingDots = (value: string): string => {
   let end = value.length;
   while (end > 0 && value.charCodeAt(end - 1) === CHAR_DOT) end -= 1;
   return value.slice(0, end);

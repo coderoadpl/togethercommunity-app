@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import {
   Alert,
   Autocomplete,
@@ -18,15 +17,20 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import type { FurgonetkaService } from '#core/domain/furgonetka.js';
-import { furgonetkaPointTypeSchema, priceMajorSchema, SHIPPING_RATES_MAX, SHIPPING_EU_COUNTRIES, SUPPORTED_SHIPPING_COUNTRIES, shippingCarrierSchema, shippingRatesSchema, type StoredShippingRate } from '#core/domain/index.js';
+import { furgonetkaPointTypeSchema, priceMajorSchema, sameShippingRates, SHIPPING_RATES_MAX, SHIPPING_EU_COUNTRIES, SUPPORTED_SHIPPING_COUNTRIES, shippingCarrierSchema, shippingRatesSchema, type StoredShippingRate } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { ResponsiveTable, SectionCard, StatusView } from '../../../components/layout/index.js';
 import { useToastOutcome } from '../../../components/ui/Toast.js';
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
+import { StoredValueChangedNotice } from './StoredValueChangedNotice.js';
+import { sameTrimmedText } from './use-setting-draft.js';
+import { useWholeValueDraft } from './use-whole-value-draft.js';
+import { useWholeValueSave } from './use-whole-value-save.js';
+import { useWholeValueSettings } from './whole-value-answers.js';
 
 type RateDraft = {
   id: string;
@@ -43,8 +47,6 @@ type RateDraft = {
   unlockedByCouponIds: string[];
   shipsTo?: StoredShippingRate['shipsTo'];
 };
-
-type ShippingDraft = { rates: RateDraft[]; token: string };
 
 const toDraft = (rate: StoredShippingRate): RateDraft => ({
   id: rate.id,
@@ -87,6 +89,14 @@ const parseRates = (rates: RateDraft[]) => shippingRatesSchema.safeParse(rates.m
     }),
   };
 }));
+
+const ratesMatch = (entered: RateDraft[], rates: StoredShippingRate[]): boolean => {
+  if (JSON.stringify(entered) === JSON.stringify(rates.map(toDraft))) return true;
+  const parsed = parseRates(entered);
+  return parsed.success && sameShippingRates(parsed.data, rates);
+};
+
+const toDrafts = (rates: StoredShippingRate[]): RateDraft[] => rates.map(toDraft);
 
 const supportedCountry = (country: string): country is typeof SUPPORTED_SHIPPING_COUNTRIES[number] => SUPPORTED_SHIPPING_COUNTRIES.some((supported) => supported === country);
 
@@ -163,33 +173,57 @@ const FurgonetkaRateFields = ({ rate, disabled, setRate }: { rate: RateDraft; di
   </Stack>;
 };
 
+const savedFields = ['shippingRates', 'inpostGeowidgetToken'] as const;
+
 export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
-  const settings = useQuery(actions.tenantSettings);
-  const [draft, setDraft] = useState<Partial<ShippingDraft>>({});
-  const [invalid, setInvalid] = useState(false);
-  const savedRates = (settings.data?.settings.shippingRates ?? []).map(toDraft);
-  const savedToken = settings.data?.settings.inpostGeowidgetToken ?? '';
-  const value = { rates: draft.rates ?? savedRates, token: draft.token ?? savedToken };
-  const coupons = useQuery({ ...actions.couponOptions, enabled: value.rates.length > 0 });
-  const setRates = (rates: RateDraft[]) => {
-    setInvalid(false);
-    setDraft({ ...draft, rates });
-  };
-  const update = useMutation({
-    ...actions.updateTenantSettings,
-    onSuccess: async () => {
-      await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
-      await queryClient.invalidateQueries(actions.publicPaymentConfig);
-      setDraft({});
-    },
+  const settings = useWholeValueSettings(savedFields);
+  const rates = useWholeValueDraft({
+    stored: settings.data?.settings.shippingRates ?? [],
+    locked: settings.locked,
+    answerUnread: settings.answerUnread,
+    toEntered: toDrafts,
+    matches: ratesMatch,
+    sameStored: sameShippingRates,
   });
-  const unavailable = !settings.isSuccess || update.isPending;
+  const token = useWholeValueDraft({
+    stored: settings.data?.settings.inpostGeowidgetToken ?? '',
+    locked: settings.locked,
+    answerUnread: settings.answerUnread,
+    toEntered: (stored: string) => stored,
+    matches: sameTrimmedText,
+    sameStored: sameTrimmedText,
+  });
+  const coupons = useQuery({ ...actions.couponOptions, enabled: rates.shown.length > 0 });
+  const save = useWholeValueSave({
+    fields: savedFields,
+    submission: {
+      sent: () => {
+        rates.submission.sent();
+        token.submission.sent();
+      },
+      stored: () => {
+        rates.submission.stored();
+        token.submission.stored();
+      },
+      outdated: () => {
+        rates.submission.outdated();
+        token.submission.outdated();
+      },
+    },
+    onStored: () => queryClient.invalidateQueries(actions.publicPaymentConfig),
+  });
+  const unavailable = !settings.isSuccess || save.locked;
   const disabled = !canEdit || unavailable;
-  useToastOutcome(update.isSuccess, t.common.saved, update.error === null ? null : localizePanelError(update.error, t));
+  const ratesDisabled = disabled || rates.showingStored;
+  const subjectOf = (concerns: (field: typeof savedFields[number]) => boolean) => [
+    ...(concerns('shippingRates') ? [t.shipping.settingsHeading] : []),
+    ...(concerns('inpostGeowidgetToken') ? [t.shipping.geowidgetToken] : []),
+  ].join(' · ');
+  useToastOutcome(save.saved, t.common.savedSubject({ subject: subjectOf((field) => save.submittedFields.includes(field)) }), save.error === null ? null : localizePanelError(save.error, t));
   const setRate = (index: number, patch: Partial<RateDraft>) => {
-    setRates(value.rates.map((rate, position) => position === index ? { ...rate, ...patch,
+    rates.enter(rates.shown.map((rate, position) => position === index ? { ...rate, ...patch,
       ...(patch.carrier !== undefined || patch.pickupPoint !== undefined ? { shipsTo: undefined } : {}),
     } : rate));
   };
@@ -199,25 +233,25 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       title={t.shipping.settingsHeading}
       description={t.shipping.settingsIntro}
       data-testid="shipping-settings"
-      actions={canEdit ? <Button type="submit" variant="contained" disabled={unavailable}>{t.common.save}</Button> : undefined}
+      actions={canEdit ? <Button type="submit" variant="contained" disabled={unavailable || rates.changedElsewhere}>{save.saving ? t.common.saving : t.common.save}</Button> : undefined}
       onSubmit={(event) => {
         event.preventDefault();
-        if (disabled) return;
-        const token = draft.token?.trim();
-        const tokenPatch = token === undefined || token === savedToken.trim() ? {} : { inpostGeowidgetToken: token === '' ? null : token };
-        if (draft.rates === undefined || JSON.stringify(draft.rates) === JSON.stringify(savedRates)) {
-          if ('inpostGeowidgetToken' in tokenPatch) update.mutate(tokenPatch);
+        if (disabled || rates.changedElsewhere) return;
+        const enteredToken = token.edit?.entered.trim();
+        const tokenChange = enteredToken === undefined ? {} : { inpostGeowidgetToken: enteredToken === '' ? null : enteredToken };
+        if (rates.edit === null) {
+          if (token.edit !== null) save.submit(tokenChange);
           return;
         }
-        const rates = parseRates(draft.rates);
-        if (!rates.success) {
-          setInvalid(true);
+        const parsed = parseRates(rates.edit.entered);
+        if (!parsed.success) {
+          rates.markInvalid();
           return;
         }
-        update.mutate({ ...tokenPatch, shippingRates: rates.data });
+        save.submit({ ...tokenChange, shippingRates: parsed.data, startedFrom: { shippingRates: rates.edit.baseline } });
       }}
     >
-      {value.rates.length === 0 ? <Typography color="text.secondary">{t.shipping.noRates}</Typography> : (
+      {rates.shown.length === 0 ? <Typography color="text.secondary">{t.shipping.noRates}</Typography> : (
         <ResponsiveTable data-testid="shipping-rates">
           <Table size="small">
             <TableHead>
@@ -237,32 +271,32 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
               </TableRow>
             </TableHead>
             <TableBody>
-              {value.rates.map((rate, index) => (
+              {rates.shown.map((rate, index) => (
                 <TableRow key={index}>
                   <TableCell>
-                    <TextField size="small" value={rate.id} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateId} ${index + 1}`, maxLength: 40 } }}
+                    <TextField size="small" value={rate.id} disabled={ratesDisabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateId} ${index + 1}`, maxLength: 40 } }}
                       onChange={(event) => setRate(index, { id: event.target.value.toLowerCase() })} />
                   </TableCell>
                   <TableCell>
-                    <TextField size="small" value={rate.label} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateLabel} ${index + 1}`, maxLength: 100 } }}
+                    <TextField size="small" value={rate.label} disabled={ratesDisabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateLabel} ${index + 1}`, maxLength: 100 } }}
                       onChange={(event) => setRate(index, { label: event.target.value })} />
                   </TableCell>
                   <TableCell>
-                    <TextField size="small" value={rate.price} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.ratePrice} ${index + 1}`, inputMode: 'decimal' } }}
+                    <TextField size="small" value={rate.price} disabled={ratesDisabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.ratePrice} ${index + 1}`, inputMode: 'decimal' } }}
                       onChange={(event) => setRate(index, { price: event.target.value })} />
                   </TableCell>
                   <TableCell>
-                    <TextField size="small" value={rate.freeFrom} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateFreeFrom} ${index + 1}`, 'aria-describedby': 'shipping-free-from-hint', inputMode: 'decimal' } }}
+                    <TextField size="small" value={rate.freeFrom} disabled={ratesDisabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateFreeFrom} ${index + 1}`, 'aria-describedby': 'shipping-free-from-hint', inputMode: 'decimal' } }}
                       onChange={(event) => setRate(index, { freeFrom: event.target.value })} />
                   </TableCell>
                   <TableCell>
-                    <TextField select size="small" value={rate.vatRatePercent} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateVat} ${index + 1}` } }}
+                    <TextField select size="small" value={rate.vatRatePercent} disabled={ratesDisabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateVat} ${index + 1}` } }}
                       onChange={(event) => setRate(index, { vatRatePercent: event.target.value === '5' ? '5' : event.target.value === '8' ? '8' : '23' })}>
                       {['5', '8', '23'].map((rateValue) => <MenuItem key={rateValue} value={rateValue}>{rateValue}%</MenuItem>)}
                     </TextField>
                   </TableCell>
                   <TableCell>
-                    <TextField select size="small" value={rate.carrier} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateCarrier} ${index + 1}` } }}
+                    <TextField select size="small" value={rate.carrier} disabled={ratesDisabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateCarrier} ${index + 1}` } }}
                       onChange={(event) => {
                         const carrier = shippingCarrierSchema.safeParse(event.target.value);
                         if (!carrier.success) return;
@@ -278,10 +312,10 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                       <MenuItem value="furgonetka">{t.furgonetka.name}</MenuItem>
                       {rate.carrier === 'dpd' ? <MenuItem value="dpd" disabled>{t.shipping.carriers.dpd}</MenuItem> : null}
                     </TextField>
-                    {rate.carrier === 'furgonetka' ? <FurgonetkaRateFields rate={rate} disabled={disabled} setRate={(patch) => setRate(index, patch)} /> : null}
+                    {rate.carrier === 'furgonetka' ? <FurgonetkaRateFields rate={rate} disabled={ratesDisabled} setRate={(patch) => setRate(index, patch)} /> : null}
                   </TableCell>
                   <TableCell>
-                    <TextField select size="small" value={rate.pickupPoint} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.ratePickupPoint} ${index + 1}` } }}
+                    <TextField select size="small" value={rate.pickupPoint} disabled={ratesDisabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.ratePickupPoint} ${index + 1}` } }}
                       onChange={(event) => {
                         const pickupPoint = event.target.value === 'furgonetka_point' ? 'furgonetka_point' : event.target.value === 'inpost_locker' ? 'inpost_locker' : 'none';
                         const furgonetka = rate.furgonetka === undefined ? undefined : { ...rate.furgonetka, pointType: pickupPoint === 'furgonetka_point' ? rate.furgonetka.pointType ?? 'any' : undefined };
@@ -292,18 +326,18 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                         : <MenuItem value="inpost_locker">{t.shipping.pickupPoints.inpost_locker}</MenuItem>}
                       {rate.pickupPoint === 'dpd_pickup' ? <MenuItem value="dpd_pickup" disabled>{t.shipping.orderDpdPickupPoint}</MenuItem> : null}
                     </TextField>
-                    {rate.carrier === 'other' && rate.pickupPoint === 'none' ? <ShippingDestinationFields rate={rate} disabled={disabled} showError={invalid} setRate={(patch) => setRate(index, patch)} /> : null}
+                    {rate.carrier === 'other' && rate.pickupPoint === 'none' ? <ShippingDestinationFields rate={rate} disabled={ratesDisabled} showError={rates.invalid} setRate={(patch) => setRate(index, patch)} /> : null}
                   </TableCell>
                   <TableCell>
-                    <TextField size="small" value={rate.estimateMin} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateEstimateMin} ${index + 1}`, inputMode: 'numeric' } }}
+                    <TextField size="small" value={rate.estimateMin} disabled={ratesDisabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateEstimateMin} ${index + 1}`, inputMode: 'numeric' } }}
                       onChange={(event) => setRate(index, { estimateMin: event.target.value })} />
                   </TableCell>
                   <TableCell>
-                    <TextField size="small" value={rate.estimateMax} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateEstimateMax} ${index + 1}`, inputMode: 'numeric' } }}
+                    <TextField size="small" value={rate.estimateMax} disabled={ratesDisabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateEstimateMax} ${index + 1}`, inputMode: 'numeric' } }}
                       onChange={(event) => setRate(index, { estimateMax: event.target.value })} />
                   </TableCell>
                   <TableCell>
-                    <Switch checked={rate.active} disabled={disabled} slotProps={{ input: { 'aria-label': `${t.shipping.rateActive} ${index + 1}` } }}
+                    <Switch checked={rate.active} disabled={ratesDisabled} slotProps={{ input: { 'aria-label': `${t.shipping.rateActive} ${index + 1}` } }}
                       onChange={(_event, checked) => setRate(index, { active: checked })} />
                   </TableCell>
                   <TableCell>
@@ -311,7 +345,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                       multiple
                       size="small"
                       sx={{ minWidth: '14rem' }}
-                      disabled={disabled || !coupons.isSuccess}
+                      disabled={ratesDisabled || !coupons.isSuccess}
                       options={[...new Set([...(coupons.data?.coupons ?? []).filter((coupon) => coupon.status !== 'archived').map((coupon) => coupon.id), ...rate.unlockedByCouponIds])]}
                       value={rate.unlockedByCouponIds}
                       openText={t.common.open}
@@ -330,8 +364,8 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                       ? <FormHelperText error>{t.shipping.couponsAllArchived}</FormHelperText> : null}
                   </TableCell>
                   <TableCell>
-                    <Button size="small" color="error" disabled={disabled} aria-label={`${t.shipping.removeRate} ${index + 1}`}
-                      onClick={() => setRates(value.rates.filter((_rate, position) => position !== index))}>
+                    <Button size="small" color="error" disabled={ratesDisabled} aria-label={`${t.shipping.removeRate} ${index + 1}`}
+                      onClick={() => rates.enter(rates.shown.filter((_rate, position) => position !== index))}>
                       {t.common.remove}
                     </Button>
                   </TableCell>
@@ -341,25 +375,27 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
           </Table>
         </ResponsiveTable>
       )}
-      {value.rates.length === 0 ? null : <FormHelperText id="shipping-free-from-hint">{t.shipping.rateFreeFromHint}</FormHelperText>}
+      {rates.shown.length === 0 ? null : <FormHelperText id="shipping-free-from-hint">{t.shipping.rateFreeFromHint}</FormHelperText>}
       {canEdit ? (
         <Stack direction="row" useFlexGap spacing="0.75rem" sx={{ alignItems: 'center' }}>
-          <Button variant="outlined" disabled={disabled || value.rates.length >= SHIPPING_RATES_MAX}
-            onClick={() => setRates([...value.rates, emptyRate(value.rates.length)])}>
+          <Button variant="outlined" disabled={ratesDisabled || rates.shown.length >= SHIPPING_RATES_MAX}
+            onClick={() => rates.enter([...rates.shown, emptyRate(rates.shown.length)])}>
             {t.shipping.addRate}
           </Button>
-          {value.rates.length >= SHIPPING_RATES_MAX ? <FormHelperText>{t.shipping.maxRates}</FormHelperText> : null}
+          {rates.shown.length >= SHIPPING_RATES_MAX ? <FormHelperText>{t.shipping.maxRates}</FormHelperText> : null}
         </Stack>
       ) : null}
-      {invalid ? <Alert severity="error" role="alert">{t.errors.messageValidation}</Alert> : null}
+      <StoredValueChangedNotice draft={rates} save={save} otherDraft={token}
+        refusedSubject={subjectOf((field) => (field === 'shippingRates' ? rates : token).refused)} />
+      {rates.invalid ? <Alert severity="error" role="alert">{t.errors.messageValidation}</Alert> : null}
       <FormControl fullWidth>
         <FormLabel htmlFor="shipping-geowidget-token">{t.shipping.geowidgetToken}</FormLabel>
         <OutlinedInput
           id="shipping-geowidget-token"
-          value={value.token}
+          value={token.shown}
           disabled={disabled}
           inputProps={{ 'aria-describedby': 'shipping-geowidget-token-hint' }}
-          onChange={(event) => setDraft({ ...draft, token: event.target.value })}
+          onChange={(event) => token.enter(event.target.value)}
         />
         <FormHelperText id="shipping-geowidget-token-hint">{t.shipping.geowidgetTokenHint}</FormHelperText>
       </FormControl>

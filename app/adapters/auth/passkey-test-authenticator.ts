@@ -27,6 +27,7 @@ export const createTestPasskey = (rpId: string) => {
   }));
 
   return {
+    id,
     register(input: Ceremony) {
       const coseKey = Buffer.concat([
         Buffer.from([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21]),

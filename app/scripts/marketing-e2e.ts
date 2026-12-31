@@ -56,11 +56,11 @@ const assert: (condition: boolean, message: string) => asserts condition = (cond
 const startPostgres = async (): Promise<void> => {
   if (!managesPostgres) return;
   await run('docker', ['rm', '-f', verifyContainer]);
-  await pullImages(['public.ecr.aws/docker/library/postgres:16']);
+  await pullImages(['public.ecr.aws/docker/library/postgres:17']);
   const result = await run('docker', [
     'run', '--rm', '-d', '--name', verifyContainer,
     '-e', 'POSTGRES_USER=together', '-e', 'POSTGRES_PASSWORD=together', '-e', 'POSTGRES_DB=together',
-    '-p', `${verifyPort}:5432`, 'public.ecr.aws/docker/library/postgres:16',
+    '-p', `${verifyPort}:5432`, 'public.ecr.aws/docker/library/postgres:17',
   ]);
   assert(result.code === 0, `Could not start verification Postgres.\n${result.stdout}${result.stderr}`);
 };

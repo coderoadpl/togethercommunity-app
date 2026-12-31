@@ -27,18 +27,18 @@ import {
   type ServiceDeps,
 } from './service-container.js';
 
-const pinnedDigest = 'sha256:33f923b05f64ca54ac4401c01126a6b92afe839a0aa0a52bc5aeb5cc958e5f20';
-const amd64ImageId = 'sha256:88a36c64c1003dad93f56daa12d1f8916ec66d1fa3e5fb1fb0ae7cb77efd56d1';
-const arm64ImageId = 'sha256:eb9fe6b5815523ffa3e3d8aee9db3532bd564b857634fcfa36979d76bed6ae10';
+const pinnedDigest = 'sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57';
+const amd64ImageId = 'sha256:4b444e65387d720c34e85ca9a6ae6b1c232d0d02d23f874dbaf8779a34c35359';
+const arm64ImageId = 'sha256:238018f5393d12a95ed22bbddde1aa97e379d6f8238b6c4708208c06b101e33a';
 const imageId = process.arch === 'x64' ? amd64ImageId : process.arch === 'arm64' ? arm64ImageId : pinnedDigest;
-const platformDigest = process.arch === 'x64' ? 'sha256:da8cf245a60506e50a0a8cbb0f39c559ca622d92490605b67fcadc74ca1ea8e4'
-  : process.arch === 'arm64' ? 'sha256:7a2dba81d252ccc7db593db5463cec0aee9d123fb931863e08677e73eb3e3847' : pinnedDigest;
+const platformDigest = process.arch === 'x64' ? 'sha256:6114b760ee2297b648beb51c25a7beb32c5096e4a7c20d9f74191a58f6206934'
+  : process.arch === 'arm64' ? 'sha256:25d7ddff033c235c4b4e88271cbb401ad75d2fc90a9cc5f8a1d65c6421bc7ab7' : pinnedDigest;
 const unlistedId = `sha256:${'a'.repeat(64)}`;
-const unlistedReference = `registry.example/postgres:16@${unlistedId}`;
+const unlistedReference = `registry.example/postgres:17@${unlistedId}`;
 
 const inputs = {
   SERVICE_CONTAINER_NAME: 'postgres',
-  SERVICE_CONTAINER_IMAGE: `public.ecr.aws/docker/library/postgres:16@${pinnedDigest}`,
+  SERVICE_CONTAINER_IMAGE: `public.ecr.aws/docker/library/postgres:17@${pinnedDigest}`,
   SERVICE_CONTAINER_PORT: '5432:5432',
   SERVICE_CONTAINER_ENV: 'POSTGRES_USER=together\nPOSTGRES_DB=together\n',
   SERVICE_CONTAINER_HEALTH_CMD: 'pg_isready -U together',
@@ -221,12 +221,12 @@ describe('startServiceContainer', () => {
   });
 
   it('logs the full output of a failed pull', async () => {
-    const output = 'Error response from daemon: manifest for postgres:16 not found\nSee \'docker pull --help\'.\n';
+    const output = 'Error response from daemon: manifest for postgres:17 not found\nSee \'docker pull --help\'.\n';
     const { deps } = harness({ pull: [failed(output)] });
 
     const result = await startServiceContainer(spec, deps);
 
-    expect(result).toMatchObject({ ok: false, lastMessage: 'Error response from daemon: manifest for postgres:16 not found' });
+    expect(result).toMatchObject({ ok: false, lastMessage: 'Error response from daemon: manifest for postgres:17 not found' });
     expect(vi.mocked(deps.log).mock.calls.flat().join('\n')).toContain(output);
   });
 
@@ -1474,7 +1474,7 @@ describe('service container entry point', () => {
       .toBeGreaterThan(lines.indexOf(`::${tokens[1] ?? ''}::`));
   });
 
-  it.each(['registry.example/postgres:16', 'registry.example/postgres@sha256:abc', `registry.example/postgres@sha256:${'z'.repeat(64)}`])(
+  it.each(['registry.example/postgres:17', 'registry.example/postgres@sha256:abc', `registry.example/postgres@sha256:${'z'.repeat(64)}`])(
     'fails before Docker with the neutral annotation for an invalid or missing digest in %s',
     (image) => {
       const { result, calls, output } = runEntry({ SERVICE_CONTAINER_IMAGE: image }, 'restored');

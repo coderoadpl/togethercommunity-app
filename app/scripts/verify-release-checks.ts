@@ -52,7 +52,9 @@ export const verifyRelease = async (env: Env, request: Fetch = fetch): Promise<s
           },
           signal: AbortSignal.timeout(15_000),
         });
-      } catch {
+        if (response.ok) return await response.json();
+      } catch (cause) {
+        if (cause instanceof SyntaxError) throw new Error(`Cannot verify commit ${sha}: GitHub GET ${path} returned malformed JSON`);
         if (attempt === 3) throw new Error(`Cannot verify commit ${sha}: GitHub GET ${path} failed after 3 network attempts`);
         await new Promise<void>((resolve) => setTimeout(resolve, 250 * attempt));
         continue;
@@ -62,7 +64,6 @@ export const verifyRelease = async (env: Env, request: Fetch = fetch): Promise<s
         continue;
       }
       if (!response.ok) throw new Error(`Cannot verify commit ${sha}: GitHub GET ${path} returned HTTP ${String(response.status)}`);
-      return await response.json();
     }
     throw new Error(`Cannot verify commit ${sha}: GitHub GET ${path} exhausted its attempts`);
   };

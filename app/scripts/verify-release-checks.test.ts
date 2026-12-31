@@ -158,6 +158,20 @@ describe('GitHub API verification', () => {
     }
   });
 
+  it('retries timeouts while reading the response body and then refuses CI', async () => {
+    const request = vi.fn<typeof fetch>(async () => new Response(new ReadableStream({
+      start(controller) { controller.error(new DOMException('Response body timed out', 'TimeoutError')); },
+    })));
+    await expect(verifyRelease(env, request)).rejects.toThrow('failed after 3 network attempts');
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it('fails closed without retrying malformed response JSON', async () => {
+    const request = vi.fn<typeof fetch>(async () => new Response('{'));
+    await expect(verifyRelease(env, request)).rejects.toThrow('returned malformed JSON');
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it('fails closed without retrying when GitHub denies access', async () => {
     const request = vi.fn<typeof fetch>(async () => new Response('', { status: 403 }));
     await expect(verifyRelease(env, request)).rejects.toThrow(`Cannot verify commit ${sha}`);

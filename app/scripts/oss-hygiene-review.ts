@@ -46,14 +46,28 @@ export function classifyVerdict(raw: string, outcome: string): 'pass' | 'block' 
 }
 
 export type ReviewPart = { files: { name: string; content: string }[]; paths: string[] };
+type PatchPiece = Patch & { source: string; continuesPrevious: boolean; startsMidLine: boolean; endsMidLine: boolean };
+type Chunk = PatchPiece & { transient: boolean };
+type Fragment = Pick<PatchPiece, 'path' | 'source' | 'continuesPrevious' | 'startsMidLine' | 'endsMidLine'> & { transient: boolean; order: number };
+type PartAssembly = ReviewPart & { fragments: Fragment[] };
 const bytes = (value: string) => Buffer.byteLength(value, 'utf8');
 
-function splitPatch(patch: Patch, limit: number): Patch[] {
-  const hunks = patch.content.split(/(?=^@@ )/m);
-  const pieces: Patch[] = [];
+function splitPatch(patch: Patch, limit: number, source: string): PatchPiece[] {
+  const hunks = patch.content.split(/(?<=\n)(?=@@ )/);
+  const pieces: PatchPiece[] = [];
   let content = '';
   let length = 0;
-  const flush = () => { if (content) pieces.push({ path: patch.path, content }); content = ''; length = 0; };
+  let continuesPrevious = false;
+  let startsMidLine = false;
+  let endsMidLine = false;
+  const flush = () => {
+    if (content) pieces.push({ path: patch.path, content, source, continuesPrevious, startsMidLine, endsMidLine });
+    content = '';
+    length = 0;
+    continuesPrevious = false;
+    startsMidLine = false;
+    endsMidLine = false;
+  };
   for (const hunk of hunks) {
     const hunkSize = bytes(hunk);
     if (hunkSize <= limit) {
@@ -63,51 +77,182 @@ function splitPatch(patch: Patch, limit: number): Patch[] {
       continue;
     }
     flush();
+    let hunkContinuation = false;
     for (const line of hunk.split(/(?<=\n)/)) {
       const lineSize = bytes(line);
-      if (length + lineSize <= limit) { content += line; length += lineSize; continue; }
-      flush();
-      if (lineSize <= limit) { content = line; length = lineSize; continue; }
-      for (const character of line) {
-        const width = bytes(character);
-        if (length + width > limit) flush();
-        content += character;
-        length += width;
+      if (lineSize <= limit) {
+        if (length + lineSize > limit) flush();
+        if (!content) continuesPrevious = hunkContinuation;
+        content += line;
+        length += lineSize;
+        hunkContinuation = true;
+        continue;
       }
+      let offset = 0;
+      while (offset < line.length) {
+        if (!content) {
+          continuesPrevious = hunkContinuation;
+          startsMidLine = offset > 0;
+        }
+        let room = limit - length;
+        if (room <= 0) {
+          flush();
+          room = limit;
+          continuesPrevious = hunkContinuation;
+          startsMidLine = offset > 0;
+        }
+        let taken = 0;
+        let width = 0;
+        for (const character of line.slice(offset)) {
+          const characterWidth = bytes(character);
+          if (width + characterWidth > room) break;
+          width += characterWidth;
+          taken += character.length;
+        }
+        if (taken === 0) throw new Error('Unable to split patch line within the byte limit.');
+        content += line.slice(offset, offset + taken);
+        length += width;
+        offset += taken;
+        if (offset < line.length) {
+          endsMidLine = true;
+          flush();
+          hunkContinuation = true;
+        } else {
+          endsMidLine = false;
+        }
+      }
+      hunkContinuation = true;
     }
   }
   flush();
   return pieces;
 }
 
-function indexedPart(part: ReviewPart, index: number, total: number): ReviewPart {
+const fragmentKey = (fragment: Pick<Fragment, 'source' | 'transient'>): string => `${fragment.transient ? 'transient' : 'patch'}:${fragment.source}`;
+
+type FragmentGroup = { fragments: Fragment[] };
+type FragmentIndex = { groups: Map<string, FragmentGroup>; partByOrder: Map<number, number> };
+
+function fragmentIndex(parts: readonly PartAssembly[]): FragmentIndex {
+  const groups = new Map<string, FragmentGroup>();
+  const partByOrder = new Map<number, number>();
+  for (const [partIndex, part] of parts.entries()) {
+    for (const fragment of part.fragments) {
+      const key = fragmentKey(fragment);
+      const group = groups.get(key) ?? { fragments: [] };
+      group.fragments.push(fragment);
+      groups.set(key, group);
+      partByOrder.set(fragment.order, partIndex + 1);
+    }
+  }
+  return { groups, partByOrder };
+}
+
+function indexContent(part: PartAssembly, index: number, total: number, fragments: string[]): string {
   const listing = part.files.map((file) => `${file.name}\t${String(bytes(file.content))} bytes`).join('\n');
-  const content = `Part ${String(index + 1)} of ${String(total)}\nRead every file listed below completely.\n${listing}\n\nPart paths (JSON strings):\n${part.paths.map((path) => JSON.stringify(path)).join('\n')}\n`;
-  return { ...part, files: [{ name: 'index.txt', content }, ...part.files] };
+  return `Part ${String(index + 1)} of ${String(total)}\nRead every file listed below completely.\n${listing}\n\nPath fragments (program metadata):\nPatches:\n${fragments.filter((fragment) => fragment.startsWith('patch:')).map((fragment) => fragment.slice('patch:'.length)).join('\n')}\nTransient additions:\n${fragments.filter((fragment) => fragment.startsWith('transient:')).map((fragment) => fragment.slice('transient:'.length)).join('\n')}\n\nPart paths (JSON strings):\n${part.paths.map((path) => JSON.stringify(path)).join('\n')}\n`;
+}
+
+function fragmentEntry(fragment: Fragment, group: FragmentGroup, partByOrder: ReadonlyMap<number, number>): string {
+  const piece = group.fragments.findIndex((candidate) => candidate.order === fragment.order) + 1;
+  const remaining = [...new Set(group.fragments.filter((candidate) => candidate.order !== fragment.order)
+    .map((candidate) => partByOrder.get(candidate.order) ?? 0))].sort((left, right) => left - right);
+  const label = fragment.transient ? 'transient-additions' : 'patch';
+  const continuation = fragment.startsMidLine ? 'continues previous piece; ' : fragment.continuesPrevious ? 'continues previous hunk; ' : '';
+  const split = fragment.startsMidLine || fragment.endsMidLine ? 'split inside line; incomplete-input required' : 'complete at line boundary';
+  return `${JSON.stringify(fragment.path)}\t${label} source ${fragment.source} piece ${String(piece)} of ${String(group.fragments.length)}; ${continuation}${split}; remaining in parts ${remaining.join(',')}`;
+}
+
+function indexedPart(part: PartAssembly, index: number, total: number, fragmentData: FragmentIndex): ReviewPart {
+  const entries = part.fragments
+    .map((fragment) => ({ fragment, group: fragmentData.groups.get(fragmentKey(fragment)) }))
+    .filter((entry): entry is { fragment: Fragment; group: FragmentGroup } => entry.group !== undefined && entry.group.fragments.length > 1)
+    .map(({ fragment, group }) => fragmentEntry(fragment, group, fragmentData.partByOrder));
+  const content = indexContent(part, index, total, [
+    ...entries.filter((entry) => entry.includes('\tpatch ')).map((entry) => `patch:${entry}`),
+    ...entries.filter((entry) => entry.includes('\ttransient-additions ')).map((entry) => `transient:${entry}`),
+  ]);
+  return { files: [{ name: 'index.txt', content }, ...part.files], paths: part.paths };
+}
+
+const reservedFragment = (path: string, source: string): string => `${JSON.stringify(path)}\ttransient-additions source ${source} piece ${String(Number.MAX_SAFE_INTEGER)} of ${String(Number.MAX_SAFE_INTEGER)}; continues previous hunk; split inside line; incomplete-input required; remaining in parts 1,2,3,4,5,6,7,8`;
+
+const cutSplitHeadroom = (path: string, source: string): number => bytes(reservedFragment(path, source)) + 512;
+
+function reservedPart(part: PartAssembly, index: number, cutSources: ReadonlySet<string>): ReviewPart {
+  const fragments = part.fragments.filter((fragment) => cutSources.has(fragmentKey(fragment)))
+    .map((fragment) => `${fragment.transient ? 'transient' : 'patch'}:${reservedFragment(fragment.path, fragment.source)}`);
+  return { ...part, files: [{ name: 'index.txt', content: indexContent(part, index, MAX_PARTS, fragments) }, ...part.files] };
+}
+
+function splitForRoom(chunk: Chunk, room: number, fullLimit: number): Chunk[] | undefined {
+  if (bytes(chunk.content) <= room) return [chunk];
+  if (room <= 0) return undefined;
+  const lines = chunk.content.split(/(?<=\n)/);
+  let prefix = '';
+  let prefixBytes = 0;
+  for (const line of lines) {
+    const lineBytes = bytes(line);
+    if (prefixBytes + lineBytes > room) break;
+    prefix += line;
+    prefixBytes += lineBytes;
+  }
+  if (prefix && prefixBytes >= 2_000) {
+    const remainder = chunk.content.slice(prefix.length);
+    return [
+      { ...chunk, content: prefix, endsMidLine: false },
+      { ...chunk, content: remainder, startsMidLine: false, continuesPrevious: true },
+    ];
+  }
+  const firstLine = lines[0] ?? '';
+  if (!chunk.startsMidLine && bytes(firstLine) <= fullLimit) return undefined;
+  let taken = 0;
+  let width = 0;
+  for (const character of chunk.content) {
+    const characterWidth = bytes(character);
+    if (width + characterWidth > room) break;
+    width += characterWidth;
+    taken += character.length;
+  }
+  if (taken === 0) return undefined;
+  return [
+    { ...chunk, content: chunk.content.slice(0, taken), endsMidLine: true },
+    { ...chunk, content: chunk.content.slice(taken), startsMidLine: true, continuesPrevious: true },
+  ];
 }
 
 export function partitionChange(change: Change): ReviewPart[] {
-  const emptyPart = (): ReviewPart => ({ files: [{ name: 'transient-additions.patch', content: '\n' }], paths: [] });
-  const parts: ReviewPart[] = [{ files: [
+  const emptyPart = (): PartAssembly => ({ files: [{ name: 'transient-additions.patch', content: '\n' }], paths: [], fragments: [] });
+  const parts: PartAssembly[] = [{ files: [
     { name: 'commit-messages.txt', content: change.messages + '\n' },
     { name: 'pull-request.txt', content: change.pullRequest + '\n' },
     { name: 'skipped.txt', content: change.skipped.join('\n') + '\n' },
     { name: 'change-paths.txt', content: change.paths.map((path) => JSON.stringify(path)).join('\n') + '\n' },
     ...emptyPart().files,
-  ], paths: [] }];
-  const size = (part: ReviewPart) => indexedPart(part, parts.length - 1, MAX_PARTS).files.reduce((sum, file) => sum + bytes(file.content), 0);
+  ], paths: [], fragments: [] }];
+  const chunks: Chunk[] = [...change.patches.flatMap((patch, index) => {
+    const source = `patch-${String(index + 1)}`;
+    const initial = splitPatch(patch, INPUT_BYTE_CAP, source);
+    const pieces = initial.length > 1 ? splitPatch(patch, INPUT_BYTE_CAP - cutSplitHeadroom(patch.path, source), source) : initial;
+    return pieces.map((piece) => ({ ...piece, transient: false }));
+  }), ...change.transient.flatMap((patch, index) => {
+    const source = `transient-${String(index + 1)}`;
+    const initial = splitPatch(patch, INPUT_BYTE_CAP, source);
+    const pieces = initial.length > 1 ? splitPatch(patch, INPUT_BYTE_CAP - cutSplitHeadroom(patch.path, source), source) : initial;
+    return pieces.map((piece) => ({ ...piece, transient: true }));
+  })];
+  const sourceCounts = new Map<string, number>();
+  for (const chunk of chunks) sourceCounts.set(fragmentKey(chunk), (sourceCounts.get(fragmentKey(chunk)) ?? 0) + 1);
+  const cutSources = new Set([...sourceCounts].filter(([, count]) => count > 1).map(([source]) => source));
+  const size = (part: PartAssembly) => reservedPart(part, parts.length - 1, cutSources).files.reduce((sum, file) => sum + bytes(file.content), 0);
   if (parts.some((part) => size(part) > INPUT_BYTE_CAP)) throw new Error('Review metadata exceeds the bounded input size.');
-  const chunks = [
-    ...change.patches.flatMap((patch) => splitPatch(patch, INPUT_BYTE_CAP).map((piece) => ({ ...piece, transient: false }))),
-    ...change.transient.flatMap((patch) => splitPatch(patch, INPUT_BYTE_CAP).map((piece) => ({ ...piece, transient: true }))),
-  ];
-  let sequence = 0;
+  let fragmentOrder = 0;
   while (chunks.length) {
     const chunk = chunks.shift();
     if (chunk === undefined) throw new Error('Missing chunk');
     const part = parts.at(-1);
     if (part === undefined) throw new Error('Missing part');
-    const candidate: ReviewPart = { files: part.files.map((file) => ({ ...file })), paths: [...new Set([...part.paths, chunk.path])] };
+    const candidate: PartAssembly = { files: part.files.map((file) => ({ ...file })), paths: [...new Set([...part.paths, chunk.path])], fragments: [...part.fragments] };
     const content = `Path: ${JSON.stringify(chunk.path)}\n${chunk.content}`;
     if (chunk.transient) {
       const existing = candidate.files.find((file) => file.name === 'transient-additions.patch');
@@ -116,17 +261,16 @@ export function partitionChange(change: Change): ReviewPart[] {
     } else {
       const previous = candidate.files.at(-1);
       if (previous?.name.startsWith('patches/') && previous.content.endsWith('\n')
-        && bytes(previous.content) + bytes(content) <= PATCH_BATCH_BYTES) {
-        previous.content += content;
-      } else {
-        candidate.files.push({ name: `patches/${String(sequence + 1).padStart(4, '0')}.patch`, content });
-      }
+        && bytes(previous.content) + bytes(content) <= PATCH_BATCH_BYTES) previous.content += content;
+      else candidate.files.push({ name: `patches/${String(candidate.files.filter((file) => file.name.startsWith('patches/')).length + 1).padStart(4, '0')}.patch`, content });
     }
+    candidate.fragments.push({ path: chunk.path, source: chunk.source, transient: chunk.transient, continuesPrevious: chunk.continuesPrevious, startsMidLine: chunk.startsMidLine, endsMidLine: chunk.endsMidLine, order: fragmentOrder });
     const overflow = size(candidate) - INPUT_BYTE_CAP;
     if (overflow > 0) {
       const room = bytes(chunk.content) - overflow;
-      if (room >= 2000) {
-        chunks.unshift(...splitPatch(chunk, room).map((piece) => ({ ...piece, transient: chunk.transient })));
+      const split = cutSources.has(fragmentKey(chunk)) ? splitForRoom(chunk, room, INPUT_BYTE_CAP) : undefined;
+      if (split !== undefined && split.length > 1) {
+        chunks.unshift(...split);
         continue;
       }
       if (!part.paths.length && parts.length > 1) throw new Error('Review manifest exceeds the bounded input size.');
@@ -136,9 +280,10 @@ export function partitionChange(change: Change): ReviewPart[] {
       continue;
     }
     parts[parts.length - 1] = candidate;
-    if (candidate.files.length > part.files.length) sequence += 1;
+    fragmentOrder += 1;
   }
-  return parts.map((part, index) => indexedPart(part, index, parts.length));
+  const fragmentData = fragmentIndex(parts);
+  return parts.map((part, index) => indexedPart(part, index, parts.length, fragmentData));
 }
 
 export function allPartsPassed(outcomes: readonly string[], expected: number): boolean {

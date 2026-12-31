@@ -53,7 +53,7 @@ type PartAssembly = ReviewPart & { fragments: Fragment[] };
 const bytes = (value: string) => Buffer.byteLength(value, 'utf8');
 
 function splitPatch(patch: Patch, limit: number, source: string): PatchPiece[] {
-  const hunks = patch.content.split(/(?=^@@ )/m);
+  const hunks = patch.content.split(/(?<=\n)(?=@@ )/);
   const pieces: PatchPiece[] = [];
   let content = '';
   let length = 0;

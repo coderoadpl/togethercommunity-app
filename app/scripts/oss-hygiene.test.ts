@@ -781,6 +781,17 @@ describe('OSS hygiene review partition metadata', () => {
     expect(parts.map(indexText).join('\n')).not.toContain('"boundary.ts"\tpatch source');
   });
 
+  it.each(['\r', '\u2028', '\u2029'])('does not treat a header-like text after separator %j as a hunk boundary', (separator) => {
+    const path = 'separator.ts';
+    const line = `+note${separator}@@ -900,3 +901,4 @@ example\n`;
+    const content = '@@ -1 +1 @@\n' + 'f\n'.repeat(70_000) + line + 'g\n'.repeat(20_000);
+    const parts = partitionChange(change([{ path, content }]));
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.some((part) => part.files.some((file) => file.name.startsWith('patches/') && file.content.includes(line)))).toBe(true);
+    expect(parts.map(indexText).join('\n')).not.toContain('split inside line');
+    expect(payload(parts, 'patches', path)).toBe(content);
+  });
+
   it('marks a line longer than a whole part as an incomplete mid-line fragment', () => {
     const path = 'long-line.ts';
     const content = '@@ -1 +1 @@\n+' + 'x'.repeat(INPUT_BYTE_CAP + 1_000);

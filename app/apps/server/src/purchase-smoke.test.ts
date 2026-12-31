@@ -2,11 +2,12 @@ import { randomUUID } from 'node:crypto';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { insertUnrelatedMalformedPurchaseOrder, setPurchaseSmokeOrder, editPurchaseSmokeReceipt, setPurchaseSmokeCourseAccess } from '#adapters/db/purchase-smoke-test-fixture.js';
 import { runSmokeTenantReseed } from '#adapters/db/smoke-tenant-reseed.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { shopManagementKeys, shopManagementKeyEvents, tenants } from '#adapters/db/schema.js';
 import { API_PATHS, PURCHASE_SMOKE_ROUTES } from '#core/contract/index.js';
-import { ok, purchaseSmokeCheckoutSchema, purchaseSmokeScenarioSchema, SMOKE_PURCHASE_SHIPPING_RATES, SMOKE_TENANT_ID, SMOKE_TENANT_MEMBER_EMAIL, type PurchaseSmokeCheckout, type ShopManagementKey, type TenantSecretKey } from '#core/domain/index.js';
+import { ok, purchaseSmokeCheckoutSchema, purchaseSmokeScenarioSchema, SMOKE_PURCHASE_SHIPPING_RATES, SMOKE_TENANT_ID, SMOKE_TENANT_MEMBER_EMAIL, PURCHASE_SMOKE_BUYER_ADDRESS, PURCHASE_SMOKE_PHONE, type PurchaseSmokeCheckout, type ShopManagementKey, type TenantSecretKey } from '#core/domain/index.js';
 import { authenticateShopManagementKey, createShopManagementKey, fulfillStripeWebhook, getPurchaseSmokeResult, shopManagementKeyCapabilities, shopManagementKeyHash, startPurchaseSmokeCheckout, type Ctx, type StripeWebhookDeps } from '#core/server/index.js';
 import type { PaymentWebhookEvent } from '#core/server/ports.js';
 import type { PurchaseSmokeDeps } from '#core/server/usecases/purchase-smoke.js';
@@ -112,11 +113,22 @@ beforeEach(async () => {
 });
 
 describe('exclusive purchase smoke use cases', () => {
+  it('seeds a separate purchase course without pre-existing access', async () => {
+    const product = await deps.products.findById(SMOKE_TENANT_ID, 'product-acme-purchase-course');
+    expect(product?.accessItems).toEqual([{ level: 'course', courseId: 'course-acme-purchase' }]);
+    for (const mode of ['live', 'test'] as const) {
+      expect(await deps.grants.findGrant(SMOKE_TENANT_ID, 'member-acme-smoke', 'product-acme-purchase-course', mode)).toBeNull();
+    }
+    expect(await deps.grants.findGrant(SMOKE_TENANT_ID, 'member-acme-smoke', 'product-acme-course', 'live')).not.toBeNull();
+  });
+
   it.each(purchaseSmokeScenarioSchema.options)('starts only the seeded test scenario %s', async (scenario) => {
     const beforeStock = await database.db.query.productStock.findMany();
     const result = await start({ runId: 'scenarios', scenario });
     expect(result.ok, JSON.stringify(result)).toBe(true);
-    expect(paymentCreate).toHaveBeenCalledWith(expect.objectContaining({ tenantId: SMOKE_TENANT_ID, mode: 'test', customerEmail: SMOKE_TENANT_MEMBER_EMAIL }), { restrictedKey: 'rk_test_fixture' });
+    expect(result).toMatchObject({ ok: true, value: { keyExpiresAt: EXPIRES } });
+    expect(paymentCreate).toHaveBeenCalledWith(expect.objectContaining({ tenantId: SMOKE_TENANT_ID, mode: 'test', customerEmail: SMOKE_TENANT_MEMBER_EMAIL,
+      purchaseSmokeReference: expect.stringMatching(/^[a-f0-9-]{36}$/) }), { restrictedKey: 'rk_test_fixture' });
     const [order] = await database.db.query.orders.findMany({ where: (table, { eq }) => eq(table.tenantId, SMOKE_TENANT_ID) });
     expect(order).toMatchObject({ mode: 'test', memberId: 'member-acme-smoke', status: 'pending', currency: 'PLN',
       amountCents: { 'digital-course': 9900, 'parcel-courier': 4099, 'parcel-locker': 3799, 'bundle-locker': 13699 }[scenario],
@@ -171,19 +183,45 @@ describe('exclusive purchase smoke use cases', () => {
     await deps.tenantSecrets.delete(SMOKE_TENANT_ID, 'stripe.testWebhookSecret');
     expect((await start()).ok).toBe(false);
     await configuredTestSlot();
-    await deps.products.setPublished(SMOKE_TENANT_ID, 'product-acme-course', false);
+    await deps.products.setPublished(SMOKE_TENANT_ID, 'product-acme-purchase-course', false);
     expect((await start()).ok).toBe(false);
     expect(paymentCreate).not.toHaveBeenCalled();
   });
 
   it('returns a committed checkout on retry after the fixture changed, but refuses a new run', async () => {
     const created = await checkout();
-    await deps.products.setPublished(SMOKE_TENANT_ID, 'product-acme-course', false);
+    await deps.products.setPublished(SMOKE_TENANT_ID, 'product-acme-purchase-course', false);
     expect(await start()).toEqual({ ok: true, value: created });
     expect((await start({ runId: 'run-2', scenario: 'digital-course' })).ok).toBe(false);
     await setSecret('stripe.restrictedKey', 'rk_live_fixture');
     expect((await start()).ok).toBe(false);
     expect(paymentCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses missing parcel fixtures before starting the digital preflight checkout', async () => {
+    await deps.products.setPublished(SMOKE_TENANT_ID, 'product-acme-purchase-parcel', false);
+    expect(await start()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Purchase fixture products or prices do not match' } });
+    expect(paymentCreate).not.toHaveBeenCalled();
+  });
+
+  it.each([296, 297, 300])('checks capacity for four production test orders at total %i', async (total) => {
+    const transaction = deps.purchaseSmokeTransaction;
+    const result = await startPurchaseSmokeCheckout(keyCtx, { runId: 'order-cap', scenario: 'digital-course' }, {
+      ...smokeDeps(), purchaseSmokeTransaction: {
+        run: (tenantId, operation) => transaction.run(tenantId, (repositories) => operation({
+          ...repositories, orders: { ...repositories.orders, list: async (operationTenantId, input) => {
+            expect(operationTenantId).toBe(SMOKE_TENANT_ID);
+            expect(input).toMatchObject({ mode: 'test', page: 1, pageSize: 1 });
+            return { orders: [], total };
+          } },
+        })),
+      },
+    });
+    expect(result.ok).toBe(total === 296);
+    if (total > 296) {
+      expect(result).toMatchObject({ ok: false, error: { code: 'rate_limited', message: expect.stringContaining('test order cap') } });
+      expect(paymentCreate).not.toHaveBeenCalled();
+    }
   });
 
   it('refuses a fixture shipping rate that a free-delivery threshold would discount', async () => {
@@ -212,9 +250,10 @@ describe('exclusive purchase smoke use cases', () => {
     expect(results.every((result) => result.ok)).toBe(true);
     expect(results[0]).toEqual(results[1]);
     expect(paymentCreate).toHaveBeenCalledTimes(1);
-    for (let index = 1; index < 39; index++) await checkout(`run-${index + 1}`);
+    for (let index = 1; index < 37; index++) await checkout(`run-${index + 1}`);
     await createKey(randomUUID(), 'other-secret');
-    expect(await start({ runId: 'run-40', scenario: 'digital-course' }, await authenticatedCtx('other-secret'))).toMatchObject({ ok: true });
+    expect(await start({ runId: 'run-38', scenario: 'digital-course' }, await authenticatedCtx('other-secret'))).toMatchObject({ ok: false, error: { code: 'rate_limited' } });
+    for (let index = 38; index <= 40; index++) expect(await start({ runId: `run-${index}`, scenario: 'parcel-courier' }, await authenticatedCtx('other-secret'))).toMatchObject({ ok: true });
     expect((await start({ runId: 'over-cap', scenario: 'digital-course' }))).toMatchObject({ ok: false, error: { code: 'rate_limited' } });
     expect(await start()).toEqual(results[0]);
     expect(paymentCreate).toHaveBeenCalledTimes(40);
@@ -294,7 +333,7 @@ const paidEvent = (created: PurchaseSmokeCheckout, snapshotId: string): PaymentW
   objectId: created.sessionId, mode: 'test', livemode: false,
   checkoutSession: {
     email: SMOKE_TENANT_MEMBER_EMAIL, subscriptionId: null, paymentIntentId: `pi_${created.sessionId}`, paymentStatus: 'paid', amountTotalCents: 9900,
-    metadata: { tenantId: SMOKE_TENANT_ID, productId: 'product-acme-course', priceId: 'price-product-acme-course',
+    metadata: { tenantId: SMOKE_TENANT_ID, productId: 'product-acme-purchase-course', priceId: 'price-product-acme-purchase-course',
       memberEmail: SMOKE_TENANT_MEMBER_EMAIL, language: 'en', checkoutSnapshotId: snapshotId },
   },
 });
@@ -306,8 +345,8 @@ const refundEvent = (created: PurchaseSmokeCheckout, id: string, amount: number)
     refund: { full: amount === 9900, amountCents: 9900, amountRefundedCents: amount } },
 });
 
-const paidCheckout = async () => {
-  const created = await checkout();
+const paidCheckout = async (runId = 'run-1', prepared?: PurchaseSmokeCheckout) => {
+  const created = prepared ?? await checkout(runId);
   const tenant = await deps.tenants.findById(SMOKE_TENANT_ID);
   const snapshot = await database.db.query.checkoutSnapshots.findFirst({ where: (table, { eq }) => eq(table.providerSessionId, created.sessionId) });
   if (tenant === null || snapshot === undefined) throw new Error('Missing fixture');
@@ -334,8 +373,9 @@ it('reseed removes ordinary keys and orders but retains the purchase-smoke key a
   expect(await receipts()).toEqual(keptReceipts);
   expect(await database.db.query.orders.findMany({ where: (table, { eq }) => eq(table.tenantId, SMOKE_TENANT_ID) })).toEqual([]);
   const after = await requestResult(created.reference);
-  expect(after.status).toBe(404);
-  expect(await after.json()).toMatchObject({ ok: false, error: { code: 'not_found', message: 'Purchase smoke checkout not found' } });
+  expect(after.status).toBe(200);
+  expect(await after.json()).toMatchObject({ ok: true, data: { reference: created.reference, sessionId: created.sessionId,
+    paid: false, receipts: [{ eventId: payment.id }] } });
 });
 
 it('records paid and partial/full refund evidence only after successful application', async () => {
@@ -376,14 +416,25 @@ it('records paid and partial/full refund evidence only after successful applicat
   expect(await getPurchaseSmokeResult(keyCtx, created.reference, deps)).toMatchObject({ ok: true, value: { paid: false, receipts: [] } });
   expect(await fulfillStripeWebhook(tenant, { ...event, mode: 'live', livemode: true }, { ...deps, exposeMagicLinks: false })).toMatchObject({ ok: true, value: { processed: false } });
   expect(await fulfillStripeWebhook(tenant, event, { ...deps, exposeMagicLinks: false })).toMatchObject({ ok: true, value: { processed: true } });
+  const storedReceipt = await database.db.query.purchaseSmokeReceipts.findFirst({ where: (table, { and, eq }) =>
+    and(eq(table.tenantId, SMOKE_TENANT_ID), eq(table.reference, created.reference)) });
+  const evidence = storedReceipt?.receipt.accessEvidence;
+  if (evidence === undefined) throw new Error('Missing fulfillment evidence');
+  expect(evidence).toMatchObject({ orderId: order.id, productId: 'product-acme-purchase-course' });
+  const linkedGrant = await database.db.query.productGrants.findFirst({ where: (table, { and, eq }) =>
+    and(eq(table.tenantId, SMOKE_TENANT_ID), eq(table.id, evidence.grantId)) });
+  expect(linkedGrant).toMatchObject({ mode: 'test', memberId: order.memberId, productId: 'product-acme-purchase-course' });
   expect(await getPurchaseSmokeResult(keyCtx, created.reference, deps)).toMatchObject({ ok: true, value: {
-    paid: true, receipts: [expect.objectContaining({ eventId: event.id, type: event.type, apiVersion: event.apiVersion })],
+    paid: true, order: { amountCents: 9900, currency: 'PLN', lines: [{ productId: 'product-acme-purchase-course', quantity: 1, unitPriceCents: 9900 }] },
+    courseAccess: { productId: 'product-acme-purchase-course', linkedToOrder: true, active: true, retainedByOtherOrder: false },
+    receipts: [expect.objectContaining({ eventId: event.id, type: event.type, apiVersion: event.apiVersion })],
   } });
   for (const [amount, state] of [[100, 'partial'], [9900, 'full']] as const) {
     const refund = refundEvent(created, `evt_refund_${amount}`, amount);
     expect(await fulfillStripeWebhook(tenant, refund, { ...deps, exposeMagicLinks: false })).toMatchObject({ ok: true, value: { processed: true } });
     expect(await getPurchaseSmokeResult(keyCtx, created.reference, deps)).toMatchObject({ ok: true, value: {
       paid: true, refundState: state, refundedAmountCents: amount,
+      courseAccess: { linkedToOrder: true, active: state === 'partial', retainedByOtherOrder: false },
       receipts: expect.arrayContaining([expect.objectContaining({ eventId: refund.id, type: 'charge.refunded', refundedAmountCents: amount })]),
     } });
   }
@@ -604,7 +655,7 @@ it.each([
   await createKey(randomUUID(), secret, overrides);
   const response = await requestResult(reference, secret);
   expect(response.status).toBe(401);
-  expect(await response.json()).toMatchObject({ ok: false, error: { code: 'unauthorized', message: 'Invalid API key' } });
+  expect(await response.json()).toMatchObject({ ok: false, error: { code: 'unauthorized', message: 'expiresAt' in overrides ? 'Purchase smoke key expired' : 'Invalid API key' } });
 });
 
 it('refuses to read a result with a key from another workspace', async ({ onTestFinished }) => {
@@ -651,4 +702,132 @@ it('serializes revoke and purge with reseeding without resurrecting credentials'
   expect(await deps.shopManagementKeys.findByHash(SMOKE_TENANT_ID, key.keyHash)).toMatchObject({ revokedAt: NOW, expiresAt: EXPIRES });
   await Promise.all([seed(), deps.shopManagementKeys.purge(SMOKE_TENANT_ID, (id) => event(id, 'purged'), withdrawal)]);
   expect(await deps.shopManagementKeys.findByHash(SMOKE_TENANT_ID, key.keyHash)).toBeNull();
+});
+
+
+it.each([
+  { mode: 'live' as const }, { clientReference: randomUUID() }, { clientReference: null },
+])('hides an order outside the owned test reference %j', async (patch) => {
+  const { created } = await paidCheckout();
+  await setPurchaseSmokeOrder(database.db, SMOKE_TENANT_ID, created.reference, patch);
+  const missing = await requestResult(randomUUID());
+  const response = await requestResult(created.reference);
+  expect(response.status).toBe(404);
+  expect(await response.json()).toEqual(await missing.json());
+});
+
+it('hides an owned reference whose order belongs to a different member with the same 404', async () => {
+  const { created } = await paidCheckout();
+  await setPurchaseSmokeOrder(database.db, SMOKE_TENANT_ID, created.reference, { memberId: 'member-acme-student2' });
+  const missing = await requestResult(randomUUID());
+  const response = await requestResult(created.reference);
+  expect(response.status).toBe(404);
+  expect(await response.json()).toEqual(await missing.json());
+});
+
+it('rejects a new run before payment when a previous paid course order retains access', async () => {
+  const previous = await paidCheckout('previous-order');
+  const calls = paymentCreate.mock.calls.length;
+  expect(await start({ runId: 'new-order', scenario: 'digital-course' })).toMatchObject({ ok: false,
+    error: { code: 'validation', message: 'leftover paid test order; reseed required' } });
+  expect(paymentCreate).toHaveBeenCalledTimes(calls);
+  expect(await checkout('previous-order')).toEqual(previous.created);
+  expect(paymentCreate).toHaveBeenCalledTimes(calls);
+  expect(await previous.apply(refundEvent(previous.created, 'evt_previous_full', 9900))).toMatchObject({ ok: true });
+  expect(await start({ runId: 'new-order', scenario: 'digital-course' })).toMatchObject({ ok: true });
+});
+
+it('reads course evidence without parsing an unrelated malformed paid parcel order', async () => {
+  const { created, result } = await paidCheckout();
+  await insertUnrelatedMalformedPurchaseOrder(database.db, SMOKE_TENANT_ID, created.reference, randomUUID());
+  expect(await result()).toMatchObject({ ok: true, value: { paid: true,
+    courseAccess: { linkedToOrder: true, active: true, retainedByOtherOrder: false } } });
+});
+
+it('never returns another tenant or key result', async () => {
+  const { created } = await paidCheckout();
+  expect(await deps.purchaseSmoke.result('tenant-studio', key.id, created.reference)).toBeNull();
+  expect(await deps.purchaseSmoke.result(SMOKE_TENANT_ID, 'other-key', created.reference)).toBeNull();
+  await createKey(randomUUID(), 'other-reader');
+  const response = await requestResult(created.reference, 'other-reader');
+  const missing = await requestResult(randomUUID(), 'other-reader');
+  expect(response.status).toBe(404);
+  expect(await response.json()).toEqual(await missing.json());
+});
+
+it('does not infer order provenance from an existing grant', async () => {
+  const { created } = await paidCheckout();
+  await editPurchaseSmokeReceipt(database.db, SMOKE_TENANT_ID, created.reference, (stored) => {
+    const receipt = { ...stored };
+    delete receipt.accessEvidence;
+    return receipt;
+  });
+  expect(await getPurchaseSmokeResult(keyCtx, created.reference, deps)).toMatchObject({ ok: true,
+    value: { courseAccess: { linkedToOrder: false, active: false } } });
+});
+
+it.each(['orderId', 'grantId', 'productId'] as const)('rejects mismatched access evidence %s', async (field) => {
+  const { created } = await paidCheckout();
+  await editPurchaseSmokeReceipt(database.db, SMOKE_TENANT_ID, created.reference, (receipt) => {
+    if (receipt.accessEvidence === undefined) throw new Error('Missing fixture evidence');
+    return { ...receipt, accessEvidence: { ...receipt.accessEvidence, [field]: 'other' } };
+  });
+  expect(await getPurchaseSmokeResult(keyCtx, created.reference, deps)).toMatchObject({ ok: true,
+    value: { courseAccess: { linkedToOrder: false, active: false } } });
+});
+
+it('projects only safe fixture fields and matching booleans', async () => {
+  const { created } = await paidCheckout();
+  const shipping = {
+    ...SMOKE_PURCHASE_SHIPPING_RATES[1], rateId: SMOKE_PURCHASE_SHIPPING_RATES[1].id,
+    address: { ...PURCHASE_SMOKE_BUYER_ADDRESS, line2: null }, phone: PURCHASE_SMOKE_PHONE, pickupPoint: null,
+  };
+  await setPurchaseSmokeOrder(database.db, SMOKE_TENANT_ID, created.reference, { shipping });
+  const response = await requestResult(created.reference);
+  const body: unknown = await response.json();
+  expect(response.status).toBe(200);
+  expect(body).toMatchObject({ data: { order: { shipping: { kind: 'courier', pickupPoint: null, addressMatches: true, phoneMatches: true } } } });
+  const text = JSON.stringify(body);
+  for (const value of [SMOKE_TENANT_MEMBER_EMAIL, PURCHASE_SMOKE_PHONE, PURCHASE_SMOKE_BUYER_ADDRESS.name,
+    PURCHASE_SMOKE_BUYER_ADDRESS.line1, PURCHASE_SMOKE_BUYER_ADDRESS.postalCode, 'accessEvidence', 'orderRecord', 'courseGrant', 'memberId', 'grantId']) {
+    expect(text).not.toContain(value);
+  }
+  await setPurchaseSmokeOrder(database.db, SMOKE_TENANT_ID, created.reference, {
+    shipping: { ...shipping, phone: '+48500111111', address: { ...shipping.address, line1: 'Changed fixture address' } },
+  });
+  expect(await getPurchaseSmokeResult(keyCtx, created.reference, deps)).toMatchObject({ ok: true,
+    value: { order: { shipping: { addressMatches: false, phoneMatches: false } } } });
+});
+
+it('hides non-fixture product identifiers in saved lines', async () => {
+  const { created } = await paidCheckout();
+  const order = await database.db.query.orders.findFirst({ where: (table, { and, eq }) => and(eq(table.tenantId, SMOKE_TENANT_ID), eq(table.clientReference, created.reference)) });
+  if (order === undefined) throw new Error('Missing order');
+  await setPurchaseSmokeOrder(database.db, SMOKE_TENANT_ID, created.reference, {
+    lines: order.lines.map((line) => ({ ...line, productId: 'outside-fixture' })),
+  });
+  expect(await getPurchaseSmokeResult(keyCtx, created.reference, deps)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+});
+
+
+it('retains shared access until the last paid order is fully refunded', async () => {
+  const firstCheckout = await checkout('first-order');
+  const secondCheckout = await checkout('second-order');
+  const first = await paidCheckout('first-order', firstCheckout);
+  const second = await paidCheckout('second-order', secondCheckout);
+  expect(await first.result()).toMatchObject({ ok: true, value: { courseAccess: { linkedToOrder: true, active: true, retainedByOtherOrder: true } } });
+  expect(await first.apply(refundEvent(first.created, 'evt_first_full', 9900))).toMatchObject({ ok: true, value: { processed: true } });
+  expect(await first.result()).toMatchObject({ ok: true, value: { refundState: 'full', courseAccess: { linkedToOrder: true, active: true, retainedByOtherOrder: true } } });
+  expect(await second.apply(refundEvent(second.created, 'evt_second_full', 9900))).toMatchObject({ ok: true, value: { processed: true } });
+  for (const purchase of [first, second]) {
+    expect(await purchase.result()).toMatchObject({ ok: true, value: { refundState: 'full', courseAccess: { linkedToOrder: true, active: false, retainedByOtherOrder: false } } });
+  }
+});
+
+it('does not claim course access after the product course binding changes', async () => {
+  const purchase = await paidCheckout();
+  await setPurchaseSmokeCourseAccess(database.db, SMOKE_TENANT_ID, 'product-acme-purchase-course', [{ level: 'course', courseId: 'course-acme' }]);
+  expect(await purchase.result()).toMatchObject({ ok: true, value: {
+    courseAccess: { courseId: 'course-acme-purchase', linkedToOrder: false, active: false },
+  } });
 });

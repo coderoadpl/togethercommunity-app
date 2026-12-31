@@ -779,19 +779,76 @@ with `PURCHASE_E2E_ENVIRONMENT`:
 
 | | staging | production |
 | --- | --- | --- |
-| Host | exactly `https://acme.staging.togethercommunity.app` | exactly `https://acme.togethercommunity.app` |
+| Host | `https://<fixture host>` from repository configuration | `https://<fixture host>` from repository configuration |
 | Health | `staging`, a database other than `PRODUCTION_DATABASE_FINGERPRINT` | `production`, on `PRODUCTION_DATABASE_FINGERPRINT` |
 | Credential | fixture staff session (default: the seeded fixture owner) | exclusive purchase-smoke shop management key, sent in `X-API-Key` to the two purchase-smoke routes only |
 | Test slot and fixtures | the runner configures the slot and provisions fixtures | the [operator reseed](#purchase-smoke-fixtures-and-machine-key) configures the slot and provisions fixtures; the runner changes neither |
 | Event delivery | the runner forwards events | the provider delivers events to the registered test endpoint |
-| Deployment bypass | sent to the staging origin only | never read or sent |
+| Deployment bypass | optional; sent to the staging origin only when configured | never read or sent |
 
-The staging mode cannot run today. The runner accepts only
-`https://acme.staging.togethercommunity.app`, a host of the retired serverless
-staging that answers 404, and it still requires the bypass secret of that
-deployment. The staging descriptions in this section, including the forwarding
-past deployment protection, record how the runner was built for that host; using
-it against Kubernetes staging needs a code change first.
+The staging mode takes its host from `STAGING_HOST`. The prepared
+`staging-purchase-e2e.yml` workflow is
+disabled until the owner records the exact-head approval required by Decision 1;
+the existing staging smoke remains the only job that reads the deployment
+bypass secret.
+
+The separate `purchase-prod-smoke.yml` monitor runs on successful Production
+deployment statuses, on a served-SHA marker from a completed `prod-smoke`, daily, and by manual dispatch from `main`. It checks out the served SHA only
+after verifying that it belongs to `main`, waits for that SHA and checks it again
+in the runner. Its `prod-smoke` concurrency group excludes fixture reseeding
+during purchases and refunds. The cluster marker is recorded before reseeding,
+so a failed reseed does not hide a deployed SHA; an attempt marker, including handled failures before purchase, prevents the
+same cluster SHA from buying again on every smoke poll. Without a marker, the
+probe reads health and retries an unattempted SHA after queued cancellation,
+unless another purchase run is active. It stores the most recent target, so a
+rollback to a previously tested SHA is measured again. Skipped jobs use unique
+concurrency groups, preserving pending smoke measurements and status writers.
+A failed probe reaches the alert gate without buying.
+Set repository variable `PROD_BASE_URL` to `https://<fixture host>` from repository
+configuration. An empty value stops before buying with a configuration error.
+Cluster delivery mode uses the
+existing `PROD_SMOKE_DELIVERY=cluster` health-polling path. Four orders per run,
+including at most one idempotent retry, fit
+the application limit of 40 new checkouts per UTC day; a 300-test-order cap
+requires reseeding after at most 75 complete runs without reseeding. Refunded
+orders still count. Failures use the shared alert gate and SMS action: observe
+only until the first green, deduplicated incidents afterwards, and recovery SMS.
+
+The monitor publishes commit status `purchase-after-deploy` on the SHA read from
+production health: `success` / `Purchase passed`, `failure` / `Purchase application
+failed`, or `error` / `Purchase inconclusive`. Application HTTP, network, timeout
+and redirect failures produce `failure`, including at target, key and purchase
+preflight. Configuration errors, provider-only outages, deployment changes,
+cancellation, cleanup-only failures and execution deadlines produce `error`.
+An expected-SHA mismatch publishes no status on the unrelated served SHA. Separate status writers hold
+`statuses: write`; the purchase job and execution observer have read permissions
+only. The target resolver waits up to five minutes for the expected SHA; the
+purchase job checks it once more after setup, without another wait window.
+A read-only observer checks the current run attempt's jobs and permits `pending`
+only after the purchase step starts. A queued or displaced run writes no status
+and preserves the previous terminal result. The terminal writer runs only after
+an actual attempt; cancellation after an observed start produces `error`.
+The observer allows 35 minutes for queueing and execution and holds no
+`prod-smoke` lock. A newer run's status takes precedence. Status API reads and
+writes share three retries, with ownership rechecked before each write. If
+health exposes no SHA or the GitHub API is unavailable, status publication
+cannot be guaranteed; the workflow reports the setup failure instead of guessing a commit.
+
+Exit codes are 0 (passed), 1 (failed check), 2 (invalid configuration),
+3 (provider-only inconclusive) and 4 (deployment changed during the run). Only
+exit 3 with a provider-inconclusive result and `RETRY_SAFE true` is retried once,
+after 20 seconds. Production marks retry safe only before any payment attempt,
+including a confirmation whose response might have been lost. The retry keeps
+the same run ID and server idempotency, so one workflow creates at most four
+checkouts, including retry. Provider-only failures name `provider-unavailable`;
+failures after a payment attempt are not automatically retried. Production
+paid-event polls allow 45 seconds per scenario and refund polls 60 seconds each.
+Each attempt has a seven-minute deadline within a 20-minute job budget, leaving time for
+setup, one retry and the alert gate. The final health check after cleanup must
+still report the initial SHA; drift prevents success for that SHA. Logs contain
+check names and safe configuration guidance,
+without provider identifiers or response bodies. `--validate-config` makes no
+requests.
 
 The runner refuses redirects, refuses a missing pinned production fingerprint,
 and checks `/api/health` before issuing credentials. Both modes require
@@ -811,20 +868,27 @@ instead creates a card payment method from `tok_visa` and confirms it via
 session ID and that the total matches the fixture price, including any required
 delivery. It supplies a delivery address and rate when the session collects
 them and accepts provider terms when required. The confirmation endpoint is not
-in the public API reference; a provider-side change fails the purchase checks
-with the provider's error code and parameter name. Keep the run volume low:
+in the public API reference; a provider-side change fails the named payment
+step. Provider response details stay out of CI logs. Keep the run volume low:
 test mode is rate-limited more strictly than live mode
 ([Testing](https://docs.stripe.com/testing)).
 
 ### Production checks
 
 1. `target` — `/api/health` reports production and the pinned database fingerprint.
-2. `start <scenario>` and `pay <scenario>` — one run ID covers `digital-course`, `parcel-courier`, `parcel-locker` and `bundle-locker`. The machine key starts each fixed test checkout; the sandbox publishable key completes it. Expected totals are 99.00, 40.99, 37.99 and 136.99 PLN respectively.
-3. `paid <scenario>` — polls the return page's public `GET /api/public/checkout/session-status?session_id=…` and the machine-key result. The public response must say `paid`; the own-checkout result must say `paid: true` and include an applied paying receipt (`checkout.session.completed`, or `checkout.session.async_payment_succeeded` when the payment settles after an unpaid completion) whose event ID and type match a stored provider event for that session that records the session as paid.
-4. `delivery` — reports `pending_webhooks` for the checkout events; the count is informational, not a pass condition.
-5. `api version` — reports the received API version recorded on each checkout receipt (missing versions fail) and the test endpoint's configured version from the provider's Webhook Endpoints API (read only).
-6. `refund full` and `refund partial` — use the provider API to refund all of the digital course and 5.00 PLN of the courier parcel. The runner re-reads the test session it paid and refuses an unrelated payment intent. The provider retry key is derived from the run ID and scenario. The own-checkout result must show the expected refund state and amount and an applied `charge.refunded` receipt for that amount.
-7. `replay` — reads the confirmed parcel-locker session in API version `2020-03-02` and in the pinned webhook version. It runs both payloads through the local adapter and checks the total, the 12.99 PLN delivery fee and the Polish delivery address. The replay posts nothing to the deployed host.
+2. `shop-key`, `cleanup-previous`, `preflight`, `key-expiry` — authenticate through the own-result route, refund tagged paid leftovers owned by the same key, then start the fixed digital checkout. The server validates all four fixture selections, the empty live slot, workspace-owned test slot, member and legal settings before confirmation. Missing/expired/rejected keys and missing fixtures/test slot have distinct safe guidance. A leftover paid course order stops the run before buying with `leftover paid test order; reseed required`. A key expiring within seven days prints a rotation notice; reseeding never extends it.
+3. `start-<scenario>` and `pay-<scenario>` — one run ID covers `digital-course`, `parcel-courier`, `parcel-locker` and `bundle-locker`. The machine key starts each fixed test checkout; the sandbox publishable key completes it. Expected totals are 99.00, 40.99, 37.99 and 136.99 PLN respectively.
+4. `paid-<scenario>` — polls the return page's public `GET /api/public/checkout/session-status?session_id=…` and the machine-key result. The public response must say `paid`, `mode: test`, `purchaseKind: one_time`, and bind `clientReference` to the started checkout reference; the own-checkout result must say `paid: true` and include an applied paying receipt (`checkout.session.completed`, or `checkout.session.async_payment_succeeded` when the payment settles after an unpaid completion) whose event ID and type match a stored provider event for that session that records the session as paid.
+5. `order-content` and `course-access` — validate saved test order totals, PLN currency, fixture product IDs, quantities, unit prices, shipping fee/kind, locker code and bundle sales link. Address and phone are compared on the server and returned only as matching booleans. Digital access must be active and linked to this order by the grant ID recorded during fulfillment in the same payment transaction; pre-existing access alone is insufficient. Purchase fixtures use a separate course, with no seeded grant, so the existing learning smoke access does not mask a missing purchase grant.
+6. `delivery` — collects `pending_webhooks` for the checkout events in the program result; the count is informational, not a pass condition. CI logs print only safe check summaries.
+7. `api-version` — checks the received API version recorded on each checkout receipt (missing versions fail) and requires the test endpoint's configured version to equal the pinned webhook API version from the provider's Webhook Endpoints API.
+8. `refund-full` and `refund-partial` — use the provider API to refund all of the digital course and 5.00 PLN of the courier parcel. The runner re-reads the test session it paid and refuses an unrelated payment intent. The provider retry key is derived from the run ID and scenario. The own-checkout result must show the expected refund state and amount and an applied `charge.refunded` receipt for that amount. Full digital refunds must retain access while another paid fixture order funds it.
+9. `replay` — reads the confirmed parcel-locker session in API version `2020-03-02` and in the pinned webhook version. It runs both payloads through the local adapter and checks the total, the 12.99 PLN delivery fee and the Polish delivery address. The replay posts nothing to the deployed host.
+10. `cleanup` — finally refunds the remaining paid amount of every started scenario and checks successful provider refunds. Interrupted cleanup is retried by the next run's owned-session sweep, including after reseeding removed its order. It retains checkout/order records and does not expire unpaid sessions or recover older sessions without the new reference metadata. The scan uses a seven-day creation window,
+   capped at 2,000 sandbox sessions; only sessions in that window trigger refund
+   lookups, skipping sessions the server already reports as fully refunded. Older
+   sessions require operator cleanup.
+11. `course-access-refunded` — after cleanup, waits for the full digital refund and verifies that no other paid test order funds the course and the linked grant is inactive. The bundle contains the same course, so revocation is checked after its cleanup refund too.
 
 `pending_webhooks = 0` means the provider stopped retrying, not that the
 platform applied the event; the applied state is proven only by the receipt,
@@ -837,11 +901,30 @@ provider-side refund reaches the order), NOT the staff refund flow.
 
 #### Not verified on production
 
+- The public purchase entry point and browser checkout flow: production starts
+  purchases through the dedicated purchase-smoke route.
 - The staff refund flow.
 - Test-mode coupon refusal.
 - Stock movement.
 - Fixture provisioning through staff routes.
 - Purchase e-mail and invoicing.
+- Carrier shipment creation and label purchase for parcel orders.
+- Application reconciliation of every parcel cleanup refund (the digital grant revocation is checked).
+- Cleanup of checkout/order records; refunds leave test records by design.
+
+The own-result projection is limited to the fixture workspace, test mode and the
+same key's checkout reference. An order outside those boundaries is not found.
+Only fixture identifiers, amounts, delivery kind/locker code and matching
+booleans are returned; buyer details and internal grant/order identifiers are
+omitted. Reseed the purchase fixtures after this change to provision the separate purchase course and update its bundle. Older receipts without fulfillment provenance cannot prove linked
+access.
+
+Test fulfillment suppresses purchase e-mail and live stock effects. The run
+does not assert invoice/accounting state, purchase e-mail, notifications,
+shipment/label creation, legal URL availability or browser checkout behavior.
+Those require separate fixture-only mail/accounting/carrier sandbox tests;
+actual live delivery cannot be inferred from a payment sandbox. The first production run must still prove that the
+registered test webhook endpoint delivers events.
 
 ### Staging checks and forwarding
 
@@ -916,21 +999,21 @@ requirements above are met.
 
 | Variable | staging | production |
 | --- | --- | --- |
-| `PURCHASE_E2E_BASE_URL` | `https://acme.staging.togethercommunity.app` | `https://acme.togethercommunity.app` |
+| `PURCHASE_E2E_BASE_URL` | `https://<fixture host>` from repository configuration | `https://<fixture host>` from repository configuration |
 | `PURCHASE_E2E_ENVIRONMENT` | `staging` | `production` |
 | `PRODUCTION_DATABASE_FINGERPRINT` | database staging must not use | pinned production database |
 | `STRIPE_TEST_RESTRICTED_KEY_STAGING` | staging sandbox restricted test key | not read |
 | `STRIPE_TEST_PUBLISHABLE_KEY_STAGING` | staging sandbox publishable test key | not read |
 | `PURCHASE_E2E_STAFF_PASSWORD_STAGING` | optional fixture owner password; defaults to the public seeded demo password | not read |
+| `PURCHASE_E2E_STAGING_HOST` | configured staging fixture host, without scheme; supplied from `STAGING_HOST` | not read |
 | `VERCEL_AUTOMATION_BYPASS_SECRET` | staging bypass value; the staging smoke is its only current CI reader | not read |
 | `PURCHASE_E2E_PRODUCTION_SHOP_KEY` | not read | exclusive purchase-smoke machine key issued by the fixture workspace's verified owner |
 | `PURCHASE_E2E_PRODUCTION_STRIPE_KEY` | not read | runner restricted `rk_test_` key of the dedicated production fixture sandbox |
 | `PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY` | not read | `pk_test_` key of that same sandbox |
 
 `PURCHASE_E2E_RUN_ID` is optional in both modes and defaults to the current
-Unix time in milliseconds. Production always targets the fixture host
-`acme.togethercommunity.app` and staging always targets
-`acme.staging.togethercommunity.app`. Also optional on staging only:
+Unix time in milliseconds. Production uses `https://<fixture host>` from repository configuration, checked against the runner's fixed fixture origin; staging targets the configured `STAGING_HOST`.
+Also optional on staging only:
 `PURCHASE_E2E_STAFF_EMAIL`, `PURCHASE_E2E_EXPECTED_DATABASE_FINGERPRINT`,
 `PURCHASE_E2E_LOCKER_CODE` (default `WAW01M`) and `PURCHASE_E2E_TEST_ORDER_CAP`.
 
@@ -958,7 +1041,7 @@ this key; it never reaches the deployed application.
 
 | Resource (Dashboard) | Level | Permission | Calls it covers |
 | --- | --- | --- | --- |
-| Checkout Sessions | Read | `checkout_session_read` | `GET /v1/checkout/sessions/{id}` |
+| Checkout Sessions | Read | `checkout_session_read` | `GET /v1/checkout/sessions`, `GET /v1/checkout/sessions/{id}` |
 | Events | Read | `event_read` | `GET /v1/events` |
 | Charges and Refunds | Write | `charge_write` | `POST /v1/refunds` (the provider-side refund), `GET /v1/refunds` |
 | Webhook Endpoints | Read | `webhook_read` | `GET /v1/webhook_endpoints` (reports the endpoint's API version) |
@@ -980,11 +1063,10 @@ and its staff refunds may wake the shared refund dispatcher. Production orders
 are removed by the next fixture reseed and staging orders by the next reseed of
 the `acme` workspace. A test-mode purchase never sends Together e-mail.
 
-The planned workflows are separate from this runner. A staging CI run would
-follow the staging smoke only after the prerequisites for Decision 1 are met.
-A production run would follow a successful `prod-smoke` after the fixture
-reseed, remaining observe-only until first green and paging only through
-`.github/actions/alert-gate`.
+The production monitor is separate from the read/sign-in smoke and shares its
+concurrency group. The staging workflow stays disabled until Decision 1's
+exact-head approval and applicable gates are recorded. It references no bypass
+secret. No purchase workflow runs on a pull request.
 
 ## The smoke tenant
 
@@ -1036,13 +1118,18 @@ Set `SMOKE_PURCHASE_STRIPE_TEST_KEY` to an `rk_test_` restricted key from a
 sandbox dedicated to the synthetic workspace. The operator reseed seeds two
 shipping rates (courier: 15.99 PLN; parcel locker: 12.99 PLN), terms and privacy
 URLs, the 25.00 PLN physical product with its active price and 1000 units of
-stock, the course VAT rate (23%), and the unlisted parcel-and-course bundle
-sales link. It configures only the TEST payment slot through the shared Stripe
+stock, a separate 99.00 PLN purchase course (23% VAT, no seeded access), and
+the unlisted parcel-and-course bundle sales link. It configures only the TEST payment slot through the shared Stripe
 configuration path, including provider-managed webhook registration. Without
 this variable, the normal smoke seed is unchanged. A malformed key is ignored
 with a warning. The reseed response includes `testPayments`: `configured`,
 `not-configured`, or `failed`; check this field before running purchases.
 A provider refusal is `failed`, and the audit detail names only its error code.
+`prod-smoke` logs and summarizes only these fixed values. `failed` and
+`not-configured` warn that test payments are NOT set up without making the
+reseed a production outage; an unreadable response fails with the reseed result
+NOT CONFIRMED. A green smoke therefore does not prove payment setup. The separate
+purchase monitor always validates the fixtures and slot itself before paying.
 
 Configuration runs after the reseed transaction commits, so the reseed writes
 its `reseed-acme` audit row first with the detail `test payments pending`, then
@@ -1070,7 +1157,9 @@ The key grants only two routes:
   that key's checkout identity, paid state, refund state, the largest cumulative
   refunded amount among applied refund events, and applied-event receipts
   (received event id, type and API version, application time and observed refund
-  amount). A missing version remains null, not an inferred provider version.
+  amount). It also returns the saved fixture order projection and order-linked
+  course access, with address/phone matching booleans instead of buyer details.
+  A missing version remains null, not an inferred provider version.
 
 All checkouts use the existing synthetic smoke member, TEST mode and fixed
 fixtures. Locker scenarios use `WAW01M`. No caller-selected buyer, product,

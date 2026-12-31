@@ -333,9 +333,9 @@ describe('purchase-smoke shop management keys', () => {
     const h = harness({ tenant, keys: [row] });
     expect(await authenticate(h, null, tenant)).toMatchObject({ ok: true });
     h.state.now = row.expiresAt;
-    expect(await authenticate(h, null, tenant)).toEqual(invalidKey);
+    expect(await authenticate(h, null, tenant)).toMatchObject({ ok: false, error: { code: 'unauthorized', message: 'Purchase smoke key expired' } });
     h.state.now = '1998-08-11T00:00:00.000Z';
-    expect(await authenticate(h, null, tenant)).toEqual(invalidKey);
+    expect(await authenticate(h, null, tenant)).toMatchObject({ ok: false, error: { code: 'unauthorized', message: 'Purchase smoke key expired' } });
   });
 });
 

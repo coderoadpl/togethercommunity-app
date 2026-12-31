@@ -1,0 +1,564 @@
+name: purchase-prod-smoke
+on:
+  deployment_status:
+  workflow_run:
+    workflows: [prod-smoke]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '37 3 * * *'
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: Deployment to smoke; defaults to the production fixture host
+        type: string
+        default: ''
+      expected_sha:
+        description: Full lower-case commit SHA; required when checking a selected deployment
+        type: string
+        default: ''
+permissions:
+  contents: read
+  actions: read
+env:
+  PROD_BASE_URL: ${{ vars.PROD_BASE_URL }}
+jobs:
+  probe:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion != 'cancelled' &&
+      github.event.workflow_run.event != 'pull_request' &&
+      github.event.workflow_run.event != 'pull_request_target' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      due: ${{ steps.marker.outputs.due }}
+      expected_sha: ${{ steps.marker.outputs.expected_sha }}
+    steps:
+      - name: Read the served cluster deployment marker
+        id: marker
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+          REPOSITORY_ID: ${{ github.repository_id }}
+          CLUSTER_DELIVERY: ${{ vars.PROD_SMOKE_DELIVERY }}
+          CURRENT_RUN: ${{ github.run_id }}
+        shell: bash
+        run: |
+          if [ -z "$PROD_BASE_URL" ]; then
+            echo "::error::configuration: PROD_BASE_URL is not configured; no purchase started"
+            echo "purchase-e2e: STATUS error"
+            exit 1
+          fi
+          artifacts=$(gh api "repos/$REPOSITORY/actions/runs/$SOURCE_RUN/artifacts?per_page=100")
+          expected_sha=$(jq -er '[.artifacts[] | select(.expired == false) | .name |
+            select(test("^prod-smoke-cluster-target-[0123456789abcdef]{40}$")) |
+            sub("^prod-smoke-cluster-target-"; "")] | if length == 1 then .[0] else "" end' <<< "$artifacts")
+          if [ -z "$expected_sha" ] && [ "$CLUSTER_DELIVERY" = cluster ]; then
+            expected_sha=$(curl -fsS --max-time 15 "$PROD_BASE_URL/api/health" |
+              jq -er '.data.sha | select(type == "string" and test("^[0123456789abcdef]{40}$"))')
+          fi
+          if [ -z "$expected_sha" ]; then
+            echo "due=false" >> "$GITHUB_OUTPUT"
+          else
+            attempts=$(gh api "repos/$REPOSITORY/actions/artifacts?name=purchase-cluster-attempt&per_page=100")
+            attempt_id=$(jq -r --arg repository_id "$REPOSITORY_ID" '[.artifacts[] |
+              select(.expired == false and .workflow_run.head_branch == "main" and
+                .workflow_run.head_repository_id == ($repository_id | tonumber))] |
+              sort_by(.created_at) | last | .id // ""' <<< "$attempts")
+            last_sha=""
+            if [ -n "$attempt_id" ]; then
+              archive=$(mktemp "$RUNNER_TEMP/purchase-cluster-XXXXXX")
+              gh api "repos/$REPOSITORY/actions/artifacts/$attempt_id/zip" > "$archive"
+              last_sha=$(unzip -p "$archive" purchase-cluster-sha.txt)
+              rm -f "$archive"
+              if [[ ! "$last_sha" =~ ^[0123456789abcdef]{40}$ ]]; then
+                echo "::error::previous purchase deployment marker is invalid"
+                exit 1
+              fi
+            fi
+            if [ "$last_sha" = "$expected_sha" ]; then
+              echo "due=false" >> "$GITHUB_OUTPUT"
+            else
+              runs=$(gh api "repos/$REPOSITORY/actions/workflows/purchase-prod-smoke.yml/runs?branch=main&per_page=100")
+              active=$(jq -er --arg current "$CURRENT_RUN" '[.workflow_runs[] |
+                select(.id != ($current | tonumber) and .head_branch == "main" and .status != "completed")] | length' <<< "$runs")
+              if [ "$active" != 0 ]; then
+                echo "due=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "due=true" >> "$GITHUB_OUTPUT"
+              echo "expected_sha=$expected_sha" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+  status-start:
+    needs: probe
+    permissions:
+      contents: read
+    if: >-
+      !cancelled() && (
+      (github.event_name == 'workflow_run' && (needs.probe.result == 'failure' || (needs.probe.result == 'success' && needs.probe.outputs.due == 'true'))) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'schedule' ||
+      (github.event_name == 'deployment_status' && vars.PROD_SMOKE_DELIVERY != 'cluster' &&
+       github.event.deployment_status.state == 'success' && github.event.deployment_status.environment == 'Production'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    outputs:
+      sha: ${{ steps.served.outputs.sha }}
+      matched: ${{ steps.served.outputs.matched }}
+    steps:
+      - name: Read and validate the served status target
+        id: served
+        env:
+          EXPECTED_SHA: ${{ needs.probe.outputs.expected_sha || github.event.deployment.sha || inputs.expected_sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          if [ -z "$PROD_BASE_URL" ]; then
+            echo "::error::configuration: PROD_BASE_URL is not configured; no purchase started"
+            echo "purchase-e2e: STATUS error"
+            exit 1
+          fi
+          if [ -n "$EXPECTED_SHA" ] && [[ ! "$EXPECTED_SHA" =~ ^[0123456789abcdef]{40}$ ]]; then exit 1; fi
+          served=""
+          deadline=$(( $(date +%s) + 300 ))
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            observed=$(curl -fsS --max-time 10 "$PROD_BASE_URL/api/health" |
+              jq -er '.data.sha | select(type == "string" and test("^[0123456789abcdef]{40}$"))') || observed=""
+            if [ -n "$observed" ]; then served="$observed"; fi
+            if [ -n "$observed" ] && { [ -z "$EXPECTED_SHA" ] || [ "$observed" = "$EXPECTED_SHA" ]; }; then break; fi
+            sleep 5
+          done
+          if [ -z "$served" ]; then
+            echo "::error::status-target: health returned no commit; no commit status can be attributed"
+            exit 1
+          fi
+          if [ -n "$EXPECTED_SHA" ] && [ "$served" != "$EXPECTED_SHA" ]; then
+            echo "matched=false" >> "$GITHUB_OUTPUT"
+            echo "::error::status-target: expected commit is not serving; no status was published"
+            exit 1
+          fi
+          comparison=$(gh api "repos/$REPOSITORY/compare/$served...main")
+          jq -e '.status == "identical" or .status == "ahead"' <<< "$comparison" > /dev/null
+          echo "sha=$served" >> "$GITHUB_OUTPUT"
+          echo "matched=true" >> "$GITHUB_OUTPUT"
+  smoke:
+    name: smoke
+    needs: [probe, status-start]
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      status_state: ${{ steps.status-result.outputs.state }}
+      attempted: ${{ steps.smoke.outputs.attempted }}
+    concurrency:
+      group: >-
+        ${{ ((github.event_name == 'workflow_run' && (needs.probe.result == 'failure' || (needs.probe.result == 'success' && needs.probe.outputs.due == 'true'))) ||
+             (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+             github.event_name == 'schedule' ||
+             (github.event_name == 'deployment_status' && vars.PROD_SMOKE_DELIVERY != 'cluster' &&
+              github.event.deployment_status.state == 'success' && github.event.deployment_status.environment == 'Production')) &&
+            'prod-smoke' || format('purchase-smoke-skipped-{0}-{1}', github.run_id, github.run_attempt) }}
+      cancel-in-progress: false
+    if: >-
+      !cancelled() && (
+      (github.event_name == 'workflow_run' && (needs.probe.result == 'failure' || (needs.probe.result == 'success' && needs.probe.outputs.due == 'true'))) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'schedule' ||
+      (github.event_name == 'deployment_status' && vars.PROD_SMOKE_DELIVERY != 'cluster' &&
+       github.event.deployment_status.state == 'success' && github.event.deployment_status.environment == 'Production'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PRODUCTION_DATABASE_FINGERPRINT: ${{ vars.PRODUCTION_DATABASE_FINGERPRINT }}
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Check out the trusted monitor
+        id: bootstrap
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Resolve the deployment under test
+        id: target
+        working-directory: .
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_BASE_URL: ${{ inputs.base_url }}
+          DISPATCH_SHA: ${{ inputs.expected_sha }}
+          DEPLOYMENT_SHA: ${{ github.event.deployment.sha }}
+          CLUSTER_SHA: ${{ needs.probe.outputs.expected_sha }}
+          STATUS_SHA: ${{ needs.status-start.outputs.sha }}
+          STATUS_READY: ${{ needs.status-start.result == 'success' && needs.status-start.outputs.matched == 'true' }}
+          PROBE_FAILED: ${{ github.event_name == 'workflow_run' && needs.probe.result == 'failure' }}
+          PROD_BASE_URL: ${{ env.PROD_BASE_URL }}
+        shell: bash
+        run: |
+          if [ -z "$PROD_BASE_URL" ]; then
+            echo "::error::configuration: PROD_BASE_URL is not configured; no purchase started"
+            echo "purchase-e2e: STATUS error"
+            echo "failing=configuration" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          if [ "$PROBE_FAILED" = true ]; then
+            echo "::error::cluster-probe failed; nothing was purchased"
+            exit 1
+          fi
+          if [ "$STATUS_READY" != true ]; then
+            echo "::error::status target is not ready; nothing was purchased"
+            exit 1
+          fi
+          origin_pattern='^https://[abcdefghijklmnopqrstuvwxyz0123456789.-]+$'
+          sha_pattern='^[0123456789abcdef]{40}$'
+          base_url="${DISPATCH_BASE_URL:-$PROD_BASE_URL}"
+          if [ "$base_url" != "$PROD_BASE_URL" ]; then
+            echo "::error::purchase target must be the production fixture origin"
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            base_url="${DISPATCH_BASE_URL:-$PROD_BASE_URL}"
+            expected_sha="$DISPATCH_SHA"
+            if [ -z "$expected_sha" ]; then
+              expected_sha="$STATUS_SHA"
+            fi
+          elif [ "$EVENT_NAME" = "workflow_run" ]; then
+            base_url="$PROD_BASE_URL"
+            expected_sha="$CLUSTER_SHA"
+          elif [ "$EVENT_NAME" = "deployment_status" ]; then
+            base_url="$PROD_BASE_URL"
+            expected_sha="$DEPLOYMENT_SHA"
+          else
+            base_url="$PROD_BASE_URL"
+            expected_sha="$STATUS_SHA"
+          fi
+          if [ "$STATUS_SHA" != "$expected_sha" ]; then
+            echo "::error::status target does not match the requested deployment; nothing was purchased"
+            exit 1
+          fi
+          if [[ ! "$base_url" =~ $origin_pattern ]] || [ "$base_url" != "$PROD_BASE_URL" ]; then
+            echo "::error::the purchase target is not a canonical https origin; nothing was purchased"
+            exit 1
+          fi
+          if [[ ! "$expected_sha" =~ $sha_pattern ]]; then
+            echo "::error::the expected commit is not a full lower-case hex SHA; nothing was purchased"
+            exit 1
+          fi
+          production=true
+          {
+            echo "base_url=$base_url"
+            echo "expected_sha=$expected_sha"
+            echo "production=$production"
+          } >> "$GITHUB_OUTPUT"
+      - name: Verify the served commit belongs to main
+        working-directory: .
+        env:
+          EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          comparison=$(gh api "repos/$REPOSITORY/compare/$EXPECTED_SHA...main")
+          jq -e '.status == "identical" or .status == "ahead"' <<< "$comparison" > /dev/null
+          echo "expected served commit: $EXPECTED_SHA"
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: ${{ steps.target.outputs.expected_sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+        with:
+          package_json_file: app/package.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Verify the deployed runner contract
+        run: |
+          if ! grep -q 'purchase-e2e: RETRY_SAFE' scripts/purchase-e2e.ts; then
+            echo "::error::the deployed commit does not support automated purchase outcomes; deploy the purchase runner update first"
+            exit 1
+          fi
+      - name: Verify the deployment still serves the expected commit
+        id: alias
+        env:
+          BASE_URL: ${{ steps.target.outputs.base_url }}
+          EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
+        shell: bash
+        run: |
+          if [ -z "$EXPECTED_SHA" ]; then
+            echo "checked=false" >> "$GITHUB_OUTPUT"
+            echo "matched=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "checked=true" >> "$GITHUB_OUTPUT"
+          served=$(curl -fsS --max-time 15 "$BASE_URL/api/health" | jq -r '.data.sha // ""') || served=""
+          echo "served=$served" >> "$GITHUB_OUTPUT"
+          if [ "$served" != "$EXPECTED_SHA" ]; then
+            echo "::error::the production alias does not serve the expected commit"
+            echo "failing=deployment-alias" >> "$GITHUB_OUTPUT"
+            echo "matched=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "matched=true" >> "$GITHUB_OUTPUT"
+      - name: Run the production purchase smoke
+        id: smoke
+        if: success() && steps.alias.outputs.matched == 'true' && needs.status-start.result == 'success' && needs.status-start.outputs.matched == 'true' && (github.event_name != 'workflow_run' || needs.probe.result == 'success')
+        env:
+          PURCHASE_E2E_ENVIRONMENT: production
+          PURCHASE_E2E_EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
+          PURCHASE_E2E_BASE_URL: ${{ steps.target.outputs.base_url }}
+          PURCHASE_E2E_RUN_ID: purchase-${{ github.run_id }}-${{ github.run_attempt }}
+          PRODUCTION_DATABASE_FINGERPRINT: ${{ env.PRODUCTION_DATABASE_FINGERPRINT }}
+          PURCHASE_E2E_PRODUCTION_SHOP_KEY: ${{ secrets.PURCHASE_E2E_PRODUCTION_SHOP_KEY }}
+          PURCHASE_E2E_PRODUCTION_STRIPE_KEY: ${{ secrets.PURCHASE_E2E_PRODUCTION_STRIPE_KEY }}
+          PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY: ${{ secrets.PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY }}
+        shell: bash
+        run: |
+          set -o pipefail
+          echo "attempted=true" >> "$GITHUB_OUTPUT"
+          status=0
+          timeout --signal=TERM --kill-after=30s 7m pnpm run e2e:purchase:remote 2>&1 | tee purchase-e2e.log || status=$?
+          if [ "$status" = 3 ] && grep -q '^purchase-e2e: RESULT inconclusive$' purchase-e2e.log && grep -q '^purchase-e2e: INCONCLUSIVE provider$' purchase-e2e.log && grep -q '^purchase-e2e: RETRY_SAFE true$' purchase-e2e.log; then
+            echo "::notice::purchase result inconclusive: provider sandbox unavailable; retrying once after 20 seconds"
+            sleep 20
+            status=0
+            timeout --signal=TERM --kill-after=30s 7m pnpm run e2e:purchase:remote 2>&1 | tee purchase-e2e.log || status=$?
+          fi
+          outcome=$(sed -n 's/^purchase-e2e: RESULT //p' purchase-e2e.log | tail -1)
+          commit_state=$(sed -n 's/^purchase-e2e: STATUS //p' purchase-e2e.log | tail -1)
+          case "$commit_state" in success|failure|error) ;; *) commit_state=error ;; esac
+          if [ "$status" = 124 ] || [ "$status" = 137 ]; then outcome=failed; commit_state=error; fi
+          echo "commit_state=$commit_state" >> "$GITHUB_OUTPUT"
+          echo "outcome=${outcome:-failed}" >> "$GITHUB_OUTPUT"
+          if [ "$status" = 0 ] && [ "$outcome" = passed ] && [ "$commit_state" = success ]; then
+            echo "failed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          failing=$(sed -n 's/^purchase-e2e: FAIL failing=//p' purchase-e2e.log | head -1)
+          if [ "$status" = 124 ] || [ "$status" = 137 ]; then
+            failing=runner-timeout
+            echo "::error::purchase execution deadline reached; the next run will sweep owned payments"
+          fi
+          if [ "$outcome" = inconclusive ]; then
+            if [ "$status" = 3 ]; then failing=provider-unavailable; else failing=deployment-changed; fi
+          fi
+          echo "failing=${failing:-runner}" >> "$GITHUB_OUTPUT"
+          echo "failed=true" >> "$GITHUB_OUTPUT"
+      - name: Collect the failing checks
+        id: failures
+        if: always()
+        env:
+          TARGET_FAILING: ${{ steps.target.outputs.failing }}
+          ALIAS_FAILING: ${{ steps.alias.outputs.failing }}
+          SMOKE_FAILING: ${{ steps.smoke.outputs.failing }}
+          ALIAS_CHECKED: ${{ steps.alias.outputs.checked }}
+          PRIOR_STATUS: ${{ job.status }}
+          PURCHASE_OUTCOME: ${{ steps.smoke.outputs.outcome }}
+          CLUSTER_CHECKED: ${{ github.event_name == 'workflow_run' && (needs.probe.result == 'success' || needs.probe.result == 'failure') }}
+          PROBE_FAILED: ${{ github.event_name == 'workflow_run' && needs.probe.result == 'failure' }}
+          STATUS_READY: ${{ needs.status-start.result == 'success' && needs.status-start.outputs.matched == 'true' }}
+        shell: bash
+        run: |
+          failing=""
+          for name in "$TARGET_FAILING" "$ALIAS_FAILING" "$SMOKE_FAILING"; do
+            if [ -n "$name" ]; then failing="${failing:+$failing,}$name"; fi
+          done
+          if [ "$STATUS_READY" != true ]; then failing="${failing:+$failing,}commit-status"; fi
+          if [ -z "$failing" ] && [ "$PRIOR_STATUS" = failure ]; then failing=monitor-setup; fi
+          if [ "$PROBE_FAILED" = true ] && [ -z "$TARGET_FAILING" ]; then failing=cluster-probe; fi
+          echo "failing=$failing" >> "$GITHUB_OUTPUT"
+          measured=""
+          [ "$ALIAS_CHECKED" = "true" ] && measured="deployment-alias"
+          for name in $(sed -nE 's/^  \[(ok|failed)\] ([^ ]+) .*/\2/p' purchase-e2e.log 2>/dev/null); do
+            measured="${measured:+$measured,}$name"
+          done
+          measured="${measured:+$measured,}provider-unavailable"
+          if [ "$CLUSTER_CHECKED" = true ]; then measured="${measured:+$measured,}cluster-probe"; fi
+          if [ -n "$PURCHASE_OUTCOME" ]; then measured="${measured:+$measured,}configuration,runner,runner-timeout,monitor-setup,commit-status"; fi
+          echo "checks=$measured" >> "$GITHUB_OUTPUT"
+      - name: Classify the commit status
+        id: status-result
+        if: always()
+        env:
+          OUTCOME: ${{ steps.smoke.outputs.outcome }}
+          FAILING: ${{ steps.failures.outputs.failing }}
+          RUN_STATE: ${{ steps.smoke.outputs.commit_state }}
+        shell: bash
+        run: |
+          state=error
+          if [ "$OUTCOME" = passed ] && [ -z "$FAILING" ] && [ "$RUN_STATE" = success ]; then state=success; fi
+          if [ "$OUTCOME" = failed ] && [ "$RUN_STATE" = failure ]; then state=failure; fi
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+      - name: Write the cluster purchase target
+        working-directory: .
+        if: always() && github.event_name == 'workflow_run' && needs.probe.outputs.expected_sha != '' && (!cancelled() || steps.smoke.outputs.attempted == 'true')
+        env:
+          EXPECTED_SHA: ${{ needs.probe.outputs.expected_sha }}
+        run: printf '%s\n' "$EXPECTED_SHA" > purchase-cluster-sha.txt
+      - name: Record the cluster purchase attempt
+        if: always() && github.event_name == 'workflow_run' && needs.probe.outputs.expected_sha != '' && (!cancelled() || steps.smoke.outputs.attempted == 'true')
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: purchase-cluster-attempt
+          path: purchase-cluster-sha.txt
+          retention-days: 90
+          overwrite: true
+      - name: Summarize the purchase checks
+        if: always()
+        env:
+          BASE_URL: ${{ steps.target.outputs.base_url }}
+          EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
+          FAILING: ${{ steps.failures.outputs.failing }}
+        shell: bash
+        run: |
+          {
+            echo "### Production purchase smoke"
+            echo
+            echo "Target: \`$BASE_URL\`"
+            echo "Expected commit: \`${EXPECTED_SHA:-not pinned}\`"
+            if [ -f purchase-e2e.log ]; then sed -n 's/^  \[/- [/p' purchase-e2e.log; fi
+            if [ -n "$FAILING" ]; then echo; echo "Failing: \`$FAILING\`"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Gate the alert on a state change
+        id: alert
+        if: always() && steps.bootstrap.outcome == 'success'
+        uses: ./.github/actions/alert-gate
+        with:
+          monitor: purchase-prod-smoke.yml
+          environment: production
+          failing: ${{ steps.failures.outputs.failing }}
+          checks: ${{ steps.failures.outputs.checks }}
+          github-token: ${{ github.token }}
+      - name: Send an SMS alert
+        if: steps.alert.outputs.should_page == 'true'
+        uses: ./.github/actions/alert-sms
+        with:
+          message: "Together prod purchase smoke ${{ steps.smoke.outputs.failing == 'provider-unavailable' && 'INCONCLUSIVE (provider unavailable)' || steps.smoke.outputs.failing == 'deployment-changed' && 'INCONCLUSIVE (deployment changed)' || 'FAILED' }}: failing=${{ steps.alert.outputs.pageable }}"
+          aws-access-key-id: ${{ secrets.ALERT_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.ALERT_AWS_SECRET_ACCESS_KEY }}
+          phone-number: ${{ secrets.ALERT_SMS_PHONE }}
+      - name: Send a recovery SMS
+        if: steps.alert.outputs.recovered == 'true'
+        uses: ./.github/actions/alert-sms
+        with:
+          message: 'Together prod purchase smoke RECOVERED on ${{ steps.target.outputs.base_url }}'
+          aws-access-key-id: ${{ secrets.ALERT_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.ALERT_AWS_SECRET_ACCESS_KEY }}
+          phone-number: ${{ secrets.ALERT_SMS_PHONE }}
+      - name: Fail the run on a failing purchase smoke
+        if: steps.failures.outputs.failing != ''
+        env:
+          FAILING: ${{ steps.failures.outputs.failing }}
+        shell: bash
+        run: |
+          echo "::error::production purchase smoke failing checks: $FAILING"
+          exit 1
+  purchase-progress:
+    needs: status-start
+    if: >-
+      !cancelled() && needs.status-start.result == 'success' && needs.status-start.outputs.matched == 'true'
+    permissions:
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      started: ${{ steps.execution.outputs.started }}
+    steps:
+      - name: Observe actual purchase execution
+        id: execution
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_RUN: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        shell: bash
+        run: |
+          deadline=$(( $(date +%s) + 2100 ))
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            if ! jobs=$(gh api "repos/$REPOSITORY/actions/runs/$SOURCE_RUN/attempts/$RUN_ATTEMPT/jobs?per_page=100"); then
+              sleep 15
+              continue
+            fi
+            if jq -e '[.jobs[] | select(.name == "smoke") | .steps[]? |
+              select(.name == "Run the production purchase smoke" and .started_at != null and
+                (.status == "in_progress" or (.status == "completed" and .conclusion != "skipped")))] | length > 0' <<< "$jobs" > /dev/null; then
+              echo "started=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if jq -e '[.jobs[] | select(.name == "smoke" and .status == "completed")] | length > 0' <<< "$jobs" > /dev/null; then
+              echo "started=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "started=false" >> "$GITHUB_OUTPUT"
+          echo "::notice::purchase execution was not observed; existing commit status was preserved"
+  status-progress:
+    needs: [status-start, purchase-progress]
+    if: >-
+      !cancelled() && needs.purchase-progress.outputs.started == 'true'
+    permissions:
+      contents: read
+      statuses: write
+    concurrency:
+      group: >-
+        ${{ needs.purchase-progress.outputs.started == 'true' &&
+            'purchase-after-deploy-status' || format('purchase-status-progress-skipped-{0}-{1}', github.run_id, github.run_attempt) }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: ./.github/actions/purchase-status
+        with:
+          sha: ${{ needs.status-start.outputs.sha }}
+          state: pending
+          github-token: ${{ github.token }}
+  status-finish:
+    needs: [status-start, smoke, purchase-progress, status-progress]
+    if: >-
+      always() && needs.status-start.outputs.sha != '' && needs.status-start.outputs.matched == 'true' &&
+      (needs.smoke.outputs.attempted == 'true' || needs.purchase-progress.outputs.started == 'true')
+    permissions:
+      contents: read
+      statuses: write
+    concurrency:
+      group: >-
+        ${{ (needs.status-start.outputs.sha != '' && needs.status-start.outputs.matched == 'true' &&
+             (needs.smoke.outputs.attempted == 'true' || needs.purchase-progress.outputs.started == 'true')) &&
+            'purchase-after-deploy-status' || format('purchase-status-finish-skipped-{0}-{1}', github.run_id, github.run_attempt) }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Resolve the terminal commit status
+        id: terminal
+        env:
+          JOB_RESULT: ${{ needs.smoke.result }}
+          RUN_STATE: ${{ needs.smoke.outputs.status_state }}
+        shell: bash
+        run: |
+          state=error
+          if [ "$JOB_RESULT" = success ] && [ "$RUN_STATE" = success ]; then state=success; fi
+          if [ "$JOB_RESULT" = failure ] && [ "$RUN_STATE" = failure ]; then state=failure; fi
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/purchase-status
+        with:
+          sha: ${{ needs.status-start.outputs.sha }}
+          state: ${{ steps.terminal.outputs.state }}
+          github-token: ${{ github.token }}

@@ -1,6 +1,6 @@
 import {
   ACCESS_RETAINING_ORDER_STATUSES,
-  SMOKE_TENANT_MEMBER_EMAIL,
+  SMOKE_TENANT_MEMBER_EMAIL, SMOKE_PURCHASE_COURSE_PRODUCT_ID,
   appError,
   emailBrandingFrom,
   emailContactUrl,
@@ -126,6 +126,7 @@ interface EventApplication {
   emailsQueued?: boolean;
   consumed?: boolean;
   paidOrder?: Order;
+  grantedAccess?: { grantId: string; productId: string }[];
   newPaidOrder?: Order;
   refundEvidence?: { order: Order; advanceInState?: PurchaseSmokeRefundAdvance['status'] };
   pendingConsent?: string;
@@ -690,6 +691,7 @@ const applyCheckoutCompleted = async (
   const outOfStock = shortProductIds.length > 0;
   const memberName = metadata.directCheckout === true ? event.checkoutSession.customerName ?? null : null;
   let memberId: string;
+  const grantedAccess: { grantId: string; productId: string }[] = [];
   if (outOfStock) {
     const member = await ensureMember(tenant.id, email, deps, memberName, { requireExisting: event.mode === 'test' });
     if (!member.ok) return member;
@@ -711,12 +713,14 @@ const applyCheckoutCompleted = async (
       deps,
     );
     if (!fulfilled.ok) return fulfilled;
+    if (fulfilled.value.grantId !== '') grantedAccess.push({ grantId: fulfilled.value.grantId, productId: metadata.productId });
     for (const line of productLines(snapshot?.lines ?? []).slice(1)) {
       const additional = await fulfillEnrollment(tenant, {
         email, productId: line.productId, expiresAt: null, language: metadata.language ?? null,
         source: provider, mode: event.mode ?? 'live', sendEmail: false, allowUnpublished: true,
       }, deps);
       if (!additional.ok) return additional;
+      if (additional.value.grantId !== '') grantedAccess.push({ grantId: additional.value.grantId, productId: line.productId });
     }
     memberId = fulfilled.value.memberId;
   }
@@ -843,10 +847,10 @@ const applyCheckoutCompleted = async (
       },
       deps,
     );
-    return ok({ processed: true, paidOrder, ...newPaidOrderField, emailsQueued });
+    return ok({ processed: true, paidOrder, ...newPaidOrderField, emailsQueued, grantedAccess });
   }
 
-  return ok({ processed: true, paidOrder, ...newPaidOrderField, emailsQueued });
+  return ok({ processed: true, paidOrder, ...newPaidOrderField, emailsQueued, grantedAccess });
 };
 
 const attachMissingPaymentReferences = async (
@@ -1647,11 +1651,13 @@ export const fulfillStripeWebhook = async (
             const order = event.type === 'charge.refunded' ? refundEvidence?.order : result.value.paidOrder;
             const sessionId = order?.providerObjectIds['checkoutSession'];
             if (order?.mode === 'test' && sessionId !== undefined) {
+              const courseAccess = result.value.grantedAccess?.find((access) => access.productId === SMOKE_PURCHASE_COURSE_PRODUCT_ID);
               await transactionDeps.purchaseSmoke.recordAppliedEvent(tenant.id, sessionId, {
                 eventId: receivedEventId, type: event.type, apiVersion: event.apiVersion ?? null,
                 appliedAt: deps.clock.nowIso(),
                 refundedAmountCents: event.type === 'charge.refunded' ? event.adjustment?.refund?.amountRefundedCents ?? null : null,
-              }, refundEvidence?.advanceInState === undefined ? undefined : { orderId: order.id, status: refundEvidence.advanceInState });
+              }, refundEvidence?.advanceInState === undefined ? undefined : { orderId: order.id, status: refundEvidence.advanceInState },
+              courseAccess === undefined ? undefined : { ...courseAccess, orderId: order.id });
             }
           }
         }

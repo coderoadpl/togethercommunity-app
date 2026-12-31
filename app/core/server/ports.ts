@@ -1721,6 +1721,7 @@ export interface PaymentProvider {
     productName: string;
     salesLinkId?: string;
     checkoutSnapshotId?: string;
+    purchaseSmokeReference?: string;
     checkoutBranding?: CheckoutBranding;
     directCheckout?: { termsUrl: string; privacyUrl: string; termsAcceptanceMessage: string; disclosureMessage?: string };
     stripeTerms?: StripeTermsCollection;
@@ -2711,9 +2712,15 @@ export interface PurchaseSmokeRefundAdvance {
   status: 'partially_refunded' | 'refunded';
 }
 
+export interface PurchaseSmokeAccessEvidence {
+  orderId: string;
+  grantId: string;
+  productId: string;
+}
+
 export interface PurchaseSmokeEventRepository {
   hasCheckout(tenantId: string, sessionId: string): Promise<boolean>;
-  recordAppliedEvent(tenantId: string, sessionId: string, receipt: PurchaseSmokeReceipt, refundAdvance?: PurchaseSmokeRefundAdvance): Promise<void>;
+  recordAppliedEvent(tenantId: string, sessionId: string, receipt: PurchaseSmokeReceipt, refundAdvance?: PurchaseSmokeRefundAdvance, accessEvidence?: PurchaseSmokeAccessEvidence): Promise<void>;
 }
 
 export interface PaymentTransactionPort {

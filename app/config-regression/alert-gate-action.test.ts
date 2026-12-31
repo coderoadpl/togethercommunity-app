@@ -39,6 +39,7 @@ const action = actionSchema.parse(parse(read('actions', 'alert-gate', 'action.ym
 const MONITORS = [
   { workflow: 'prod-health.yml', environment: 'production' },
   { workflow: 'prod-smoke.yml', environment: 'production' },
+  { workflow: 'purchase-prod-smoke.yml', environment: 'production' },
   { workflow: 'staging-smoke.yml', environment: 'staging' },
   { workflow: 'main-watchdog.yml', environment: 'production' },
 ] as const;

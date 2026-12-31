@@ -240,6 +240,14 @@ jobs:
             exit 0
           fi
           echo "matched=true" >> "$GITHUB_OUTPUT"
+      - name: Record the served cluster deployment for purchase checks
+        if: vars.PROD_SMOKE_DELIVERY == 'cluster' && steps.target.outputs.production == 'true' && steps.alias.outputs.matched == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: prod-smoke-cluster-target-${{ steps.target.outputs.expected_sha }}
+          path: app/package.json
+          retention-days: 7
       - name: Reseed the smoke tenant
         id: reseed
         if: success() && steps.alias.outputs.matched == 'true'
@@ -267,9 +275,25 @@ jobs:
             exit 0
           fi
           echo "attempted=true" >> "$GITHUB_OUTPUT"
-          curl -sS --fail-with-body --max-time 60 -X POST \
+          response=$(curl -sS --fail-with-body --max-time 60 -X POST \
             -H "x-scheduler-operator-secret: $OPERATOR_SECRET" \
-            "$BASE_URL/api/internal/reseed-acme" > /dev/null
+            "$BASE_URL/api/internal/reseed-acme")
+          test_payments=$(jq -ser 'if length == 1 then .[0].data.testPayments else empty end |
+            select(. == "configured" or . == "not-configured" or . == "failed")' \
+            <<< "$response" 2> /dev/null) || test_payments=""
+          case "$test_payments" in
+            configured)
+              echo "testPayments: configured"
+              ;;
+            not-configured | failed)
+              echo "::warning::testPayments: $test_payments; the smoke tenant is reseeded, but test payments are NOT set up"
+              ;;
+            *)
+              echo "::error::testPayments: unreadable; the reseed answer carries no known testPayments value"
+              exit 1
+              ;;
+          esac
+          echo "test_payments=$test_payments" >> "$GITHUB_OUTPUT"
       - name: Smoke the deployment
         id: smoke
         if: success() && steps.alias.outputs.matched == 'true'
@@ -326,6 +350,8 @@ jobs:
           PRODUCTION: ${{ steps.target.outputs.production }}
           FAILING: ${{ steps.failures.outputs.failing }}
           RESEED_OUTCOME: ${{ steps.reseed.outcome }}
+          RESEED_ATTEMPTED: ${{ steps.reseed.outputs.attempted }}
+          TEST_PAYMENTS: ${{ steps.reseed.outputs.test_payments }}
           DELIVERY: ${{ steps.target.outputs.delivery }}
           SUPERSEDED: ${{ steps.alias.outputs.superseded }}
           EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
@@ -347,7 +373,14 @@ jobs:
               echo ""
             fi
             if [ "$RESEED_OUTCOME" = "failure" ]; then
-              echo "- [failed] reseed — the smoke tenant was not reseeded before the checks"
+              echo "- [failed] reseed — the reseed result was NOT CONFIRMED before the checks"
+            fi
+            if [ "${RESEED_ATTEMPTED:-}" = "true" ]; then
+              case "${TEST_PAYMENTS:-}" in
+                configured) echo "- [ok] test payments — configured" ;;
+                not-configured | failed) echo "- [NOT set up] test payments — $TEST_PAYMENTS" ;;
+                *) echo "- [UNKNOWN] test payments — the reseed gave no readable answer" ;;
+              esac
             fi
             if [ -f smoke.log ]; then
               sed -n 's/^  \[/- [/p' smoke.log

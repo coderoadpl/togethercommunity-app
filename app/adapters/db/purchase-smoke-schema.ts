@@ -1,6 +1,6 @@
 import { index, jsonb, pgTable, primaryKey, text, uniqueIndex } from 'drizzle-orm/pg-core';
 
-import type { PurchaseSmokeReceipt } from '#core/domain/index.js';
+import type { PurchaseSmokeStoredReceipt } from '#core/domain/index.js';
 
 import { tenants } from './app-schema.js';
 
@@ -23,5 +23,5 @@ export const purchaseSmokeReceipts = pgTable('purchase_smoke_receipts', {
   tenantId: text('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
   reference: text('reference').notNull().references(() => purchaseSmokeCheckouts.reference, { onDelete: 'cascade' }),
   eventId: text('event_id').notNull(),
-  receipt: jsonb('receipt').$type<PurchaseSmokeReceipt>().notNull(),
+  receipt: jsonb('receipt').$type<PurchaseSmokeStoredReceipt>().notNull(),
 }, (table) => [primaryKey({ columns: [table.tenantId, table.reference, table.eventId] })]);

@@ -1,10 +1,10 @@
 import {
   appError, err, forbidden, notFound, ok, validation,
-  PURCHASE_SMOKE_DAILY_CHECKOUT_LIMIT, PURCHASE_SMOKE_LOCKER_CODE, PURCHASE_SMOKE_PHONE,
-  SMOKE_PURCHASE_PRIVACY_URL, SMOKE_PURCHASE_PRODUCT, SMOKE_PURCHASE_SALES_LINK,
+  ACCESS_RETAINING_ORDER_STATUSES, PURCHASE_SMOKE_BUYER_ADDRESS, PURCHASE_SMOKE_DAILY_CHECKOUT_LIMIT, PURCHASE_SMOKE_LOCKER_CODE, PURCHASE_SMOKE_PHONE,
+  SMOKE_PURCHASE_COURSE_ID, SMOKE_PURCHASE_PRIVACY_URL, SMOKE_PURCHASE_PRODUCT, SMOKE_PURCHASE_SALES_LINK,
   SMOKE_PURCHASE_SHIPPING_RATES, SMOKE_PURCHASE_TERMS_URL,
-  SMOKE_TENANT_COURSE_PRODUCT_ID, SMOKE_TENANT_ID, SMOKE_TENANT_MEMBER_EMAIL, SMOKE_TENANT_SLUG,
-  purchaseSmokeCheckoutSchema, purchaseSmokeStartSchema, stripeModeFromKey,
+  SMOKE_PURCHASE_COURSE_PRODUCT_ID, SMOKE_TENANT_ID, SMOKE_TENANT_MEMBER_EMAIL, SMOKE_TENANT_SLUG,
+  purchaseSmokeCheckoutSchema, purchaseSmokeResultSchema, purchaseSmokeStartSchema, stripeModeFromKey,
   type AppError, type CheckoutSessionInput, type PurchaseSmokeCheckout, type PurchaseSmokeResult,
   type PurchaseSmokeScenario, type Result, type ShopManagementKey,
 } from '#core/domain/index.js';
@@ -27,9 +27,9 @@ const permitsFixture = (key: ShopManagementKey, now: string): boolean =>
   key.revokedAt === null && Date.parse(key.expiresAt) > Date.parse(now) && key.purpose === 'purchase-smoke' && key.tenantId === SMOKE_TENANT_ID && key.mode === 'direct' && key.scopes.length === 0;
 
 const scenarioInput = (scenario: PurchaseSmokeScenario): CheckoutSessionInput => ({
-  productId: scenario === 'digital-course' ? SMOKE_TENANT_COURSE_PRODUCT_ID : SMOKE_PURCHASE_PRODUCT.id,
+  productId: scenario === 'digital-course' ? SMOKE_PURCHASE_COURSE_PRODUCT_ID : SMOKE_PURCHASE_PRODUCT.id,
   ...(scenario === 'bundle-locker' ? { salesLinkId: SMOKE_PURCHASE_SALES_LINK.id } : {
-    priceId: scenario === 'digital-course' ? `price-${SMOKE_TENANT_COURSE_PRODUCT_ID}` : SMOKE_PURCHASE_PRODUCT.priceId,
+    priceId: scenario === 'digital-course' ? `price-${SMOKE_PURCHASE_COURSE_PRODUCT_ID}` : SMOKE_PURCHASE_PRODUCT.priceId,
   }),
   email: SMOKE_TENANT_MEMBER_EMAIL,
   language: 'en',
@@ -45,7 +45,7 @@ const scenarioInput = (scenario: PurchaseSmokeScenario): CheckoutSessionInput =>
 
 const fixtureSelectionMatches = (selection: CheckoutSelection, scenario: PurchaseSmokeScenario): boolean => {
   const expectedIds = scenario === 'bundle-locker' ? [...SMOKE_PURCHASE_SALES_LINK.productIds]
-    : [scenario === 'digital-course' ? SMOKE_TENANT_COURSE_PRODUCT_ID : SMOKE_PURCHASE_PRODUCT.id];
+    : [scenario === 'digital-course' ? SMOKE_PURCHASE_COURSE_PRODUCT_ID : SMOKE_PURCHASE_PRODUCT.id];
   const products = selection.products ?? [selection.product];
   const prices = selection.productPrices ?? (selection.price === null ? [] : [selection.price]);
   return products.length === expectedIds.length && prices.length === expectedIds.length
@@ -54,6 +54,8 @@ const fixtureSelectionMatches = (selection: CheckoutSelection, scenario: Purchas
       && product.currency === 'PLN'
       && product.type === (product.id === SMOKE_PURCHASE_PRODUCT.id ? 'physical' : 'course')
       && (product.id !== SMOKE_PURCHASE_PRODUCT.id || product.deliveryMethod === 'shipping')
+      && (product.id !== SMOKE_PURCHASE_COURSE_PRODUCT_ID || (product.accessItems.length === 1
+        && product.accessItems[0]?.level === 'course' && product.accessItems[0].courseId === SMOKE_PURCHASE_COURSE_ID))
       && (product.checkoutConsentDefinitionIds?.length ?? 0) === 0)
     && prices.every((price, index) => price.productId === expectedIds[index]
       && price.id === `price-${price.productId}` && price.tenantId === SMOKE_TENANT_ID
@@ -91,7 +93,7 @@ const startLocked = async (
   if (!test.ok) return test;
   if (!test.value.stripeConfigured) return err(validation('Purchase smoke test payments are not configured'));
   const existing = await deps.purchaseSmoke.findRun(SMOKE_TENANT_ID, keyId, input);
-  if (existing !== null) return ok(existing);
+  if (existing !== null) return ok({ ...existing, keyExpiresAt: current.expiresAt });
   const settings = await deps.tenants.findSettings(SMOKE_TENANT_ID);
   if (settings?.termsUrl !== SMOKE_PURCHASE_TERMS_URL || settings.privacyUrl !== SMOKE_PURCHASE_PRIVACY_URL
     || SMOKE_PURCHASE_SHIPPING_RATES.some((rate) => !settings.shippingRates?.some((candidate) =>
@@ -104,17 +106,29 @@ const startLocked = async (
   if (member?.id !== 'member-acme-smoke' || member.tenantId !== SMOKE_TENANT_ID || member.email !== SMOKE_TENANT_MEMBER_EMAIL || member.bannedAt !== null) {
     return err(validation('Synthetic smoke member is unavailable'));
   }
+  if (input.scenario === 'digital-course' && await deps.purchaseSmoke.hasRetainingCourseOrder(SMOKE_TENANT_ID, member.id)) {
+    return err(validation('leftover paid test order; reseed required'));
+  }
   const checkoutInput = scenarioInput(input.scenario);
   const selection = await validateCheckoutSelection(SMOKE_TENANT_ID, checkoutInput, deps);
-  if (!selection.ok) return selection;
+  if (!selection.ok) return err(validation('Purchase fixture products or prices do not match'));
   if (!fixtureSelectionMatches(selection.value, input.scenario)) return err(validation('Purchase fixture products or prices do not match'));
+  if (input.scenario === 'digital-course') {
+    for (const scenario of ['parcel-courier', 'parcel-locker', 'bundle-locker'] as const) {
+      const fixture = await validateCheckoutSelection(SMOKE_TENANT_ID, scenarioInput(scenario), deps);
+      if (!fixture.ok || !fixtureSelectionMatches(fixture.value, scenario)) return err(validation('Purchase fixture products or prices do not match'));
+    }
+  }
   const consent = await validateTermsConsent(SMOKE_TENANT_ID, true, deps.tenants, { requireLegalUrls: true });
   if (!consent.ok) return consent;
   const now = deps.clock.nowIso();
   const since = new Date(Math.floor(Date.parse(now) / 86_400_000) * 86_400_000).toISOString();
-  if (await deps.purchaseSmoke.countSince(SMOKE_TENANT_ID, since) >= PURCHASE_SMOKE_DAILY_CHECKOUT_LIMIT) {
+  const requiredSlots = input.scenario === 'digital-course' ? 4 : 1;
+  if (await deps.purchaseSmoke.countSince(SMOKE_TENANT_ID, since) + requiredSlots > PURCHASE_SMOKE_DAILY_CHECKOUT_LIMIT) {
     return err(appError('rate_limited', 'Purchase smoke daily checkout limit reached'));
   }
+  const testOrders = await deps.orders.list(SMOKE_TENANT_ID, { mode: 'test', page: 1, pageSize: 1 });
+  if (testOrders.total + requiredSlots > 300) return err(appError('rate_limited', 'Purchase smoke test order cap reached; reseed the fixture before buying'));
   const reference = deps.ids.nextId();
   const captureId = deps.ids.nextId();
   await deps.checkoutConsentCaptures.create(SMOKE_TENANT_ID, {
@@ -126,7 +140,7 @@ const startLocked = async (
   const checkout = await startCheckoutSession(tenant, baseUrl, { ...checkoutInput, clientReference: reference }, selection.value,
     { ...deps, payment: {
       ...deps.payment,
-      createCheckoutSession: (request) => deps.payment.createCheckoutSession(request, { restrictedKey: testKey.value }),
+      createCheckoutSession: (request) => deps.payment.createCheckoutSession({ ...request, purchaseSmokeReference: reference }, { restrictedKey: testKey.value }),
       expireCheckoutSession: (request) => deps.payment.expireCheckoutSession(request, { restrictedKey: testKey.value }),
     } },
     captureId, { mode: 'test', memberId: member.id });
@@ -134,7 +148,7 @@ const startLocked = async (
   const parsed = purchaseSmokeCheckoutSchema.safeParse({ ...input, reference, sessionId: checkout.value.sessionId, url: checkout.value.url });
   if (!parsed.success) return err(validation('Provider returned an invalid test checkout'));
   await deps.purchaseSmoke.create(SMOKE_TENANT_ID, keyId, parsed.data, now);
-  return ok(parsed.data);
+  return ok({ ...parsed.data, keyExpiresAt: current.expiresAt });
 };
 
 const fixtureKeyId = (ctx: Ctx, tenantId: string): Result<string, AppError> => {
@@ -161,12 +175,55 @@ export const startPurchaseSmokeCheckout = async (
 export const getPurchaseSmokeResult = async (
   ctx: Ctx,
   reference: string,
-  deps: Pick<PurchaseSmokeDeps, 'purchaseSmoke'>,
+  deps: Pick<PurchaseSmokeDeps, 'purchaseSmoke' | 'clock'>,
 ): Promise<Result<PurchaseSmokeResult, AppError>> => {
   const tenant = authorizeTenant(ctx, 'purchase-smoke:run');
   if (!tenant.ok) return tenant;
   const keyId = fixtureKeyId(ctx, tenant.value);
   if (!keyId.ok) return keyId;
   const result = await deps.purchaseSmoke.result(SMOKE_TENANT_ID, keyId.value, reference);
-  return result === null ? err(notFound('Purchase smoke checkout not found')) : ok(result);
+  if (result === null || result.reference !== reference) return err(notFound('Purchase smoke checkout not found'));
+  const { orderRecord: saved, courseGrant: grant, courseProduct, courseAccessOrderId, accessRetainingOrders, ...checkoutResult } = result;
+  const fixtureIds = [SMOKE_PURCHASE_COURSE_PRODUCT_ID, SMOKE_PURCHASE_PRODUCT.id, ...SMOKE_PURCHASE_SHIPPING_RATES.map((rate) => `shipping:${rate.id}`)];
+  if (saved !== null && (saved.tenantId !== SMOKE_TENANT_ID || saved.mode !== 'test'
+    || saved.clientReference !== result.reference || saved.providerObjectIds['checkoutSession'] !== result.sessionId
+    || saved.memberId !== 'member-acme-smoke' || ![SMOKE_PURCHASE_COURSE_PRODUCT_ID, SMOKE_PURCHASE_PRODUCT.id].some((id) => id === saved.productId)
+    || saved.lines?.some((line) => !fixtureIds.includes(line.productId))
+    || (saved.salesLinkId != null && saved.salesLinkId !== SMOKE_PURCHASE_SALES_LINK.id))) {
+    return err(notFound('Purchase smoke checkout not found'));
+  }
+  const shipping = saved?.shipping;
+  const expectedAddress = PURCHASE_SMOKE_BUYER_ADDRESS;
+  const order = saved === null ? null : {
+    mode: saved.mode, status: saved.status, amountCents: saved.amountCents, currency: saved.currency,
+    salesLinkId: saved.salesLinkId ?? null,
+    lines: (saved.lines ?? []).map((line) => ({
+      productId: line.productId, productType: line.productType, quantity: line.quantity ?? 1,
+      grossCents: line.grossCents, unitPriceCents: line.grossCents / (line.quantity ?? 1),
+    })),
+    shipping: shipping == null ? null : {
+      kind: shipping.pickupPoint == null ? 'courier' : 'locker',
+      pickupPoint: shipping.pickupPoint == null ? null : { code: shipping.pickupPoint.code },
+      addressMatches: Object.entries(expectedAddress).every(([field, value]) => Object.entries(shipping.address).some(([key, stored]) => key === field && stored === value))
+        && (shipping.address.line2 === null || shipping.address.line2 === ''),
+      phoneMatches: shipping.phone === PURCHASE_SMOKE_PHONE,
+    },
+  };
+  const now = deps.clock.nowIso();
+  const courseBound = courseProduct?.tenantId === SMOKE_TENANT_ID && courseProduct.id === SMOKE_PURCHASE_COURSE_PRODUCT_ID
+    && courseProduct.accessItems.length === 1 && courseProduct.accessItems[0]?.level === 'course'
+    && courseProduct.accessItems[0].courseId === SMOKE_PURCHASE_COURSE_ID;
+  const courseAccess = saved === null || result.scenario !== 'digital-course' ? null : {
+    productId: SMOKE_PURCHASE_COURSE_PRODUCT_ID, courseId: SMOKE_PURCHASE_COURSE_ID,
+    linkedToOrder: courseBound && courseAccessOrderId === saved.id && grant !== null
+      && grant.tenantId === SMOKE_TENANT_ID && grant.mode === 'test' && grant.memberId === saved.memberId
+      && grant.productId === SMOKE_PURCHASE_COURSE_PRODUCT_ID,
+    active: courseBound && grant !== null && grant.startsAt <= now && (grant.expiresAt === null || grant.expiresAt > now),
+    retainedByOtherOrder: accessRetainingOrders.some((candidate) => candidate.id !== saved.id
+      && candidate.tenantId === SMOKE_TENANT_ID && candidate.mode === 'test' && candidate.memberId === saved.memberId
+      && candidate.kind === 'one_time' && ACCESS_RETAINING_ORDER_STATUSES.includes(candidate.status)
+      && (candidate.lines === undefined ? candidate.productId === SMOKE_PURCHASE_COURSE_PRODUCT_ID
+        : candidate.lines.some((line) => line.productId === SMOKE_PURCHASE_COURSE_PRODUCT_ID && line.productType !== 'physical'))),
+  };
+  return ok(purchaseSmokeResultSchema.parse({ ...checkoutResult, order, courseAccess }));
 };

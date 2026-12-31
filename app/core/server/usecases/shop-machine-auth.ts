@@ -104,15 +104,15 @@ const attributionOf = (found: ShopManagementKey | null): ShopKeyAttribution =>
 const usableShopKey = (
   { found, foundInItsOwnDomain }: StoredKeyLookup,
   deps: Pick<ShopMachineAuthDeps, 'clock'>,
-): Result<ShopManagementKey, AppError> =>
-  found === null
-  || !foundInItsOwnDomain
-  || (found.purpose === 'purchase-smoke' && (found.tenantId !== SMOKE_TENANT_ID || found.scopes.length !== 0 || found.mode !== 'direct'))
-  || (found.purpose === undefined && found.scopes.length === 0)
-  || found.revokedAt !== null
-  || Date.parse(found.expiresAt) <= Date.parse(deps.clock.nowIso())
-    ? err(invalidKey())
-    : ok(found);
+): Result<ShopManagementKey, AppError> => {
+  if (found === null || !foundInItsOwnDomain
+    || (found.purpose === 'purchase-smoke' && (found.tenantId !== SMOKE_TENANT_ID || found.scopes.length !== 0 || found.mode !== 'direct'))
+    || (found.purpose === undefined && found.scopes.length === 0) || found.revokedAt !== null) return err(invalidKey());
+  if (Date.parse(found.expiresAt) <= Date.parse(deps.clock.nowIso())) {
+    return err(found.purpose === 'purchase-smoke' ? unauthorized('Purchase smoke key expired') : invalidKey());
+  }
+  return ok(found);
+};
 
 const issuerIdentity = async (
   tenant: ShopTenant,

@@ -1,0 +1,56 @@
+name: Publish purchase status
+description: Record the deployed purchase result without replacing a newer run.
+inputs:
+  sha:
+    description: Commit read from the deployed health response
+    required: true
+  state:
+    description: pending, success, failure or error
+    required: true
+  github-token:
+    description: Token with commit status write permission
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Publish the purchase result
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PURCHASE_STATUS_SHA: ${{ inputs.sha }}
+        PURCHASE_STATUS_STATE: ${{ inputs.state }}
+        REPOSITORY: ${{ github.repository }}
+        SOURCE_RUN: ${{ github.run_id }}
+        SERVER_URL: ${{ github.server_url }}
+      run: |
+        [[ "$PURCHASE_STATUS_SHA" =~ ^[0123456789abcdef]{40}$ ]]
+        [[ "$SOURCE_RUN" =~ ^[0123456789]{1,18}$ ]]
+        case "$PURCHASE_STATUS_STATE" in
+          pending) description='Purchase running' ;;
+          success) description='Purchase passed' ;;
+          failure) description='Purchase application failed' ;;
+          error) description='Purchase inconclusive' ;;
+          *) echo "::error::invalid purchase status state"; exit 1 ;;
+        esac
+        prefix="$SERVER_URL/$REPOSITORY/actions/runs/"
+        for attempt in 1 2 3; do
+          if previous=$(gh api "repos/$REPOSITORY/commits/$PURCHASE_STATUS_SHA/status"); then
+            previous_run=$(jq -r --arg prefix "$prefix" '[.statuses[] |
+              select(.context == "purchase-after-deploy") | .target_url |
+              select(type == "string" and startswith($prefix)) | ltrimstr($prefix) |
+              select(test("^[0123456789]{1,18}$"))][0] // "0"' <<< "$previous")
+            if (( previous_run > SOURCE_RUN )); then
+              echo "::notice::a newer purchase run already owns this commit status"
+              exit 0
+            fi
+            if gh api --method POST "repos/$REPOSITORY/statuses/$PURCHASE_STATUS_SHA" \
+              -f context=purchase-after-deploy -f state="$PURCHASE_STATUS_STATE" \
+              -f description="$description" -f target_url="$prefix$SOURCE_RUN" > /dev/null; then
+              echo "purchase-after-deploy: $PURCHASE_STATUS_STATE ($description)"
+              exit 0
+            fi
+          fi
+          if [ "$attempt" -lt 3 ]; then sleep 2; fi
+        done
+        echo "::error::purchase commit status could not be published"
+        exit 1

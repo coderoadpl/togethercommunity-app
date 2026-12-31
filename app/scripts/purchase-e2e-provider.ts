@@ -3,9 +3,11 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 
 import { createStripePaymentProvider } from '#adapters/payment/stripe.js';
-import { err, internal } from '#core/domain/index.js';
+import { err, internal, PURCHASE_SMOKE_BUYER_ADDRESS } from '#core/domain/index.js';
 
 type Fetch = typeof fetch;
+
+export class PurchaseProviderUnavailable extends Error {}
 
 export const PROVIDER_API_ORIGIN = 'https://api.stripe.com';
 
@@ -30,7 +32,7 @@ export const testModeKeyProblem = (name: string, kind: ProviderKeyKind, value: s
 
 export const TEST_CHECKOUT_SESSION_PATTERN = /cs_test_[A-Za-z0-9]+/;
 
-const HOSTED_CHECKOUT_ORIGIN = 'https://checkout.stripe.com';
+export const HOSTED_CHECKOUT_ORIGIN = 'https://checkout.stripe.com';
 const HOSTED_CHECKOUT_PATH = /^\/c\/pay\/(cs_test_[A-Za-z0-9]+)$/;
 
 export const checkoutSessionIdFromUrl = (url: string): string => {
@@ -56,17 +58,25 @@ const providerCall = async (request: Fetch, call: ProviderRequest): Promise<unkn
   if (call.method === 'GET') {
     for (const [name, value] of Object.entries(call.params ?? {})) url.searchParams.set(name, value);
   }
-  const response = await request(url, {
-    method: call.method,
-    redirect: 'error',
-    headers: {
-      authorization: `Bearer ${call.key}`,
-      ...(call.version === undefined ? {} : { 'stripe-version': call.version }),
-      ...(call.idempotencyKey === undefined ? {} : { 'idempotency-key': call.idempotencyKey }),
-      ...(call.method === 'POST' ? { 'content-type': 'application/x-www-form-urlencoded' } : {}),
-    },
-    body: call.method === 'POST' ? new URLSearchParams(call.params ?? {}).toString() : null,
-  });
+  let response: Response;
+  try {
+    response = await request(url, {
+      method: call.method,
+      redirect: 'error',
+      headers: {
+        authorization: `Bearer ${call.key}`,
+        ...(call.version === undefined ? {} : { 'stripe-version': call.version }),
+        ...(call.idempotencyKey === undefined ? {} : { 'idempotency-key': call.idempotencyKey }),
+        ...(call.method === 'POST' ? { 'content-type': 'application/x-www-form-urlencoded' } : {}),
+      },
+      body: call.method === 'POST' ? new URLSearchParams(call.params ?? {}).toString() : null,
+    });
+  } catch {
+    throw new PurchaseProviderUnavailable('payment provider network unavailable or timed out');
+  }
+  if (response.status === 429 || response.status >= 500) {
+    throw new PurchaseProviderUnavailable('payment provider sandbox unavailable or rate limited');
+  }
   let json: unknown = null;
   try {
     json = await response.json();
@@ -116,12 +126,8 @@ export interface TestBuyerAddress {
 }
 
 export const TEST_BUYER_ADDRESS: Omit<TestBuyerAddress, 'email'> = {
-  name: 'Purchase Test Buyer',
+  ...PURCHASE_SMOKE_BUYER_ADDRESS,
   phone: '+48500100200',
-  line1: 'Test Street 1',
-  city: 'Warsaw',
-  postalCode: '00-001',
-  country: 'PL',
 };
 
 export const confirmParams = (
@@ -224,6 +230,7 @@ export const listPaymentRefunds = async (request: Fetch, key: string, paymentInt
     params: { payment_intent: paymentIntentId, limit: '100' },
   }));
   if (list.has_more) throw new Error(`payment ${paymentIntentId} lists more than 100 refunds`);
+  if (list.data.some((refund) => refund.payment_intent !== paymentIntentId)) throw new Error('provider refund list belongs to another payment');
   return list.data;
 };
 
@@ -383,4 +390,54 @@ export const replayCheckoutSession = async (
     problems.push(`${apiVersion}: delivery country ${String(checkout.shipping?.address.country ?? null)} instead of ${expectation.shippingCountry}`);
   }
   return problems;
+};
+
+const cleanupSessionSchema = providerCheckoutSessionSchema.extend({
+  created: z.number().int().nonnegative(),
+  metadata: z.record(z.string()).nullable(),
+});
+
+export const listPurchaseTestSessions = async (request: Fetch, key: string, createdSinceSeconds: number): Promise<Array<z.output<typeof cleanupSessionSchema>>> => {
+  const sessions: Array<z.output<typeof cleanupSessionSchema>> = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < 20; page += 1) {
+    const listed = z.object({ data: z.array(cleanupSessionSchema), has_more: z.boolean() }).parse(await providerCall(request, {
+      key, method: 'GET', path: '/v1/checkout/sessions',
+      params: { limit: '100', 'created[gte]': String(createdSinceSeconds), ...(cursor === null ? {} : { starting_after: cursor }) },
+    }));
+    sessions.push(...listed.data.filter(({ created }) => created >= createdSinceSeconds));
+    if (!listed.has_more) return sessions;
+    cursor = listed.data.at(-1)?.id ?? null;
+    if (cursor === null) break;
+  }
+  throw new Error('purchase cleanup history exceeds the bounded session scan; inspect the dedicated fixture sandbox');
+};
+
+export const refundTestRemainder = async (
+  request: Fetch, key: string, sessionId: string, expectedTotalCents: number,
+  expectedPaymentIntent?: string,
+): Promise<void> => {
+  const { parsed: session } = await retrieveCheckoutSession(request, key, sessionId);
+  if (session.payment_status !== 'paid') return;
+  const intent = paymentIntentOf(session);
+  if (intent === null || !/^pi_[A-Za-z0-9]+$/.test(intent) || session.amount_total !== expectedTotalCents
+    || (expectedPaymentIntent !== undefined && intent !== expectedPaymentIntent)) throw new Error('cleanup test payment does not match the fixed scenario');
+  const refunds = await listPaymentRefunds(request, key, intent);
+  if (refunds.some((refund) => refund.status !== 'succeeded' && refund.status !== 'failed' && refund.status !== 'canceled')) {
+    throw new PurchaseProviderUnavailable('cleanup is waiting for a provider refund to settle');
+  }
+  const refunded = refunds.filter((refund) => refund.status === 'succeeded').reduce((total, refund) => total + refund.amount, 0);
+  if (refunded === expectedTotalCents) return;
+  if (refunded > expectedTotalCents) throw new Error('cleanup refund total exceeds the test checkout total');
+  const amount = expectedTotalCents - refunded;
+  const created = createdTestRefundSchema.parse(await providerCall(request, {
+    key, method: 'POST', path: '/v1/refunds',
+    params: { payment_intent: intent, amount: String(amount) },
+    idempotencyKey: `purchase-cleanup:${sessionId}:${String(refunded)}`,
+  }));
+  if (created.payment_intent !== intent || created.amount !== amount) throw new Error('cleanup refund does not match the test payment');
+  const after = await listPaymentRefunds(request, key, intent);
+  if (after.filter((refund) => refund.status === 'succeeded').reduce((total, refund) => total + refund.amount, 0) !== expectedTotalCents) {
+    throw new PurchaseProviderUnavailable('cleanup is waiting for the provider refund to settle');
+  }
 };

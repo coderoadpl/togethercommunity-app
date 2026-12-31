@@ -771,7 +771,7 @@ it('uses only machine authentication for fixed purchase start and own-result rea
     fetchImpl: async (input, init) => {
       const path = String(input);
       seen.push({ path, headers: new Headers(init?.headers), body: typeof init?.body === 'string' ? JSON.parse(init.body) : null });
-      const data = path.endsWith('/result') ? { ...checkout, paid: false, refundState: 'none', refundedAmountCents: 0, receipts: [] }
+      const data = path.endsWith('/result') ? { ...checkout, order: null, courseAccess: null, paid: false, refundState: 'none', refundedAmountCents: 0, receipts: [] }
         : { ...checkout, url: 'https://checkout.stripe.com/test' };
       return new Response(JSON.stringify({ ok: true, data }));
     },

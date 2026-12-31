@@ -34,6 +34,7 @@ const cases = [
       smoke: { contents: 'read', 'id-token': 'write' },
       e2e: { contents: 'read', 'id-token': 'write' },
       'backup-image': { contents: 'read' },
+      'previous-release': { contents: 'read' },
       'dispatch-ci': { contents: 'read', actions: 'read' },
       'release-tag': { contents: 'write' },
     },

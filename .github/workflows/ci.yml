@@ -31,6 +31,7 @@ jobs:
       run-smoke: ${{ steps.plan.outputs.run-smoke }}
       run-e2e: ${{ steps.plan.outputs.run-e2e }}
       run-backup-image: ${{ steps.plan.outputs.run-backup-image }}
+      run-previous-release: ${{ steps.plan.outputs.run-previous-release }}
       matrix-e2e: ${{ steps.plan.outputs.matrix-e2e }}
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
@@ -637,10 +638,69 @@ jobs:
       - run: pnpm run backup:image:check
         timeout-minutes: 30
 
+  previous-release:
+    needs: [plan]
+    if: needs.plan.outputs.run-previous-release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: app
+    env:
+      E2E_DATABASE_URL: postgres://together:together@localhost:5432/together
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        timeout-minutes: 10
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+        timeout-minutes: 10
+        with:
+          package_json_file: app/package.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        timeout-minutes: 10
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - name: 'Start service container: postgres'
+        timeout-minutes: 6
+        uses: ./.github/actions/service-container
+        with:
+          name: postgres
+          image: public.ecr.aws/docker/library/postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+          port: 5432:5432
+          container-env: |
+            POSTGRES_USER=together
+            POSTGRES_PASSWORD=together
+            POSTGRES_DB=together
+          health-cmd: pg_isready -U together
+          health-interval: 10s
+          health-timeout: 5s
+          health-retries: '5'
+      - name: Verify PostgreSQL 17
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          server_version_num=$(docker exec postgres psql --username together --dbname together --no-psqlrc --tuples-only --no-align --command 'SHOW server_version_num')
+          if [[ ! "$server_version_num" =~ ^[0-9]{6}$ ]] || (( server_version_num < 170000 || server_version_num > 179999 )); then
+            echo "::error::Expected PostgreSQL 17 (server_version_num 170000-179999), got $server_version_num."
+            exit 1
+          fi
+      - run: pnpm install --frozen-lockfile
+        timeout-minutes: 10
+      - name: Run previous release E2E
+        timeout-minutes: 30
+        run: pnpm run e2e:previous-release
+
   dispatch-ci:
     name: dispatch-ci
     if: always()
-    needs: [plan, check, dependency-audit, telemetry-mongodb, visual, smoke, e2e, backup-image]
+    needs: [plan, check, dependency-audit, telemetry-mongodb, visual, smoke, e2e, backup-image, previous-release]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

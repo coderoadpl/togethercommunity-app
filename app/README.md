@@ -270,7 +270,8 @@ runs the old migrator and does not test deployment readiness. The default is
 the newest release tag reachable from HEAD; use full Git history and tags.
 Set `PREVIOUS_RELEASE_TAG` explicitly when the deployed release tag is not in
 the branch history, and `PREVIOUS_RELEASE_CHECKOUT_ROOT` to place the checkout
-outside the system temporary directory. This script is not part of Vitest or CI.
+outside the system temporary directory. This script is not part of Vitest; the
+required `previous-release` CI job runs it against PostgreSQL 17.
 
 CI signs in to Amazon ECR Public when configured. Self-hosted installs and local
 runs pull anonymously, so the quickstart smoke probe, Caddyfile test, and browser

@@ -200,6 +200,39 @@ describe('dispatch-ci workflow binding', () => {
     });
   });
 
+  it('runs the previous release compatibility check with full history, PostgreSQL 17 and fork-safe permissions', () => {
+    const previous = job('previous-release');
+    expect(Object.keys(previous).sort()).toEqual(['needs', 'if', 'runs-on', 'timeout-minutes', 'permissions', 'defaults', 'env', 'steps'].sort());
+    expect(previous['runs-on']).toBe('ubuntu-24.04');
+    expect(previous['timeout-minutes']).toBe(45);
+    expect(previous.permissions).toEqual({ contents: 'read' });
+    expect(needsOf('previous-release')).toEqual([manifest.planJob]);
+    expect(previous.if).toBe(`${planOutput('run-previous-release')} == 'true'`);
+    expect(previous.env).toEqual({ E2E_DATABASE_URL: 'postgres://together:together@localhost:5432/together' });
+    expect(JSON.stringify(previous)).not.toContain('secrets.');
+
+    const checkout = previous.steps.find((step) => step.uses?.startsWith('actions/checkout@') === true);
+    expect(checkout?.with).toMatchObject({
+      'persist-credentials': false,
+      'fetch-depth': 0,
+      'fetch-tags': true,
+    });
+    expect(previous.steps.map((step) => step.uses?.split('@')[0] ?? step.run?.split('\n')[0])).toEqual([
+      'actions/checkout', 'pnpm/action-setup', 'actions/setup-node',
+      './.github/actions/service-container', 'set -euo pipefail',
+      'pnpm install --frozen-lockfile', 'pnpm run e2e:previous-release',
+    ]);
+    const service = previous.steps.find((step) => step.uses === './.github/actions/service-container');
+    expect(service?.with?.image).toBe('public.ecr.aws/docker/library/postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57');
+    expect(previous.steps.find((step) => step.name === 'Verify PostgreSQL 17')?.run).toContain("SHOW server_version_num");
+    expect(previous.steps.find((step) => step.name === 'Run previous release E2E')?.['timeout-minutes']).toBe(30);
+
+    const script = readFileSync(join(import.meta.dirname, '..', 'scripts', 'previous-release-e2e.ts'), 'utf8');
+    expect(script).toContain('No previous release tag found; fetch full Git history and tags or set PREVIOUS_RELEASE_TAG=vX.Y.Z');
+    expect(script).toContain('`${release.tag} dependency install`');
+    expect(script).toContain('`${release.tag} reads`');
+  });
+
   it('validates the release backup Dockerfile, build context and platform with the same buildx setup', async () => {
     const release = workflowSchema.parse(parse(readFileSync(join(workflowsDir, 'release-production.yml'), 'utf8')));
     const publish = release.jobs['publish'];

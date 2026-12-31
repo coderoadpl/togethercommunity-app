@@ -49,9 +49,9 @@ const compliance = {
   safetyWarnings: 'Keep away from fire.',
 };
 
-const command = async (program: string, args: string[], cwd = rootDir): Promise<string> => {
+const command = async (program: string, args: string[], cwd = rootDir, label = `${program} ${args.join(' ')}`): Promise<string> => {
   const result = await run(program, args, {}, cwd);
-  assert.equal(result.code, 0, `${program} ${args.join(' ')} failed:\n${result.stdout}${result.stderr}`);
+  assert.equal(result.code, 0, `${label} failed:\n${result.stdout}${result.stderr}`);
   return result.stdout.trim();
 };
 
@@ -67,7 +67,7 @@ const previousRelease = async () => {
   return { tag, sha };
 };
 
-const withReleaseCheckout = async <T>(sha: string, action: (appDir: string) => Promise<T>): Promise<T> => {
+const withReleaseCheckout = async <T>(release: { tag: string; sha: string }, action: (appDir: string) => Promise<T>): Promise<T> => {
   const checkoutRoot = process.env['PREVIOUS_RELEASE_CHECKOUT_ROOT'] ?? join(tmpdir(), 'together-previous-release');
   await mkdir(checkoutRoot, { recursive: true });
   const temporaryDir = await mkdtemp(join(checkoutRoot, 'checkout-'));
@@ -75,10 +75,10 @@ const withReleaseCheckout = async <T>(sha: string, action: (appDir: string) => P
     const checkout = join(temporaryDir, 'source');
     const archive = join(temporaryDir, 'release.tar');
     await mkdir(checkout);
-    await command('git', ['archive', '--format=tar', `--output=${archive}`, sha], dirname(rootDir));
-    await command('tar', ['-xf', archive, '-C', checkout]);
+    await command('git', ['archive', '--format=tar', `--output=${archive}`, release.sha], dirname(rootDir), `${release.tag} source archive`);
+    await command('tar', ['-xf', archive, '-C', checkout], rootDir, `${release.tag} source extraction`);
     const appDir = join(checkout, 'app');
-    await command('pnpm', ['install', '--frozen-lockfile', '--prefer-offline'], appDir);
+    await command('pnpm', ['install', '--frozen-lockfile', '--prefer-offline'], appDir, `${release.tag} dependency install`);
     return await action(appDir);
   } finally {
     await rm(temporaryDir, { recursive: true, force: true });
@@ -290,7 +290,7 @@ try {
   try {
     await migrateAndSeed(smokeDatabaseUrl);
     const fixture = await withServer(rootDir, 'HEAD writes', async (transport) => writeFixtures(await authenticateOwner(transport)));
-    await withReleaseCheckout(release.sha, (appDir) => withServer(appDir, `${release.tag} reads`, async (transport) =>
+    await withReleaseCheckout(release, (appDir) => withServer(appDir, `${release.tag} reads`, async (transport) =>
       readFixtures(await authenticateOwner(transport), fixture)));
   } finally {
     await dropDatabase(baseDatabaseUrl);

@@ -38,6 +38,9 @@ export const SMOKE_PURCHASE_SHIPPING_RATES = [
 export const SMOKE_PURCHASE_TERMS_URL = 'https://togethercommunity.app/terms';
 export const SMOKE_PURCHASE_PRIVACY_URL = 'https://togethercommunity.app/privacy';
 
+export const SMOKE_PURCHASE_COURSE_PRODUCT_ID = 'product-acme-purchase-course';
+export const SMOKE_PURCHASE_COURSE_ID = 'course-acme-purchase';
+
 export const SMOKE_PURCHASE_PRODUCT = {
   id: 'product-acme-purchase-parcel',
   slug: 'purchase-e2e-parcel',
@@ -57,7 +60,7 @@ export const SMOKE_PURCHASE_SALES_LINK = {
   slug: 'purchase-e2e-bundle',
   title: 'Purchase test bundle',
   heading: 'Purchase test bundle',
-  productIds: [SMOKE_PURCHASE_PRODUCT.id, SMOKE_TENANT_COURSE_PRODUCT_ID],
+  productIds: [SMOKE_PURCHASE_PRODUCT.id, SMOKE_PURCHASE_COURSE_PRODUCT_ID],
   active: true,
   listed: false,
   revision: 1,

@@ -68,7 +68,7 @@ describe('endedByConcurrentSession', () => {
 });
 
 describe('safePgFailure', () => {
-  it.each(['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE', 'ENOENT', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID'])('prints only the fixed fields for nested %s', (code) => {
+  it.each(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE', 'ENOENT', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID'])('prints only the fixed fields for nested %s', (code) => {
     const error = new AggregateError([new Error('MARKER-1', {
       cause: Object.assign(new Error('MARKER-2'), { code }),
     })], 'MARKER-3');

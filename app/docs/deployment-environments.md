@@ -241,7 +241,8 @@ migration=0001_example phase=commit class=DatabaseError sqlstate=23505 schema=pu
 
 Non-database failures may add `code` from the closed allowlist in
 [`pg-errors.ts`](../adapters/db/pg-errors.ts): the system codes `ECONNREFUSED`,
-`ENOTFOUND`, `ETIMEDOUT`, `ECONNRESET`, `EPIPE`, `ENOENT`, `EACCES`, and the listed
+`ENOTFOUND`, `EAI_AGAIN`, `EHOSTUNREACH`, `ENETUNREACH`, `ETIMEDOUT`, `ECONNRESET`,
+`EPIPE`, `ENOENT`, `EACCES`, and the listed
 TLS and certificate-validation codes. The list follows Node 24's
 [common system errors](https://nodejs.org/docs/latest-v24.x/api/errors.html#common-system-errors),
 [Node error codes](https://nodejs.org/docs/latest-v24.x/api/errors.html#nodejs-error-codes),

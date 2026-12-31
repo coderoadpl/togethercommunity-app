@@ -524,7 +524,9 @@ const serialized = async <T>(
     await client.query('ROLLBACK').catch(() => undefined);
     if (error instanceof MigrationRefusal) throw error;
     if (timeoutBudget(preflight?.options) !== undefined && (lockNotAvailable(error) || queryCanceled(error))) {
-      throw new MigrationRefusal(`${BUDGET_REFUSAL} (${safePgFailure(error)})`, { cause: error });
+      const failure = progress?.migrationTag === undefined ? safePgFailure(error)
+        : safePgFailure(error, { fixedFields: true, ...progress });
+      throw new MigrationRefusal(`${BUDGET_REFUSAL} (${failure})`, { cause: error });
     }
     if (preflight !== undefined && error instanceof pg.DatabaseError && error.code === '42501') {
       throw new MigrationRefusal(`Migration preflight: session role lacks required privileges; this transaction was rolled back (${safePgFailure(error)})`, { cause: error });
@@ -610,7 +612,7 @@ export const runMigrations = async (options: MigrationRunOptions): Promise<Migra
       delete progress.phase;
       return { applied, ...journal };
     } finally {
-      await client.end();
+      await client.end().catch(() => undefined);
     }
   } catch (error) {
     const annotated = typeof error === 'object' && error !== null ? error : { cause: error };

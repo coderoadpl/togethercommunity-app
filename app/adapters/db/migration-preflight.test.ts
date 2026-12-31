@@ -376,7 +376,8 @@ describe('migration preflight', () => {
         migrationsFolder: folderOf([{ tag: first.tag, sql: 'SELECT pg_sleep(1);' }]), statementTimeoutMs: 50 }).catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(MigrationRefusal);
       expect(failure).toMatchObject({ cause: { code: '57014' } });
-      expect(String(failure)).toContain('database error 57014');
+      expect(failure).toMatchObject({ message: 'Migration preflight: timeout budget exceeded; this transaction was rolled back '
+        + '(migration=0000_probe statement=1 class=DatabaseError sqlstate=57014)' });
     });
   });
 
@@ -767,7 +768,10 @@ describe('migration lock waits', () => {
     });
   });
 
-  it.each([false, true])('prints only the fixed fields and keeps the transaction unchanged (earlier statement: %s)', async (earlierStatement) => {
+  it.each([
+    { earlierStatement: false, explicitBudget: false }, { earlierStatement: true, explicitBudget: false },
+    { earlierStatement: false, explicitBudget: true }, { earlierStatement: true, explicitBudget: true },
+  ])('prints only the fixed fields and keeps the transaction unchanged (earlier statement: $earlierStatement, explicit budget: $explicitBudget)', async ({ earlierStatement, explicitBudget }) => {
     await withDatabase(async (url) => {
       await runMigrations({ connectionString: url, migrationsFolder: folderOf([first]) });
       const before = await snapshot(url);
@@ -780,10 +784,13 @@ describe('migration lock waits', () => {
         await holder.query('BEGIN');
         await holder.query('LOCK TABLE runner_probe IN ACCESS SHARE MODE');
         try {
-          const result = invoke(url, [first, alter]);
+          const result = invoke(url, [first, alter], explicitBudget ? { MIGRATION_LOCK_TIMEOUT_MS: '150' } : {});
           expect(result.error).toBeUndefined();
           expect(result.status).toBe(1);
-          expect(result.stderr).toBe(`migration=0001_alter statement=${earlierStatement ? '2' : '1'} class=DatabaseError sqlstate=55P03\n`);
+          const fields = `migration=0001_alter statement=${earlierStatement ? '2' : '1'} class=DatabaseError sqlstate=55P03`;
+          expect(result.stderr).toBe(explicitBudget
+            ? `Migration preflight: timeout budget exceeded; this transaction was rolled back (${fields})\n`
+            : `${fields}\n`);
           expect(result.stdout + result.stderr).not.toContain('ALTER TABLE');
           expect(result.stdout + result.stderr).not.toContain('marker_column');
           expect(result.stdout).not.toContain('Migrations applied');
@@ -798,6 +805,33 @@ describe('migration lock waits', () => {
       await withClient(url, async (client) => {
         expect((await client.query('SELECT marker_column FROM runner_probe')).rows).toHaveLength(earlierStatement ? 1 : 0);
         expect((await client.query('SELECT * FROM public.__drizzle_migrations')).rows).toHaveLength(2);
+      });
+    });
+  });
+
+  it('prints only the fixed fields when an explicit budget expires at commit', async () => {
+    await withDatabase(async (url) => {
+      const setup = { tag: first.tag, sql: first.sql
+        + '--> statement-breakpointCREATE TABLE commit_probe (id integer PRIMARY KEY);'
+        + '--> statement-breakpointINSERT INTO commit_probe VALUES (1);'
+        + '--> statement-breakpointCREATE FUNCTION delay_probe() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM id FROM commit_probe WHERE id = 1 FOR UPDATE; RETURN NEW; END $$;'
+        + '--> statement-breakpointCREATE CONSTRAINT TRIGGER delay_probe AFTER INSERT ON runner_probe DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION delay_probe();' };
+      await runMigrations({ connectionString: url, migrationsFolder: folderOf([setup]) });
+      const before = await snapshot(url);
+      await withClient(url, async (holder) => {
+        await holder.query('BEGIN');
+        await holder.query('SELECT id FROM commit_probe WHERE id = 1 FOR UPDATE');
+        try {
+          const result = invoke(url, [setup, second], { MIGRATION_LOCK_TIMEOUT_MS: '150' });
+          expect(result.error).toBeUndefined();
+          expect(result.signal).toBeNull();
+          expect(result.status).toBe(1);
+          expect(result.stdout).toBe(`Migrating database ${databaseHostFingerprint(url)} (environment test)\n`);
+          expect(result.stderr).toBe('Migration preflight: timeout budget exceeded; this transaction was rolled back '
+            + '(migration=0001_row phase=commit class=DatabaseError sqlstate=55P03)\n');
+          expect(await snapshot(url)).toEqual({ ...before,
+            journals: { ...before.journals, public_sequence: [{ last_value: '2', is_called: true }] } });
+        } finally { await holder.query('ROLLBACK'); }
       });
     });
   });

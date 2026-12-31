@@ -33,13 +33,17 @@ beforeAll(() => {
       aggregate: new AggregateError([new Error('MARKER-9'), new Error('MARKER-10', { cause: driver })], 'MARKER-11'),
       ordinary: new TypeError('MARKER-12'), value: 'MARKER-13',
       nodeCode: Object.assign(new Error('MARKER-15'), { code: process.env.MIGRATION_TEST_CODE }),
-      connection: driver, cleanup: driver, cleanupDuringMigration: driver,
+      connection: driver, cleanupDuringMigration: driver,
       refusal: new MigrationRefusal('Migration preflight: session role differs from expectation', { cause: driver }),
     };
     pg.Client = class {
       on() {}
       async connect() { if (scenario === 'connection') throw failures[scenario]; }
-      async end() { if (scenario === 'cleanup' || scenario === 'cleanupDuringMigration') throw failures[scenario]; }
+      async end() {
+        if (scenario === 'cleanup' || scenario === 'cleanupDuringMigration') {
+          throw Object.assign(new Error('MARKER-16'), { code: 'ECONNRESET' });
+        }
+      }
       async query(text) {
         if (text === 'SELECT 42;' && scenario !== 'success' && scenario !== 'cleanup') throw failures[scenario];
         if (text.includes('current_setting')) return { rows: [{ lock_timeout: '0', statement_timeout: '0' }] };
@@ -99,8 +103,8 @@ describe('migration entry point', () => {
     expectFailure('refusal', 'Migration preflight: session role differs from expectation');
   });
 
-  it.each(['connection', 'cleanup'])('prints only the fixed fields for %s', (scenario) => {
-    expectFailure(scenario, 'class=DatabaseError sqlstate=22P02');
+  it('prints only the fixed fields for a connection failure', () => {
+    expectFailure('connection', 'class=DatabaseError sqlstate=22P02');
   });
 
   it('preserves the refusal output and exit status', () => {
@@ -111,7 +115,7 @@ describe('migration entry point', () => {
     expect(result.stdout + result.stderr).not.toContain('MARKER-');
   });
 
-  it.each(['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE', 'ENOENT', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID'])('prints only the fixed fields for %s', (code) => {
+  it.each(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE', 'ENOENT', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID'])('prints only the fixed fields for %s', (code) => {
     const result = invoke('nodeCode', { MIGRATION_TEST_CODE: code });
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(1);
@@ -130,8 +134,8 @@ describe('migration entry point', () => {
     expect(result.stderr).toBe('class=Error code=ENOENT\n');
   });
 
-  it('preserves the release script output format', () => {
-    const result = invoke('success');
+  it.each(['success', 'cleanup'])('preserves the release script output format for %s', (scenario) => {
+    const result = invoke(scenario);
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(0);
     expect(result.stdout).toBe(startLine + 'Migrations applied (1 new)\n');

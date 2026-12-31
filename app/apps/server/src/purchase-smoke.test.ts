@@ -658,7 +658,7 @@ it.each([
   await createKey(randomUUID(), secret, overrides);
   const response = await requestResult(reference, secret);
   expect(response.status).toBe(401);
-  expect(await response.json()).toMatchObject({ ok: false, error: { code: 'unauthorized', message: 'expiresAt' in overrides ? 'Purchase smoke key expired' : 'Invalid API key' } });
+  expect(await response.json()).toMatchObject({ ok: false, error: { code: 'unauthorized', message: 'Invalid API key' } });
 });
 
 it('refuses to read a result with a key from another workspace', async ({ onTestFinished }) => {
@@ -706,7 +706,6 @@ it('serializes revoke and purge with reseeding without resurrecting credentials'
   await Promise.all([seed(), deps.shopManagementKeys.purge(SMOKE_TENANT_ID, (id) => event(id, 'purged'), withdrawal)]);
   expect(await deps.shopManagementKeys.findByHash(SMOKE_TENANT_ID, key.keyHash)).toBeNull();
 });
-
 
 it.each([
   { mode: 'live' as const }, { clientReference: randomUUID() }, { clientReference: null },
@@ -830,7 +829,6 @@ it('hides non-fixture product identifiers in saved lines', async () => {
   });
   expect(await getPurchaseSmokeResult(keyCtx, created.reference, deps)).toMatchObject({ ok: false, error: { code: 'not_found' } });
 });
-
 
 it('retains shared access until the last paid order is fully refunded', async () => {
   const firstCheckout = await checkout('first-order');

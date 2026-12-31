@@ -1891,7 +1891,7 @@ describe('purchase result and cleanup contract', () => {
 
   it.each([
     ['Invalid API key', 'shop key rejected'],
-    ['Purchase smoke key expired', 'shop key expired or revoked'],
+    ['Purchase smoke key is no longer active', 'shop key expired or revoked'],
   ])('names %s and gives the owner the rotation destination', async (message, detail) => {
     const fake = productionFetch();
     const result = await runPurchaseE2e(productionOptions(), async (input, init) => {

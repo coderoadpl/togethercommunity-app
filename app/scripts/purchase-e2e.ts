@@ -799,7 +799,7 @@ const runProductionPurchaseE2e = async (
     if (cause instanceof PurchaseProviderUnavailable || cause instanceof PurchaseApplicationUnavailable || cause instanceof PurchaseRateLimitError || cause instanceof PurchaseMeasurementDeadlineError || cause instanceof PurchaseProviderPermissionError) return cause;
     const message = cause instanceof Error ? cause.message : String(cause);
     if (/Invalid API key|exclusive fixture purchase key is required/i.test(message)) {
-      return new PurchaseConfigurationError('shop key rejected; issue a new purchase-smoke key in the verified owner session and store it as PURCHASE_E2E_PRODUCTION_SHOP_KEY');
+      return new PurchaseConfigurationError('shop key rejected (unknown, revoked or expired); issue a new purchase-smoke key in the verified owner session and store it as PURCHASE_E2E_PRODUCTION_SHOP_KEY');
     }
     if (/no longer active|expired|revoked/i.test(message)) {
       return new PurchaseConfigurationError('shop key expired or revoked; issue a new purchase-smoke key in the verified owner session and store it as PURCHASE_E2E_PRODUCTION_SHOP_KEY');

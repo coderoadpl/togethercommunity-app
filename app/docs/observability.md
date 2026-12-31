@@ -17,8 +17,8 @@ An SMS wakes a person up. A monitor that pages for something the owner cannot
 act on — a check that has never worked here, a failure already known and being
 worked on — teaches the owner to ignore the channel, and the next real outage
 arrives on a phone nobody reads. So paging is governed by one rule set, applied
-identically by `prod-health.yml`, `prod-smoke.yml`, `staging-smoke.yml`,
-`purchase-prod-smoke.yml` and `main-watchdog.yml`:
+identically by `prod-health.yml`, `prod-smoke.yml`, `staging-smoke.yml` and
+`main-watchdog.yml`:
 
 1. **Observe-only until green.** Every monitor that can page starts silent on an
    environment it has never been green on. It writes its verdict to the job
@@ -449,9 +449,9 @@ Settings → Secrets and variables → Actions → repository secrets:
 
 | Secret | Used by | Purpose |
 | --- | --- | --- |
-| `ALERT_AWS_ACCESS_KEY_ID` | prod-health, prod-smoke, staging-smoke, purchase-prod-smoke, main-watchdog | IAM user allowed to `sns:Publish` only. |
-| `ALERT_AWS_SECRET_ACCESS_KEY` | prod-health, prod-smoke, staging-smoke, purchase-prod-smoke, main-watchdog | Its secret key. |
-| `ALERT_SMS_PHONE` | prod-health, prod-smoke, staging-smoke, purchase-prod-smoke, main-watchdog | On-call number in E.164 form. |
+| `ALERT_AWS_ACCESS_KEY_ID` | prod-health, prod-smoke, staging-smoke, main-watchdog | IAM user allowed to `sns:Publish` only. |
+| `ALERT_AWS_SECRET_ACCESS_KEY` | prod-health, prod-smoke, staging-smoke, main-watchdog | Its secret key. |
+| `ALERT_SMS_PHONE` | prod-health, prod-smoke, staging-smoke, main-watchdog | On-call number in E.164 form. |
 | `SMOKE_MEMBER_EMAIL` | prod-smoke | Optional override; defaults to `kontakt+smoke-member@togethercommunity.app`. Absent (with no default) → member checks skipped. |
 | `SMOKE_MEMBER_PASSWORD` | prod-smoke | Password the smoke member is seeded with **and** signed in with. Must equal the deployment's `SMOKE_MEMBER_PASSWORD` environment variable. Set exactly one of the pair and the smoke fails. |
 | `OPERATOR_SECRET_PRODUCTION` | prod-smoke | Operator secret for `POST /api/internal/reseed-acme`; must equal the production deployment's `OPERATOR_SECRET`. Falls back to the deprecated `PROD_OPERATOR_SECRET` repository secret. Absent → the reseed step prints a notice and is skipped. Sent only to the tenant host, so a dispatch against another host skips the reseed instead of leaking the secret to it. |
@@ -475,11 +475,11 @@ synthetic demo tenant instead of the deployment that matters.
 
 | Variable | Used by | Fallback when unset |
 | --- | --- | --- |
-| `SMOKE_TENANT` | prod-health, prod-smoke, staging-smoke, purchase-prod-smoke, main-watchdog | `acme` — the tenant slug the production smoke variables build their default host from. |
+| `SMOKE_TENANT` | prod-health, prod-smoke, main-watchdog | `acme` — the tenant slug the production smoke variables build their default host from. |
 | `PROD_HEALTH_HOST` | prod-health, main-watchdog | `<SMOKE_TENANT>.togethercommunity.app` — the host `/api/health` and `/api/health/deep` are probed on. |
 | `MAIN_WATCHDOG_ACKNOWLEDGED_SHA` | main-watchdog | Empty — nothing is acknowledged. The owner sets it to the full commit at the head of `main` when that commit can get no `ci` push run (see [Main watchdog](#main-watchdog)). |
-| `PROD_SMOKE_DELIVERY` | prod-smoke | Unset or `hosting`: successful Production provider events; `cluster`: ten-minute served-SHA polling instead. Manual dispatch repeats a measurement in the active delivery mode; only canonical targets count as production, and cluster dispatch also requires `main`. |
-| `PROD_BASE_URL` | prod-smoke | `https://<SMOKE_TENANT>.togethercommunity.app` — the deployment smoked by a dispatch that leaves `base_url` empty; `deployment_status` runs always smoke the tenant smoke host. It must be a canonical https origin, and any value other than the tenant smoke host makes such a dispatch summary-only. |
+| `PROD_SMOKE_DELIVERY` | prod-smoke, purchase-prod-smoke | Unset or `hosting`: successful Production provider events; `cluster`: ten-minute served-SHA polling instead. Manual dispatch repeats a measurement in the active delivery mode; only canonical targets count as production, and cluster dispatch also requires `main`. |
+| `PROD_BASE_URL` | prod-smoke, purchase-prod-smoke | `https://<SMOKE_TENANT>.togethercommunity.app` — the deployment smoked by a dispatch that leaves `base_url` empty; `deployment_status` runs always smoke the tenant smoke host. It must be a canonical https origin, and any value other than the tenant smoke host makes such a dispatch summary-only. The purchase monitor has no fallback and rejects an empty variable before buying. |
 | `STAGING_HOST` | staging-smoke, staging-links | `acme.staging.togethercommunity.app`, a host of the retired serverless staging that answers 404. Set the variable to the seeded tenant host of the Kubernetes staging: the smoke measures it, and it is published as the deployment's environment URL and pinned on the promotion pull request. |
 | `STAGING_IMAGE_BUILDS` | build-staging-image | Unset / non-`true` — opt-in gate for building and publishing the Kubernetes staging image on pushes to `staging` (see [Kubernetes staging README](../../deploy/k8s/overlays/staging/README.md)). |
 | `STAGING_APP_BASE_DOMAIN` | build-staging-image | Empty — required base domain embedded into the Kubernetes staging image when `STAGING_IMAGE_BUILDS=true`; an empty value stops the build before Docker runs. |
@@ -799,12 +799,16 @@ after verifying that it belongs to `main`, waits for that SHA and checks it agai
 in the runner. Its own `purchase-prod-smoke` concurrency group cannot displace
 basic smoke jobs. Immediately before buying it waits up to ten minutes for
 active basic smoke runs with a pending or running `smoke` job; an unreadable
-Actions API or deadline stops the purchase with `error`. A new deployment can
-still start reseeding during purchase: disappearance of an already observed
-order or a changed served SHA makes the result inconclusive, and provider
-cleanup still runs. The cluster marker is recorded before reseeding,
+Actions API or deadline stops the purchase before any commit status is published.
+API reads allow three attempts with two-second pauses; timeout and API failure
+have distinct messages. A new deployment can
+still start reseeding during purchase: a missing order after a successful checkout
+start or a changed served SHA makes the result inconclusive, and provider cleanup
+still runs. The cluster marker is recorded before reseeding,
 so a failed reseed does not hide a deployed SHA; an attempt marker, including handled failures before purchase, prevents the
-same cluster SHA from buying again on every smoke poll. After a recorded failure
+same cluster SHA from buying again on every smoke poll. The purchase job rechecks
+that marker after acquiring its concurrency group, so two probes for the same SHA
+cannot both start purchases. After a recorded failure
 before purchase, that commit is next measured by a daily or manual run; a newer
 served commit can supersede it. Without a marker, the
 probe reads health and retries an unattempted SHA after queued cancellation,
@@ -812,17 +816,17 @@ unless another purchase run is active. It stores the most recent target, so a
 rollback to a previously tested SHA is measured again. Skipped purchase and
 status jobs use unique concurrency groups. Purchases share only their own single
 pending slot; verify that an intended manual repeat actually ran.
-A failed probe reaches the alert gate without buying. A foreign manual dispatch
-host fails configuration without updating alert state or sending SMS.
+A failed probe or a foreign manual dispatch host fails without buying. This
+workflow has no alert secrets, alert state or SMS steps; failures appear in the
+workflow and, after an actual purchase attempt, in the commit status.
 Set repository variable `PROD_BASE_URL` to `https://<fixture host>` from repository
 configuration. An empty value stops before buying with a configuration error.
 Cluster delivery mode uses the
-existing `PROD_SMOKE_DELIVERY=cluster` health-polling path. Four orders per run,
-including at most one idempotent retry, fit
-the application limit of 40 new checkouts per UTC day; a 300-test-order cap
+existing `PROD_SMOKE_DELIVERY=cluster` health-polling path. Four orders per run
+fit the application limit of 40 new checkouts per UTC day; a 300-test-order cap
 requires reseeding after at most 75 complete runs without reseeding. Refunded
-orders still count. Failures use the shared alert gate and SMS action: observe
-only until the first green, deduplicated incidents afterwards, and recovery SMS.
+orders still count. The runner is invoked once per job. The next daily, manual
+or deployment run performs the next measurement.
 
 The monitor publishes commit status `purchase-after-deploy` on the SHA read from
 production health: `success` / `Purchase passed`, `failure` / `Purchase application
@@ -845,17 +849,15 @@ health exposes no SHA or the GitHub API is unavailable, status publication
 cannot be guaranteed; the workflow reports the setup failure instead of guessing a commit.
 
 Exit codes are 0 (passed), 1 (failed check), 2 (invalid configuration),
-3 (provider-only inconclusive) and 4 (deployment changed during the run). Only
-exit 3 with a provider-inconclusive result and `RETRY_SAFE true` is retried once,
-after 20 seconds. Production marks retry safe only before any payment attempt,
-including a confirmation whose response might have been lost. The retry keeps
-the same run ID and server idempotency, so one workflow creates at most four
-checkouts, including retry. Provider-only failures name `provider-unavailable`;
-failures after a payment attempt are not automatically retried. Production
-paid-event polls allow 45 seconds per scenario and refund polls 60 seconds each.
-Each attempt has a seven-minute deadline within a 20-minute job budget, leaving time for
-setup, one retry and the alert gate. The final health check after cleanup must
-still report the initial SHA; drift prevents success for that SHA. Logs contain
+3 (provider-only inconclusive) and 4 (deployment changed during the run). No
+inconclusive result is retried in the same job. Provider-only failures name
+`provider-unavailable`. Production paid-event polls allow 45 seconds per scenario
+and refund polls 60 seconds each. `rate_limited` responses wait for
+`retryAfterSeconds` within the current request/poll deadline; exhausted capacity
+produces `error`. This repeats a rate-limited request, not the purchase measurement.
+The single invocation has a seven-minute deadline within a 25-minute job budget,
+including setup and up to ten minutes waiting for basic smoke. The final health
+check after cleanup must still report the initial SHA; drift prevents success for that SHA. Logs contain
 check names and safe configuration guidance,
 without provider identifiers or response bodies. `--validate-config` makes no
 requests.
@@ -895,9 +897,14 @@ test mode is rate-limited more strictly than live mode
 8. `refund-full` and `refund-partial` — use the provider API to refund all of the digital course and 5.00 PLN of the courier parcel. The runner re-reads the test session it paid and refuses an unrelated payment intent. The provider retry key is derived from the run ID and scenario. The own-checkout result must show the expected refund state and amount and an applied `charge.refunded` receipt for that amount. Full digital refunds must retain access while another paid fixture order funds it.
 9. `replay` — reads the confirmed parcel-locker session in API version `2020-03-02` and in the pinned webhook version. It runs both payloads through the local adapter and checks the total, the 12.99 PLN delivery fee and the Polish delivery address. The replay posts nothing to the deployed host.
 10. `cleanup` — finally refunds the remaining paid amount of every started scenario and checks successful provider refunds. Interrupted cleanup is retried by the next run's owned-session sweep, including after reseeding removed its order. It retains checkout/order records and does not expire unpaid sessions or recover older sessions without the new reference metadata. The scan uses a seven-day creation window,
-   capped at 2,000 sandbox sessions; only sessions in that window trigger refund
-   lookups, skipping provider refund queries when the server reports a full refund
-   or its preserved receipts prove one. Older sessions require operator cleanup.
+   capped at 2,000 sandbox sessions. Expanded latest-charge totals filter out fully
+   refunded sessions older than ten minutes without application reads. Ten minutes
+   covers the seven-minute runner plus webhook settling; fresh refunds still get
+   reconciled. Unrefunded sessions take priority, newest first. At most eight
+   sessions and 32 application requests (including rate-limited attempts) are
+   handled per sweep. Additional unrefunded sessions stop buying with `error`;
+   the next run continues cleanup. A preserved full-refund receipt avoids creating
+   another refund. Older sessions require operator cleanup.
    The listing and refund sweep is bounded to 90 seconds; only afterwards does
    one shared 60-second application reconciliation window start. Missing orders
    after reseed need no reconciliation, but their provider payment must still be
@@ -1079,8 +1086,8 @@ and its staff refunds may wake the shared refund dispatcher. Production orders
 are removed by the next fixture reseed and staging orders by the next reseed of
 the `acme` workspace. A test-mode purchase never sends Together e-mail.
 
-The production monitor is separate from the read/sign-in smoke and shares its
-concurrency group. The staging workflow stays disabled until Decision 1's
+The production monitor uses a separate concurrency group from the read/sign-in
+smoke. The staging workflow stays disabled until Decision 1's
 exact-head approval and applicable gates are recorded. It references no bypass
 secret. No purchase workflow runs on a pull request.
 

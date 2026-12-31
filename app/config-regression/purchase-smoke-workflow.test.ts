@@ -90,7 +90,7 @@ describe('purchase smoke workflows', () => {
     const upload = job?.steps.find((step) => step.name === 'Record the cluster purchase attempt');
     if (write?.run === undefined || upload === undefined) throw new Error('attempt marker missing');
     const context = { cancelled: () => cancelled, github: { event_name: 'workflow_run' },
-      needs: { probe: { outputs: { expected_sha: 'a'.repeat(40) } } }, steps: { smoke: { outputs: { attempted } } } };
+      needs: { probe: { outputs: { expected_sha: 'a'.repeat(40) } } }, steps: { smoke: { outputs: { attempted } }, deduplicate: { outputs: {} } } };
     expect(evaluate(write.if ?? '', context)).toBe(records);
     expect(evaluate(upload.if ?? '', context)).toBe(records);
     expect(write.env?.['EXPECTED_SHA']).toBe('${{ needs.probe.outputs.expected_sha }}');
@@ -192,13 +192,13 @@ printf '{"jobs":[{"name":"smoke","status":"in_progress","steps":[{"name":"Run th
     } } } })).toBe(enabled);
   });
 
-  it('alerts on a failed cluster probe without entering the purchase step', () => {
+  it('reports a failed cluster probe without entering the purchase step', () => {
     const job = readWorkflow('purchase-prod-smoke.yml').jobs['smoke'];
     const purchase = job?.steps.find((step) => step.name === 'Run the production purchase smoke');
     const context = {
       github: { event_name: 'workflow_run' },
       needs: { probe: { result: 'failure' }, 'status-start': { result: 'success', outputs: { matched: 'true' } } },
-      steps: { alias: { outputs: { matched: 'true' } } },
+      steps: { alias: { outputs: { matched: 'true' } }, deduplicate: { outputs: {} } },
     };
     expect(evaluate(purchase?.if ?? '', context)).toBe(false);
     const collect = job?.steps.find((step) => step.name === 'Collect the failing checks')?.run;
@@ -341,7 +341,7 @@ fi
     const job = workflow.jobs['smoke'];
     if (job === undefined) throw new Error('production job missing');
     expect(job.concurrency?.['cancel-in-progress']).toBe(false);
-    expect(job['timeout-minutes']).toBe(35);
+    expect(job['timeout-minutes']).toBe(25);
     expect(workflow.on).not.toHaveProperty('deployment_status');
     expect(JSON.stringify(workflow)).not.toContain('deployment_status');
     const purchase = job.steps.find((step) => step.name === 'Run the production purchase smoke');
@@ -358,9 +358,7 @@ fi
       expect(step.env ?? {}).not.toHaveProperty('PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY');
     }
     expect(job.steps.find((step) => step.name === 'Verify the served commit belongs to main')).toBeDefined();
-    const gate = job.steps.find((step) => step.name === 'Gate the alert on a state change');
-    expect(gate).toMatchObject({ uses: './.github/actions/alert-gate', with: { monitor: 'purchase-prod-smoke.yml', environment: 'production' } });
-    expect(job.steps.find((step) => step.name === 'Send an SMS alert')?.uses).toBe('./.github/actions/alert-sms');
+    expect(JSON.stringify(workflow)).not.toMatch(/ALERT_|alert-gate|alert-sms|skip_alert|inventory|WAIT_CHECKED/);
   });
 
   it('keeps the base smoke concurrency separate from every purchase job and pending slot', () => {
@@ -373,11 +371,10 @@ fi
     }
   });
 
-  it.each(['true', 'false'])('suppresses alert state and SMS for a foreign manual host even when status readiness is %s', (ready) => {
+  it.each(['true', 'false'])('rejects a foreign manual host even when status readiness is %s', (ready) => {
     const job = readWorkflow('purchase-prod-smoke.yml').jobs['smoke'];
     const target = job?.steps.find(({ id }) => id === 'target');
-    const gate = job?.steps.find(({ id }) => id === 'alert');
-    if (target?.run === undefined || gate?.if === undefined) throw new Error('target or alert missing');
+    if (target?.run === undefined) throw new Error('target missing');
     const directory = mkdtempSync(join(tmpdir(), 'purchase-manual-'));
     try {
       const output = join(directory, 'output');
@@ -386,15 +383,11 @@ fi
           PROD_BASE_URL: 'https://acme.example.test', DISPATCH_BASE_URL: 'https://foreign.example.test', STATUS_READY: ready, PROBE_FAILED: 'false' },
       });
       expect(run.status).toBe(1);
-      expect(readFileSync(output, 'utf8')).toBe('failing=configuration\nskip_alert=true\n');
-      for (const skip_alert of ['true', '']) expect(evaluate(gate.if, {
-        steps: { bootstrap: { outcome: 'success' }, target: { outputs: { skip_alert } } },
-      })).toBe(skip_alert !== 'true');
-      for (const name of ['Send an SMS alert', 'Send a recovery SMS']) expect(job?.steps.find((step) => step.name === name)?.if).toContain('steps.alert.outputs.');
+      expect(readFileSync(output, 'utf8')).toBe('failing=configuration\n');
     } finally { rmSync(directory, { recursive: true, force: true }); }
   });
 
-  it.each(['idle', 'busy', 'timeout', 'runs-error', 'jobs-error', 'invalid-runs', 'invalid-jobs'])(
+  it.each(['idle', 'busy', 'timeout', 'runs-error', 'jobs-error', 'invalid-runs', 'invalid-jobs', 'transient-runs', 'transient-jobs', 'read-timeout'])(
     'waits for the real basic smoke job and fails closed on %s', (mode) => {
       const job = readWorkflow('purchase-prod-smoke.yml').jobs['smoke'];
       const wait = job?.steps.find(({ id }) => id === 'fixture-idle');
@@ -407,11 +400,15 @@ fi
       try {
         const bin = join(directory, 'bin'); mkdirSync(bin);
         writeFileSync(join(bin, 'gh'), `#!/bin/bash
+echo "$*" >> "$READS_FILE"
+if [ "$MODE" = read-timeout ]; then echo 1600 > "$CLOCK_FILE"; exit 124; fi
 case "$*" in
   *prod-smoke.yml/runs*)
+    if [ "$MODE" = transient-runs ] && [ ! -f "$TRANSIENT_FILE" ]; then touch "$TRANSIENT_FILE"; exit 7; fi
     if [ "$MODE" = runs-error ]; then exit 7; fi
     if [ "$MODE" = invalid-runs ]; then echo '{}'; else echo '[{"workflow_runs":[{"id":11,"status":"in_progress"}]}]'; fi ;;
   */jobs*)
+    if [ "$MODE" = transient-jobs ] && [ ! -f "$TRANSIENT_FILE" ]; then touch "$TRANSIENT_FILE"; echo '[{"jobs":"invalid"}]'; exit 0; fi
     if [ "$MODE" = jobs-error ]; then exit 7; fi
     if [ "$MODE" = invalid-jobs ]; then echo '{}'; exit 0; fi
     count=$(cat "$CALLS_FILE"); echo "$((count + 1))" > "$CALLS_FILE"
@@ -422,32 +419,29 @@ case "$*" in
 esac
 `, { mode: 0o755 });
         writeFileSync(join(bin, 'date'), '#!/bin/bash\ncat "$CLOCK_FILE"\n', { mode: 0o755 });
-        writeFileSync(join(bin, 'sleep'), '#!/bin/bash\nclock=$(cat "$CLOCK_FILE"); echo "$((clock + 200))" > "$CLOCK_FILE"\n', { mode: 0o755 });
+        writeFileSync(join(bin, 'sleep'), '#!/bin/bash\nclock=$(cat "$CLOCK_FILE"); echo "$((clock + ${1:-15}))" > "$CLOCK_FILE"\n', { mode: 0o755 });
         writeFileSync(join(bin, 'timeout'), '#!/bin/bash\nshift\nexec "$@"\n', { mode: 0o755 });
         const output = join(directory, 'output'); const clock = join(directory, 'clock'); const calls = join(directory, 'calls');
         writeFileSync(clock, '1000'); writeFileSync(calls, '0');
         const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', wait.run], {
           encoding: 'utf8', timeout: 15_000, env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, MODE: mode,
-            GITHUB_OUTPUT: output, CLOCK_FILE: clock, CALLS_FILE: calls, REPOSITORY: 'owner/repo' },
+            GITHUB_OUTPUT: output, CLOCK_FILE: clock, CALLS_FILE: calls, REPOSITORY: 'owner/repo', READS_FILE: join(directory, 'reads'), TRANSIENT_FILE: join(directory, 'transient') },
         });
         expect(result.error).toBeUndefined();
-        expect(result.status, result.stderr).toBe(mode === 'idle' || mode === 'busy' ? 0 : 1);
+        expect(result.status, result.stderr).toBe(['idle', 'busy', 'transient-runs', 'transient-jobs'].includes(mode) ? 0 : 1);
         if (mode === 'busy') expect(readFileSync(calls, 'utf8')).toBe('3\n');
+        const reads = readFileSync(join(directory, 'reads'), 'utf8').trim().split('\n');
+        if (mode === 'runs-error' || mode === 'invalid-runs') expect(reads).toHaveLength(3);
+        if (mode === 'jobs-error' || mode === 'invalid-jobs') expect(reads.filter((line) => line.includes('/jobs'))).toHaveLength(3);
+        if (mode === 'transient-runs') expect(reads.filter((line) => line.includes('status=in_progress'))).toHaveLength(2);
+        if (mode === 'transient-jobs') expect(reads.filter((line) => line.includes('/jobs'))).toHaveLength(2);
         if (result.status !== 0) {
-          expect(result.stdout).toContain('no purchase started; purchase status error');
-          expect(readFileSync(output, 'utf8')).toContain('failing=fixture-idle');
+          expect(result.stdout).toContain('no purchase started; commit status was not published');
+          expect(readFileSync(output, 'utf8')).toBe('failing=fixture-idle\n');
+          expect(result.stdout).toContain(['timeout', 'read-timeout'].includes(mode) ? 'timed out waiting for prod-smoke' : 'API unavailable or unreadable after three reads');
         }
       } finally { rmSync(directory, { recursive: true, force: true }); }
     });
-
-  it('measures a successful fixture wait so the shared alert gate can arm that check', () => {
-    const collector = readWorkflow('purchase-prod-smoke.yml').jobs['smoke']?.steps.find(({ id }) => id === 'failures');
-    if (collector?.run === undefined) throw new Error('collector missing');
-    expect(collector.env?.['WAIT_CHECKED']).toBe('${{ steps.fixture-idle.outputs.measured }}');
-    const output = executeStatusScript(collector.run, { WAIT_CHECKED: 'true', WAIT_FAILING: '', TARGET_FAILING: '', ALIAS_FAILING: '',
-      SMOKE_FAILING: '', STATUS_READY: 'true', PRIOR_STATUS: 'success', PROBE_FAILED: 'false', ALIAS_CHECKED: '', CLUSTER_CHECKED: '', PURCHASE_OUTCOME: '' });
-    expect(output).toContain('checks=provider-unavailable,fixture-idle');
-  });
 
   it('keeps the staging purchase workflow disabled until the exact-head owner approval is recorded', () => {
     const workflow = readWorkflow('staging-purchase-e2e.yml');
@@ -486,7 +480,7 @@ esac
     expect(checkout?.with?.['persist-credentials']).toBe(false);
     const purchase = job?.steps.find((step) => step.name === 'Run the production purchase smoke');
     expect(purchase?.run).toContain('[ "$status" = 3 ]');
-    expect(purchase?.run).toContain('RESULT inconclusive');
+    expect(purchase?.run).toContain('[ "$outcome" = inconclusive ]');
     expect(purchase?.run).toContain('provider-unavailable');
   });
 
@@ -550,17 +544,63 @@ esac
     } finally { rmSync(directory, { recursive: true, force: true }); }
   });
 
+  it('rechecks the attempt marker inside the purchase lock after two probes found the same SHA due', () => {
+    const job = readWorkflow('purchase-prod-smoke.yml').jobs['smoke'];
+    const step = job?.steps[0];
+    if (step?.id !== 'deduplicate' || step.run === undefined) throw new Error('locked deduplication missing');
+    expect(job?.concurrency?.group).toContain('purchase-prod-smoke');
+    for (const candidate of job?.steps ?? []) {
+      if (candidate.if?.includes('always()') || candidate.id === 'deduplicate') {
+        if (candidate.run !== undefined) expect(candidate['working-directory']).toBe('.');
+      }
+    }
+    const directory = mkdtempSync(join(tmpdir(), 'purchase-deduplicate-'));
+    try {
+      const bin = join(directory, 'bin'); mkdirSync(bin);
+      writeFileSync(join(bin, 'gh'), `#!/bin/bash
+case "$2" in
+  */artifacts?*) printf '{"artifacts":[{"id":42,"expired":false,"created_at":"2026-12-01T00:00:00Z","workflow_run":{"head_branch":"main","head_repository_id":17}}]}' ;;
+  */zip) echo zip ;;
+  *) exit 8 ;;
+esac
+`, { mode: 0o755 });
+      writeFileSync(join(bin, 'unzip'), '#!/bin/bash\ncat "$MARKER_FILE"\n', { mode: 0o755 });
+      const marker = join(directory, 'marker');
+      const execute = () => executeStatusScript(step.run ?? '', { PATH: `${bin}:${process.env.PATH ?? ''}`, MARKER_FILE: marker,
+        EXPECTED_SHA: 'a'.repeat(40), REPOSITORY: 'owner/repo', REPOSITORY_ID: '17', RUNNER_TEMP: directory });
+      writeFileSync(marker, 'b'.repeat(40));
+      expect(execute()).toBe('skip=false\n');
+      writeFileSync(marker, 'a'.repeat(40));
+      expect(execute()).toBe('skip=false\nskip=true\n');
+      const context = { github: { event_name: 'workflow_run' }, needs: { probe: { result: 'success' }, 'status-start': { result: 'success', outputs: { matched: 'true' } } },
+        steps: { deduplicate: { outputs: { skip: 'true' } }, alias: { outputs: { matched: 'true' } }, smoke: { outputs: {} } } };
+      for (const candidate of job?.steps ?? []) {
+        if (candidate.run?.includes('pnpm run e2e:purchase:remote') || candidate.name === 'Record the cluster purchase attempt') {
+          expect(evaluate(candidate.if ?? '', context)).toBe(false);
+        }
+      }
+      const collector = job?.steps.find(({ id }) => id === 'failures')?.run;
+      if (collector === undefined) throw new Error('collector missing');
+      expect(executeStatusScript(collector, { DUPLICATE: 'true' })).toBe('failing=\n');
+      expect(JSON.stringify(job)).not.toContain('alert');
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  it('keeps the database fixture helper out of the production TypeScript inputs', () => {
+    const config = z.object({ exclude: z.array(z.string()) }).parse(JSON.parse(readFileSync(join(import.meta.dirname, '..', 'tsconfig.docker.json'), 'utf8')));
+    expect(config.exclude).toContain('**/test/**');
+    expect(readFileSync(join(import.meta.dirname, '..', 'apps/server/src/purchase-smoke.test.ts'), 'utf8')).toContain('#adapters/db/test/purchase-smoke-fixture.js');
+    expect(() => readFileSync(join(import.meta.dirname, '..', 'adapters/db/testing/purchase-smoke-fixture.ts'))).toThrow();
+  });
+
   it.each([
-    { first: 0, second: 0, calls: 1, outcome: 'passed', safe: true },
-    { first: 1, second: 0, calls: 1, outcome: 'failed', safe: true },
-    { first: 2, second: 0, calls: 1, outcome: 'failed', safe: true },
-    { first: 124, second: 0, calls: 1, outcome: 'failed', safe: true },
-    { first: 3, second: 0, calls: 2, outcome: 'passed', safe: true },
-    { first: 3, second: 3, calls: 2, outcome: 'inconclusive', safe: true },
-    { first: 3, second: 1, calls: 2, outcome: 'failed', safe: true },
-    { first: 4, second: 0, calls: 1, outcome: 'inconclusive', safe: true },
-    { first: 3, second: 0, calls: 1, outcome: 'inconclusive', safe: false },
-  ])('executes the bounded retry for $first → $second', ({ first, second, calls, outcome, safe }) => {
+    { first: 0, calls: 1, outcome: 'passed' },
+    { first: 1, calls: 1, outcome: 'failed' },
+    { first: 2, calls: 1, outcome: 'failed' },
+    { first: 124, calls: 1, outcome: 'failed' },
+    { first: 3, calls: 1, outcome: 'inconclusive' },
+    { first: 4, calls: 1, outcome: 'inconclusive' },
+  ])('executes one purchase measurement for exit $first', ({ first, calls, outcome }) => {
     const script = readWorkflow('purchase-prod-smoke.yml').jobs['smoke']?.steps.find((step) => step.name === 'Run the production purchase smoke')?.run;
     if (script === undefined) throw new Error('purchase script missing');
     const directory = mkdtempSync(join(tmpdir(), 'purchase-workflow-'));
@@ -578,9 +618,8 @@ count=$(cat "$COUNTER_FILE")
 count=$((count + 1))
 printf '%s' "$count" > "$COUNTER_FILE"
 printf '%s\\n' "$PURCHASE_E2E_RUN_ID" >> "$RUN_IDS_FILE"
-echo "purchase-e2e: RETRY_SAFE $RETRY_SAFE"
 status="$FIRST_STATUS"
-if [ "$count" -gt 1 ]; then status="$SECOND_STATUS"; fi
+if [ "$count" -gt 1 ]; then exit 99; fi
 case "$status" in
   0) echo 'purchase-e2e: STATUS success'; echo 'purchase-e2e: RESULT passed' ;;
   3) echo 'purchase-e2e: FAIL failing=cleanup'; echo 'purchase-e2e: STATUS error'; echo 'purchase-e2e: INCONCLUSIVE provider'; echo 'purchase-e2e: RESULT inconclusive' ;;
@@ -592,8 +631,8 @@ exit "$status"
       const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
         cwd: directory, encoding: 'utf8', timeout: 15_000,
         env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, COUNTER_FILE: counter,
-          GITHUB_OUTPUT: output, FIRST_STATUS: String(first), SECOND_STATUS: String(second), PURCHASE_E2E_RUN_ID: 'test-run',
-          RUN_IDS_FILE: runIds, RETRY_SAFE: String(safe) },
+          GITHUB_OUTPUT: output, FIRST_STATUS: String(first), PURCHASE_E2E_RUN_ID: 'test-run',
+          RUN_IDS_FILE: runIds },
       });
       expect(result.error).toBeUndefined();
       expect(result.status, result.stderr).toBe(0);
@@ -635,7 +674,6 @@ esac
 echo attempted >> "$PURCHASES_FILE"
 echo '  [ok] target (1ms)'
 echo 'purchase-e2e: STATUS success'
-echo 'purchase-e2e: RETRY_SAFE false'
 echo 'purchase-e2e: RESULT passed'
 `, { mode: 0o755 });
   return bin;
@@ -679,6 +717,7 @@ describe('purchase workflow execution', () => {
         writeFileSync(values['STATE_FILE'] ?? '', 'success');
         writeFileSync(values['WRITES_FILE'] ?? '', '');
         writeFileSync(values['PURCHASES_FILE'] ?? '', '');
+        mkdirSync(join(directory, 'app'));
         let sequence = 0;
         const execute = (step: z.output<typeof stepSchema>, extra: Record<string, string> = {}) => {
           if (step.run === undefined) throw new Error('executable step missing');
@@ -728,6 +767,8 @@ describe('purchase workflow execution', () => {
           const collected = execute(named('Collect the failing checks'));
           if (collected.outputs['failing']) jobResult = 'failure';
           execute(named('Classify the commit status'));
+          const log = join(directory, 'purchase-e2e.log');
+          if (steps['smoke']?.outputs['attempted'] === 'true') writeFileSync(join(directory, 'app', 'purchase-e2e.log'), readFileSync(log));
           execute(named('Summarize the purchase checks'));
         }
         if (scenario === 'cancelled-after-start') jobResult = 'cancelled';

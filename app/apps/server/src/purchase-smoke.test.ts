@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { insertUnrelatedMalformedPurchaseOrder, setPurchaseSmokeOrder, editPurchaseSmokeReceipt, setPurchaseSmokeCourseAccess } from '#adapters/db/testing/purchase-smoke-fixture.js';
+import { insertUnrelatedMalformedPurchaseOrder, setPurchaseSmokeOrder, editPurchaseSmokeReceipt, setPurchaseSmokeCourseAccess } from '#adapters/db/test/purchase-smoke-fixture.js';
 import { runSmokeTenantReseed } from '#adapters/db/smoke-tenant-reseed.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { shopManagementKeys, shopManagementKeyEvents, tenants } from '#adapters/db/schema.js';

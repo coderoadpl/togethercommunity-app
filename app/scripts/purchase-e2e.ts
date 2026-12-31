@@ -54,7 +54,8 @@ import {
   type ProviderEvent,
 } from './purchase-e2e-provider.js';
 
-import { recoverPreviousPurchases, PurchaseRecoveryError, UNAPPLIED_REFUND_MESSAGE } from './purchase-e2e-recovery.js';
+import { waitForAppCapacity, PurchaseRateLimitError } from './purchase-e2e-app-requests.js';
+import { recoverPreviousPurchases, PurchaseRecoveryError } from './purchase-e2e-recovery.js';
 
 type Fetch = typeof fetch;
 
@@ -99,7 +100,6 @@ export interface PurchaseE2eResult {
   outcome: 'passed' | 'inconclusive' | 'failed';
   commitStatus: 'success' | 'failure' | 'error';
   inconclusiveReason?: 'provider' | 'deployment';
-  retrySafe?: boolean;
   failing: string[];
   checks: PurchaseE2eCheck[];
 }
@@ -217,7 +217,7 @@ const createRun = <Name extends string>(names: readonly Name[]) => {
         checks.push({ name, status: 'failed', ms: Date.now() - startedAt, detail: cause instanceof Error ? cause.message : String(cause),
           ...(cause instanceof PurchaseProviderUnavailable ? { inconclusive: true } : {}),
           ...(cause instanceof PurchaseDeploymentChanged ? { inconclusive: true, deploymentChanged: true } : {}),
-          ...(cause instanceof PurchaseConfigurationError || cause instanceof PurchaseRecoveryError ? { configuration: true } : {}) });
+          ...(cause instanceof PurchaseConfigurationError || cause instanceof PurchaseRecoveryError || cause instanceof PurchaseRateLimitError ? { configuration: true } : {}) });
         return null;
       }
     },
@@ -698,10 +698,10 @@ interface AppliedPurchase {
   event: ProviderEvent;
 }
 
-const pollFor = async <T>(timing: Timing, timeoutMs: number, probe: () => Promise<T | null>, failure: () => string | Error): Promise<T> => {
+const pollFor = async <T>(timing: Timing, timeoutMs: number, probe: (deadline: number) => Promise<T | null>, failure: () => string | Error): Promise<T> => {
   const deadline = timing.now() + timeoutMs;
   while (true) {
-    const found = await probe();
+    const found = await probe(deadline);
     if (found !== null) return found;
     const remaining = deadline - timing.now();
     if (remaining <= 0) {
@@ -726,9 +726,8 @@ const runProductionPurchaseE2e = async (
   timing: Timing,
 ): Promise<PurchaseE2eResult> => {
   const run = createRun(PRODUCTION_CHECKS);
-  let paymentAttempted = false;
   let cleanupComplete = false;
-  const result = (): PurchaseE2eResult => ({ ...run.result(), retrySafe: !paymentAttempted });
+  const result = (): PurchaseE2eResult => run.result();
   const refused = purchaseTargetProblems(options);
   if (refused.length > 0) {
     await run.step('target', () => Promise.reject(new PurchaseConfigurationError(refused.join('; '))));
@@ -753,6 +752,8 @@ const runProductionPurchaseE2e = async (
     return result();
   }
 
+  const runDeadline = timing.now() + 7 * 60_000;
+  const appCall = <T>(operation: () => Promise<Result<T, AppError>>, deadline = runDeadline) => waitForAppCapacity(operation, timing, deadline);
   const api = createApiClient({ baseUrl: origin, fetchImpl: request, refuseRedirects: { label: 'purchase e2e' } });
   const shop = createShopManagementClient({ baseUrl: origin, apiKey: options.shopKey, fetchImpl: request });
   const eventsSinceSeconds = Math.floor((timing.now() - CLOCK_SKEW_MS) / 1000);
@@ -762,20 +763,18 @@ const runProductionPurchaseE2e = async (
   let paidLockerSession: string | null = null;
   const startedCheckouts: PurchaseSmokeCheckout[] = [];
   const key = options.keys.restricted;
-  const visibleOrders = new Set<string>();
   let fixtureReseeded = false;
-  const readResult = async (checkout: PurchaseSmokeCheckout): Promise<PurchaseSmokeResult> => {
-    const saved = checkResultIdentity(valueOf(await shop.getPurchaseSmokeResult(checkout.reference), 'purchase smoke result'), checkout);
-    if (saved.order === null && visibleOrders.has(checkout.reference)) {
+  const readResult = async (checkout: PurchaseSmokeCheckout, deadline = runDeadline): Promise<PurchaseSmokeResult> => {
+    const saved = checkResultIdentity(valueOf(await appCall(() => shop.getPurchaseSmokeResult(checkout.reference), deadline), 'purchase smoke result'), checkout);
+    if (saved.order === null) {
       fixtureReseeded = true;
       throw new PurchaseDeploymentChanged('fixture reseeded during purchase');
     }
-    if (saved.order !== null) visibleOrders.add(checkout.reference);
     return saved;
   };
 
   const describePreflightFailure = (cause: unknown): Error => {
-    if (cause instanceof PurchaseProviderUnavailable || cause instanceof PurchaseApplicationUnavailable) return cause;
+    if (cause instanceof PurchaseProviderUnavailable || cause instanceof PurchaseApplicationUnavailable || cause instanceof PurchaseRateLimitError) return cause;
     const message = cause instanceof Error ? cause.message : String(cause);
     if (/Invalid API key|exclusive fixture purchase key is required/i.test(message)) {
       return new PurchaseConfigurationError('shop key rejected; issue a new purchase-smoke key in the verified owner session and store it as PURCHASE_E2E_PRODUCTION_SHOP_KEY');
@@ -796,7 +795,7 @@ const runProductionPurchaseE2e = async (
   };
 
   const authenticated = await run.step('shop-key', async () => {
-    const probe = await shop.getPurchaseSmokeResult('00000000-0000-4000-8000-000000000000');
+    const probe = await appCall(() => shop.getPurchaseSmokeResult('00000000-0000-4000-8000-000000000000'));
     if (!probe.ok && probe.error.code !== 'not_found') {
       try { valueOf(probe, 'shop key preflight'); } catch (cause) { throw describePreflightFailure(cause); }
     }
@@ -818,7 +817,7 @@ const runProductionPurchaseE2e = async (
   let prefetched: PurchaseSmokeCheckout | null = null;
   const preflight = await run.step('preflight', async () => {
     try {
-      const started = valueOf(await shop.startPurchaseSmokeCheckout({ runId: options.runId, scenario: 'digital-course' }), 'purchase smoke preflight');
+      const started = valueOf(await appCall(() => shop.startPurchaseSmokeCheckout({ runId: options.runId, scenario: 'digital-course' })), 'purchase smoke preflight');
       prefetched = started;
       startedCheckouts.push(started);
       return true;
@@ -845,7 +844,7 @@ const runProductionPurchaseE2e = async (
       const checkout = await run.step(`start-${scenario}`, async () => {
         const started = scenario === 'digital-course' && prefetched !== null
           ? prefetched
-          : valueOf(await shop.startPurchaseSmokeCheckout({ runId: options.runId, scenario }), 'purchase smoke start');
+          : valueOf(await appCall(() => shop.startPurchaseSmokeCheckout({ runId: options.runId, scenario })), 'purchase smoke start');
         if (started.runId !== options.runId || started.scenario !== scenario || checkoutSessionIdFromUrl(started.url) !== started.sessionId
           || startedSessions.has(started.sessionId)) {
           throw new Error('the purchase smoke start did not return a distinct test session for this run and scenario');
@@ -860,7 +859,6 @@ const runProductionPurchaseE2e = async (
         continue;
       }
       const paid = await run.step(`pay-${scenario}`, () => {
-        paymentAttempted = true;
         return completeTestCheckout(request, options.keys, checkout.sessionId,
           { ...TEST_BUYER_ADDRESS, email: SMOKE_TENANT_MEMBER_EMAIL }, PRODUCTION_TOTALS[scenario]);
       });
@@ -870,10 +868,10 @@ const runProductionPurchaseE2e = async (
       }
       if (scenario === 'parcel-locker') paidLockerSession = checkout.sessionId;
       let latest = '';
-      const applied = await run.step(`paid-${scenario}`, () => pollFor(timing, timing.webhookTimeoutMs, async () => {
+      const applied = await run.step(`paid-${scenario}`, () => pollFor(timing, timing.webhookTimeoutMs, async (deadline) => {
         const [publicResult, result, events] = await Promise.all([
-          api.publicCheckoutSessionStatus(checkout.sessionId),
-          readResult(checkout),
+          appCall(() => api.publicCheckoutSessionStatus(checkout.sessionId), deadline),
+          readResult(checkout, deadline),
           listRecentEvents(request, key, eventsSinceSeconds),
         ]);
         const publicStatus = valueOf(publicResult, 'public checkout status');
@@ -962,8 +960,8 @@ const runProductionPurchaseE2e = async (
         const amount = await refundTestCheckout(request, key, purchase.checkout.sessionId, intent, PRODUCTION_TOTALS[scenario],
           partialAmount, `purchase-e2e:${options.runId}:${scenario}`);
         let latest = '';
-        const receipt = await pollFor(timing, timing.refundTimeoutMs, async () => {
-          const result = await readResult(purchase.checkout);
+        const receipt = await pollFor(timing, timing.refundTimeoutMs, async (deadline) => {
+          const result = await readResult(purchase.checkout, deadline);
           const applied = result.receipts.find((candidate) => candidate.type === 'charge.refunded' && candidate.refundedAmountCents === amount);
           latest = `state=${result.refundState}, refunded=${String(result.refundedAmountCents)}, matching refund receipt=${String(applied !== undefined)}`;
           const courseMatches = scenario !== 'digital-course' || state !== 'full' || (result.courseAccess !== null
@@ -998,8 +996,8 @@ const runProductionPurchaseE2e = async (
   }
   const digital = results.get('digital-course');
   if (digital === undefined || !cleanupComplete) run.skip('course-access-refunded', 'paid proof and successful cleanup are required');
-  else await run.step('course-access-refunded', () => pollFor(timing, timing.refundTimeoutMs, async () => {
-    const saved = await readResult(digital.checkout);
+  else await run.step('course-access-refunded', () => pollFor(timing, timing.refundTimeoutMs, async (deadline) => {
+    const saved = await readResult(digital.checkout, deadline);
     const access = saved.courseAccess;
     return saved.refundState === 'full' && access?.linkedToOrder === true
       && access.productId === SMOKE_PURCHASE_COURSE_PRODUCT_ID && access.courseId === SMOKE_PURCHASE_COURSE_ID && !access.retainedByOtherOrder && !access.active ? true : null;
@@ -1256,7 +1254,7 @@ export const purchaseE2eLog = (result: PurchaseE2eResult): string => {
       : /application (?:health )?request/.test(check.detail ?? '') ? 'application request failed, timed out or redirected; no purchase started' : /fingerprint|production database/i.test(check.detail ?? '')
       ? 'database fingerprint mismatch; verify PRODUCTION_DATABASE_FINGERPRINT; no credentials sent'
       : /commit mismatch/.test(check.detail ?? '') ? 'deployment commit mismatch; no credentials sent' : 'target identity check failed; no credentials sent';
-    const detail = check.deploymentChanged === true ? ' — fixture reseeded during purchase; result is inconclusive' : check.name === 'cleanup-previous' && check.configuration === true && [UNAPPLIED_REFUND_MESSAGE, 'previous purchase sweep exceeded 90 seconds; next run retries owned cleanup'].includes(check.detail ?? '')
+    const detail = check.configuration === true && check.detail === 'application request capacity deadline reached; next run measures again' ? ` — ${check.detail}` : check.deploymentChanged === true ? ' — fixture reseeded during purchase; result is inconclusive' : check.name === 'cleanup-previous' && check.configuration === true && check.detail !== null
       ? ` — ${check.detail}` : check.name === 'key-expiry' && check.detail !== null && check.detail !== '' ? ` — ${check.detail}` : (check.name === 'preflight' || check.name === 'shop-key') && check.status === 'failed' && check.detail !== null
       ? ` — ${check.detail}` : check.name === 'target' && check.status === 'failed' ? ` — ${targetDetail}`
         : check.name === 'target-final' && check.status === 'failed' ? ' — application health request failed after purchase' : '';
@@ -1271,7 +1269,6 @@ export const purchaseE2eLog = (result: PurchaseE2eResult): string => {
     if (original.length > 0) lines.push(`purchase-e2e: ORIGINAL_FAILURE failing=${original.join(',')}`);
   }
   lines.push(`purchase-e2e: STATUS ${result.commitStatus}`);
-  if (result.retrySafe !== undefined) lines.push(`purchase-e2e: RETRY_SAFE ${String(result.retrySafe)}`);
   if (result.inconclusiveReason !== undefined) lines.push(`purchase-e2e: INCONCLUSIVE ${result.inconclusiveReason}`);
   lines.push(`purchase-e2e: RESULT ${result.outcome}`);
   return `${lines.join('\n')}\n`;

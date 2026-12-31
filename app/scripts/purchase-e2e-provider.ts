@@ -392,7 +392,12 @@ export const replayCheckoutSession = async (
   return problems;
 };
 
+const cleanupChargeSchema = z.object({
+  livemode: z.literal(false), amount: z.number().int().nonnegative(), amount_refunded: z.number().int().nonnegative(),
+});
+
 const cleanupSessionSchema = providerCheckoutSessionSchema.extend({
+  payment_intent: z.union([z.string(), z.object({ id: z.string(), latest_charge: z.union([z.string(), cleanupChargeSchema]).nullable().optional() })]).nullable().optional(),
   created: z.number().int().nonnegative(),
   metadata: z.record(z.string()).nullable(),
 });
@@ -403,7 +408,7 @@ export const listPurchaseTestSessions = async (request: Fetch, key: string, crea
   for (let page = 0; page < 20; page += 1) {
     const listed = z.object({ data: z.array(cleanupSessionSchema), has_more: z.boolean() }).parse(await providerCall(request, {
       key, method: 'GET', path: '/v1/checkout/sessions',
-      params: { limit: '100', 'created[gte]': String(createdSinceSeconds), ...(cursor === null ? {} : { starting_after: cursor }) },
+      params: { limit: '100', 'expand[]': 'data.payment_intent.latest_charge', 'created[gte]': String(createdSinceSeconds), ...(cursor === null ? {} : { starting_after: cursor }) },
     }));
     sessions.push(...listed.data.filter(({ created }) => created >= createdSinceSeconds));
     if (!listed.has_more) return sessions;
@@ -411,6 +416,14 @@ export const listPurchaseTestSessions = async (request: Fetch, key: string, crea
     if (cursor === null) break;
   }
   throw new Error('purchase cleanup history exceeds the bounded session scan; inspect the dedicated fixture sandbox');
+};
+
+export const listedRefundTotal = (session: z.output<typeof cleanupSessionSchema>): number | null => {
+  const intent = session.payment_intent;
+  const charge = intent !== null && typeof intent === 'object' ? intent.latest_charge : null;
+  if (charge == null || typeof charge === 'string') return null;
+  if (charge.amount !== session.amount_total || charge.amount_refunded > charge.amount) throw new Error('listed cleanup charge does not match the test checkout total');
+  return charge.amount_refunded;
 };
 
 export const refundTestRemainder = async (

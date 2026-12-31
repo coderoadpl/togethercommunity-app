@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { DOMAIN_ROUTING_CHECK_PATH } from '../core/domain/domain-routing-challenge.js';
 import { generateCaddyRoutes } from '../scripts/generate-caddy-routes.js';
 import { verifyRelease } from '../scripts/verify-release-checks.js';
+import { migrationManifest } from '../../deploy/build-release.mjs';
 
 const app = join(import.meta.dirname, '..');
 
@@ -67,6 +68,7 @@ const repo = join(app, '..');
 const deploy = join(repo, 'deploy');
 const appDigest = `sha256:${'a'.repeat(64)}`;
 const edgeDigest = `sha256:${'b'.repeat(64)}`;
+const backupDigest = `sha256:${'d'.repeat(64)}`;
 const commit = 'c'.repeat(40);
 const sequence = '42';
 const releaseConfig = [{ kind: 'ConfigMap', name: 'together-release' }];
@@ -146,7 +148,7 @@ const rollbackWorkflowSchema = z.object({
 });
 
 const buildRelease = (output: string, mode: string) => execFileSync(process.execPath, [
-  join(deploy, 'build-release.mjs'), output, appDigest, edgeDigest, commit, sequence, mode,
+  join(deploy, 'build-release.mjs'), output, appDigest, edgeDigest, commit, sequence, mode, backupDigest,
 ]);
 
 const caddyAdaptRun = () => {
@@ -206,6 +208,51 @@ describe('K3s release workflows', () => {
     expect(workflowTriggersSchema.parse(parse(smoke)).on).not.toContain('workflow_run');
     expect(smoke).not.toContain('release-production');
     expect(smoke).not.toContain('rollback-production');
+  });
+
+  it('verifies PostgreSQL 17 for migration services and records the self-host Compose exception', () => {
+    const ci = z.object({ jobs: z.record(workflowJobSchema) }).parse(parse(read(repo, '.github/workflows/ci.yml')));
+    const postgresJobs = Object.entries(ci.jobs).filter(([, job]) => job.steps.some((step) => step.name === 'Start service container: postgres'));
+    expect(postgresJobs.map(([name]) => name).sort()).toEqual(['check', 'e2e', 'smoke']);
+    const quickstart = ci.jobs['smoke']?.steps.find((step) => step.run === 'pnpm run quickstart:probe');
+    expect(quickstart).toBeDefined();
+    const compose = z.object({ services: z.object({ postgres: z.object({ image: z.string() }) }) })
+      .parse(parse(read(app, 'docker-compose.yml')));
+    expect(compose.services.postgres.image).toMatch(/^public\.ecr\.aws\/docker\/library\/postgres:16-bookworm@sha256:[a-f0-9]{64}$/u);
+    const probe = read(app, 'scripts/quickstart-probe.ts');
+    expect(probe).toContain("['up', '-d']");
+    expect(read(app, 'docker-entrypoint.sh')).toContain('migrate');
+    expect(read(app, 'docs/migration-release-classes.md')).toContain('The self-host quickstart probe is an explicit exception');
+    for (const [, job] of postgresJobs) {
+      const service = job.steps.find((step) => step.name === 'Start service container: postgres');
+      expect(service?.with?.image).toMatch(/^public\.ecr\.aws\/docker\/library\/postgres:17@sha256:[a-f0-9]{64}$/u);
+      const versionCheck = job.steps.find((step) => step.name === 'Verify PostgreSQL 17')?.run ?? '';
+      expect(versionCheck).toContain("SHOW server_version_num");
+      expect(versionCheck).toContain('server_version_num < 170000 || server_version_num > 179999');
+    }
+  });
+
+  it('allows older PostgreSQL images only in the explicit persistent Compose exceptions', () => {
+    const exceptions: Record<string, string> = {
+      'app/docker-compose.yml': '16-bookworm',
+      'app/docker-compose.dev.yml': '16',
+    };
+    const scripts = readdirSync(join(app, 'scripts'), { recursive: true, encoding: 'utf8' })
+      .filter((file) => /\.(?:[cm]?[jt]s|sh)$/u.test(file) && !file.endsWith('.test.ts'))
+      .map((file) => `app/scripts/${file}`);
+    const compose = globSync(['**/*compose*.yml', '**/*compose*.yaml'], {
+      cwd: repo, exclude: ['**/node_modules/**', '**/.git/**'],
+    });
+    const images = [...scripts, ...compose].flatMap((file) =>
+      [...read(repo, file).matchAll(/(?:^|[\s"'`])((?:[a-zA-Z0-9._:-]+\/)*postgres:([a-zA-Z0-9_][a-zA-Z0-9_.-]*)(?:@sha256:[a-f0-9]{64})?)/gu)]
+        .map((match) => ({ file, image: match[1], version: match[2] })));
+    expect(images.length).toBeGreaterThan(0);
+    expect(images.filter(({ file }) => file.startsWith('app/scripts/')).length).toBeGreaterThan(0);
+    expect([...new Set(images.filter(({ version }) => version !== '17').map(({ file }) => file))].sort())
+      .toEqual(Object.keys(exceptions).sort());
+    for (const { file, image, version } of images) {
+      expect(version, `${file}: ${image}`).toBe(exceptions[file] ?? '17');
+    }
   });
 
   it('passes a version derived from full Git history to the production app build', () => {
@@ -356,6 +403,22 @@ describe('K3s release workflows', () => {
 });
 
 describe('K3s release artifacts', () => {
+  it('preserves journal order, defaults missing classes, skips extra declarations, and normalizes invalid classes', () => {
+    expect(migrationManifest({ entries: [
+      { idx: 0, tag: '0000_first' },
+      { idx: 1, tag: '0001_invalid' },
+      { idx: 2, tag: '0002_later' },
+    ] }, {
+      '0000_first.sql': { class: 'alone' },
+      '0001_invalid.sql': { class: 'unsafe' },
+      '9999_unused.sql': { class: 'window' },
+    })).toEqual([
+      { tag: '0000_first', class: 'alone' },
+      { tag: '0001_invalid', class: 'unknown-needs-review' },
+      { tag: '0002_later', class: 'unknown-needs-review' },
+    ]);
+  });
+
   it('strips file capabilities from the edge Caddy binary for drop-ALL containers', () => {
     const lines = read(deploy, 'edge.Dockerfile').trim().split('\n');
     expect(lines.at(-1)).toBe('RUN setcap -r /usr/bin/caddy');
@@ -713,7 +776,12 @@ describe('K3s release artifacts', () => {
     try {
       const output = join(temp, 'release');
       buildRelease(output, mode);
-      expect(JSON.parse(read(output, 'release.json'))).toEqual({ commit, sequence, appDigest, edgeDigest, edgeMode: mode });
+      const release = z.object({ migrations: z.array(z.object({ tag: z.string(), class: z.enum(['additive-safe', 'alone', 'window', 'unknown-needs-review']) })) }).passthrough().parse(JSON.parse(read(output, 'release.json')));
+      expect(release).toMatchObject({ commit, sequence, appDigest, edgeDigest, edgeMode: mode, backupDigest });
+      expect(release).not.toHaveProperty('releaseClass');
+      const journal = z.object({ entries: z.array(z.object({ tag: z.string() })) }).parse(JSON.parse(read(app, 'drizzle/meta/_journal.json')));
+      expect(release.migrations).toHaveLength(journal.entries.length);
+      expect(release.migrations.map(({ tag }) => tag)).toEqual(journal.entries.map(({ tag }) => tag));
       expect(existsSync(join(deploy, 'k8s/overlays/staging'))).toBe(true);
       expect(existsSync(join(output, 'k8s/overlays/staging'))).toBe(false);
 

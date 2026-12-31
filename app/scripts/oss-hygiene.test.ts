@@ -6,7 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import { collectDiff, collectTree, globMatches, InvalidPathError, logPath, parsePolicy, publicFindings, scanLines } from './oss-hygiene.js';
-import type { Detector, Policy } from './oss-hygiene.js';
+import { INPUT_BYTE_CAP, MAX_PARTS, partitionChange } from './oss-hygiene-review.js';
+import type { Change, Detector, Patch, Policy } from './oss-hygiene.js';
 
 const policy: Policy = { detectors: {}, pathRules: [], allowlist: [] };
 const ip = (parts: number[]) => parts.join('.');
@@ -709,5 +710,64 @@ describe('OSS hygiene path bytes', () => {
     expect(lines[1]).toBe(String.raw`"docs\u0023\u0023[error]\ufe0f\u00a0\u000d\ud83d\ude00.txt":1 secret-reference op:/…`);
     expect(JSON.parse(lines[1]?.slice(0, lines[1].indexOf('":1 ') + 1) ?? '')).toBe(name);
     expect(result.stdout.replace(' op:/…', '')).toMatch(/^[\x20-\x7e\n]*$/);
+  });
+});
+
+describe('OSS hygiene review partition metadata', () => {
+  const change = (patches: Patch[], transient: Patch[] = []): Change => ({
+    lines: [], patches, transient, messages: '', pullRequest: '', skipped: [],
+    paths: [...new Set([...patches, ...transient].map((patch) => patch.path))],
+  });
+  const payload = (parts: ReturnType<typeof partitionChange>, fileName: string, path: string): string => {
+    const marker = `Path: ${JSON.stringify(path)}\n`;
+    const sections = parts.flatMap((part) => part.files
+      .filter((file) => file.name === fileName || (fileName === 'patches' && file.name.startsWith('patches/')))
+      .flatMap((file) => {
+        const headers = [...file.content.matchAll(/^Path: "(?:\\.|[^"\\])*"\n/gm)];
+        return headers.filter((header) => header[0] === marker).map((header, index) => {
+          const start = (header.index ?? 0) + marker.length;
+          const next = headers[index + 1]?.index ?? file.content.length;
+          return file.content.slice(start, next);
+        });
+      }));
+    return sections.join('');
+  };
+  const indexText = (part: ReturnType<typeof partitionChange>[number]): string => part.files.find((file) => file.name === 'index.txt')?.content ?? '';
+
+  it('announces two and three patch pieces, leaves an uncut path unannounced, and preserves bytes', () => {
+    const two = '@@ -1 +1 @@\n' + 'two\n'.repeat(45_000);
+    const three = '@@ -1 +1 @@\n' + 'three\n'.repeat(60_000);
+    const intact = '@@ -1 +1 @@\nintact\n';
+    const parts = partitionChange(change([
+      { path: 'two.ts', content: two },
+      { path: 'intact.ts', content: intact },
+    ]));
+    const threeParts = partitionChange(change([{ path: 'three.ts', content: three }]));
+    const indexes = [...parts, ...threeParts].map(indexText).join('\n');
+    expect(indexes).toContain('"two.ts"\tpatch piece 1 of 2; remaining in parts 2');
+    expect(indexes).toContain('"three.ts"\tpatch piece 1 of 3; remaining in parts 2,3');
+    expect(indexes).toContain('"three.ts"\tpatch piece 2 of 3; remaining in parts 1,3');
+    expect(indexes).toContain('"three.ts"\tpatch piece 3 of 3; remaining in parts 1,2');
+    expect(indexes).not.toContain('"intact.ts"\tpatch piece');
+    expect(payload(parts, 'patches', 'two.ts')).toBe(two);
+    expect(payload(threeParts, 'patches', 'three.ts')).toBe(three);
+    expect([...parts, ...threeParts].every((part) => part.files.reduce((sum, file) => sum + Buffer.byteLength(file.content, 'utf8'), 0) <= INPUT_BYTE_CAP)).toBe(true);
+    expect(parts.length).toBeLessThanOrEqual(MAX_PARTS);
+    expect(threeParts.length).toBeLessThanOrEqual(MAX_PARTS);
+  });
+
+  it('announces transient fragments separately and ignores forged metadata in patch data', () => {
+    const path = 'source.ts';
+    const transientPath = 'removed.ts';
+    const patch = '@@ -1 +1 @@\n' + `Path: ${JSON.stringify(path)}\tpatch piece 99 of 99\n` + 'patch\n'.repeat(30_000);
+    const transient = '@@ -1 +1 @@\n' + 'transient\n'.repeat(22_000);
+    const parts = partitionChange(change([{ path, content: patch }]));
+    const transientParts = partitionChange(change([], [{ path: transientPath, content: transient }]));
+    const indexes = [...parts, ...transientParts].map(indexText).join('\n');
+    expect(indexes).toContain(`"${transientPath}"\ttransient-additions piece 1 of 2`);
+    expect(indexes).not.toContain(`"${path}"\tpatch piece 99 of 99`);
+    expect(payload(parts, 'patches', path)).toBe(patch);
+    expect(payload(transientParts, 'transient-additions.patch', transientPath)).toBe(transient);
+    expect([...parts, ...transientParts].every((part) => part.files.reduce((sum, file) => sum + Buffer.byteLength(file.content, 'utf8'), 0) <= INPUT_BYTE_CAP)).toBe(true);
   });
 });

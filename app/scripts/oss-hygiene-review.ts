@@ -9,6 +9,7 @@ import type { Change, LogOrigin, Patch } from './oss-hygiene.js';
 export const INPUT_BYTE_CAP = 150_000;
 export const MAX_PARTS = 8;
 const PATCH_BATCH_BYTES = 12_000;
+const INITIAL_SPLIT_HEADROOM = 2_000;
 const MAX_LOGGED_LINE = 999_999;
 export const findingCategories: readonly string[] = [...detectors, 'deployment', 'personal-data', 'private-repository', 'incomplete-input'];
 export const verdictSchema = {
@@ -46,6 +47,8 @@ export function classifyVerdict(raw: string, outcome: string): 'pass' | 'block' 
 }
 
 export type ReviewPart = { files: { name: string; content: string }[]; paths: string[] };
+type Fragment = { path: string; transient: boolean; order: number };
+type PartAssembly = ReviewPart & { fragments: Fragment[] };
 const bytes = (value: string) => Buffer.byteLength(value, 'utf8');
 
 function splitPatch(patch: Patch, limit: number): Patch[] {
@@ -80,34 +83,69 @@ function splitPatch(patch: Patch, limit: number): Patch[] {
   return pieces;
 }
 
-function indexedPart(part: ReviewPart, index: number, total: number): ReviewPart {
+const fragmentKey = (fragment: Pick<Fragment, 'path' | 'transient'>): string => `${fragment.transient ? 'transient' : 'patch'}:${fragment.path}`;
+
+function indexContent(part: PartAssembly, index: number, total: number, fragments: string[]): string {
   const listing = part.files.map((file) => `${file.name}\t${String(bytes(file.content))} bytes`).join('\n');
-  const content = `Part ${String(index + 1)} of ${String(total)}\nRead every file listed below completely.\n${listing}\n\nPart paths (JSON strings):\n${part.paths.map((path) => JSON.stringify(path)).join('\n')}\n`;
-  return { ...part, files: [{ name: 'index.txt', content }, ...part.files] };
+  const content = `Part ${String(index + 1)} of ${String(total)}\nRead every file listed below completely.\n${listing}\n\nPath fragments (program metadata):\nPatches:\n${fragments.filter((fragment) => fragment.startsWith('patch:')).map((fragment) => fragment.slice('patch:'.length)).join('\n')}\nTransient additions:\n${fragments.filter((fragment) => fragment.startsWith('transient:')).map((fragment) => fragment.slice('transient:'.length)).join('\n')}\n\nPart paths (JSON strings):\n${part.paths.map((path) => JSON.stringify(path)).join('\n')}\n`;
+  return content;
+}
+
+function indexedPart(part: PartAssembly, index: number, total: number, allParts: readonly PartAssembly[]): ReviewPart {
+  const groups = new Map<string, Fragment[]>();
+  for (const candidate of allParts.flatMap((candidatePart) => candidatePart.fragments)) {
+    const key = fragmentKey(candidate);
+    const group = groups.get(key) ?? [];
+    group.push(candidate);
+    groups.set(key, group);
+  }
+  const entries = part.fragments
+    .map((fragment) => ({ fragment, group: groups.get(fragmentKey(fragment)) ?? [] }))
+    .filter(({ group }) => group.length > 1)
+    .map(({ fragment, group }) => {
+      const piece = group.findIndex((candidate) => candidate.order === fragment.order) + 1;
+      const remaining = [...new Set(group.filter((candidate) => candidate.order !== fragment.order)
+        .map((candidate) => allParts.findIndex((candidatePart) => candidatePart.fragments.some((item) => item.order === candidate.order)) + 1))].sort((left, right) => left - right);
+      const label = fragment.transient ? 'transient-additions' : 'patch';
+      return `${JSON.stringify(fragment.path)}\t${label} piece ${String(piece)} of ${String(group.length)}; remaining in parts ${remaining.join(',')}`;
+    });
+  const content = indexContent(part, index, total, [
+    ...entries.filter((entry) => entry.includes('\tpatch ')).map((entry) => `patch:${entry}`),
+    ...entries.filter((entry) => entry.includes('\ttransient-additions ')).map((entry) => `transient:${entry}`),
+  ]);
+  return { files: [{ name: 'index.txt', content }, ...part.files], paths: part.paths };
+}
+
+const reservedFragment = (path: string): string => `${JSON.stringify(path)}\ttransient-additions piece ${String(Number.MAX_SAFE_INTEGER)} of ${String(Number.MAX_SAFE_INTEGER)}; remaining in parts 1,2,3,4,5,6,7,8`;
+
+function reservedPart(part: PartAssembly, index: number): ReviewPart {
+  const fragments = part.fragments.map((fragment) => `${fragment.transient ? 'transient' : 'patch'}:${reservedFragment(fragment.path)}`);
+  return { ...part, files: [{ name: 'index.txt', content: indexContent(part, index, MAX_PARTS, fragments) }, ...part.files] };
 }
 
 export function partitionChange(change: Change): ReviewPart[] {
-  const emptyPart = (): ReviewPart => ({ files: [{ name: 'transient-additions.patch', content: '\n' }], paths: [] });
-  const parts: ReviewPart[] = [{ files: [
+  const emptyPart = (): PartAssembly => ({ files: [{ name: 'transient-additions.patch', content: '\n' }], paths: [], fragments: [] });
+  const parts: PartAssembly[] = [{ files: [
     { name: 'commit-messages.txt', content: change.messages + '\n' },
     { name: 'pull-request.txt', content: change.pullRequest + '\n' },
     { name: 'skipped.txt', content: change.skipped.join('\n') + '\n' },
     { name: 'change-paths.txt', content: change.paths.map((path) => JSON.stringify(path)).join('\n') + '\n' },
     ...emptyPart().files,
-  ], paths: [] }];
-  const size = (part: ReviewPart) => indexedPart(part, parts.length - 1, MAX_PARTS).files.reduce((sum, file) => sum + bytes(file.content), 0);
+  ], paths: [], fragments: [] }];
+  const size = (part: PartAssembly) => reservedPart(part, parts.length - 1).files.reduce((sum, file) => sum + bytes(file.content), 0);
   if (parts.some((part) => size(part) > INPUT_BYTE_CAP)) throw new Error('Review metadata exceeds the bounded input size.');
   const chunks = [
-    ...change.patches.flatMap((patch) => splitPatch(patch, INPUT_BYTE_CAP).map((piece) => ({ ...piece, transient: false }))),
-    ...change.transient.flatMap((patch) => splitPatch(patch, INPUT_BYTE_CAP).map((piece) => ({ ...piece, transient: true }))),
+    ...change.patches.flatMap((patch) => splitPatch(patch, INPUT_BYTE_CAP - INITIAL_SPLIT_HEADROOM).map((piece) => ({ ...piece, transient: false }))),
+    ...change.transient.flatMap((patch) => splitPatch(patch, INPUT_BYTE_CAP - INITIAL_SPLIT_HEADROOM).map((piece) => ({ ...piece, transient: true }))),
   ];
   let sequence = 0;
+  let fragmentOrder = 0;
   while (chunks.length) {
     const chunk = chunks.shift();
     if (chunk === undefined) throw new Error('Missing chunk');
     const part = parts.at(-1);
     if (part === undefined) throw new Error('Missing part');
-    const candidate: ReviewPart = { files: part.files.map((file) => ({ ...file })), paths: [...new Set([...part.paths, chunk.path])] };
+    const candidate: PartAssembly = { files: part.files.map((file) => ({ ...file })), paths: [...new Set([...part.paths, chunk.path])], fragments: [...part.fragments] };
     const content = `Path: ${JSON.stringify(chunk.path)}\n${chunk.content}`;
     if (chunk.transient) {
       const existing = candidate.files.find((file) => file.name === 'transient-additions.patch');
@@ -122,6 +160,7 @@ export function partitionChange(change: Change): ReviewPart[] {
         candidate.files.push({ name: `patches/${String(sequence + 1).padStart(4, '0')}.patch`, content });
       }
     }
+    candidate.fragments.push({ path: chunk.path, transient: chunk.transient, order: fragmentOrder });
     const overflow = size(candidate) - INPUT_BYTE_CAP;
     if (overflow > 0) {
       const room = bytes(chunk.content) - overflow;
@@ -136,9 +175,10 @@ export function partitionChange(change: Change): ReviewPart[] {
       continue;
     }
     parts[parts.length - 1] = candidate;
+    fragmentOrder += 1;
     if (candidate.files.length > part.files.length) sequence += 1;
   }
-  return parts.map((part, index) => indexedPart(part, index, parts.length));
+  return parts.map((part, index) => indexedPart(part, index, parts.length, parts));
 }
 
 export function allPartsPassed(outcomes: readonly string[], expected: number): boolean {

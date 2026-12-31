@@ -33,7 +33,8 @@ const cases = [
       visual: { contents: 'read' },
       smoke: { contents: 'read', 'id-token': 'write' },
       e2e: { contents: 'read', 'id-token': 'write' },
-      'backup-image': { contents: 'read' },
+      'backup-image': { contents: 'read', 'id-token': 'write' },
+      'previous-release': { contents: 'read', 'id-token': 'write' },
       'dispatch-ci': { contents: 'read', actions: 'read' },
       'release-tag': { contents: 'write' },
     },
@@ -58,7 +59,10 @@ const cases = [
   {
     file: 'release-production.yml',
     defaults: {},
-    jobs: { publish: { contents: 'read', packages: 'write', 'id-token': 'write' } },
+    jobs: {
+      verify: { contents: 'read', actions: 'read' },
+      publish: { contents: 'read', actions: 'read', packages: 'write', 'id-token': 'write' },
+    },
   },
   {
     file: 'release-sdk.yml',

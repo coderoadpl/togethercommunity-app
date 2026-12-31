@@ -267,15 +267,17 @@ shipped parcel-locker order, the staff refund notice, product safety data, and a
 pending proposal written by the current server. It uses a fresh PostgreSQL
 database, fake payments and e-mail, and a temporary release checkout. It never
 runs the old migrator and does not test deployment readiness. The default is
-the newest release tag reachable from HEAD; use full Git history and tags.
-Set `PREVIOUS_RELEASE_TAG` explicitly when the deployed release tag is not in
-the branch history, and `PREVIOUS_RELEASE_CHECKOUT_ROOT` to place the checkout
-outside the system temporary directory. This script is not part of Vitest or CI.
+the newest semver release tag in the repository whose commit does not contain
+HEAD; use full Git history and tags.
+Set `PREVIOUS_RELEASE_TAG` explicitly when the deployed release is not the
+newest tag, and `PREVIOUS_RELEASE_CHECKOUT_ROOT` to place the checkout
+outside the system temporary directory. This script is not part of Vitest; the
+required `previous-release` CI job runs it against PostgreSQL 17.
 
 CI signs in to Amazon ECR Public when configured. Self-hosted installs and local
-runs pull anonymously, so the quickstart smoke probe, Caddyfile test, and browser
-suites still pull images one at a time and retry on throttling and transient
-network failures.
+runs pull anonymously, so the quickstart smoke probe, Caddyfile test, browser
+suites, `backup-image`, and `previous-release` still pull images one at a time
+and retry on throttling and transient network failures.
 
 [Migration release classes](docs/migration-release-classes.md) declare scheduling
 constraints for every SQL migration. The existing migration lint validates them;

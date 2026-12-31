@@ -66,7 +66,7 @@ function assert(condition: boolean, message: string): asserts condition {
 const startPostgres = async (): Promise<void> => {
   if (!managesPostgres) return;
   await run('docker', ['rm', '-f', verifyContainer]);
-  await pullImages(['public.ecr.aws/docker/library/postgres:16']);
+  await pullImages(['public.ecr.aws/docker/library/postgres:17']);
   const started = await run('docker', [
     'run',
     '--rm',
@@ -81,7 +81,7 @@ const startPostgres = async (): Promise<void> => {
     'POSTGRES_DB=together',
     '-p',
     `${verifyPort}:5432`,
-    'public.ecr.aws/docker/library/postgres:16',
+    'public.ecr.aws/docker/library/postgres:17',
   ]);
   assert(
     started.code === 0,

@@ -4229,9 +4229,9 @@ it('offers smoke evidence for the partial transition and its cumulative advance,
     expect(await adjust(id, amount)).toEqual(ok({ processed: true }));
   }
   expect(recordAppliedEvent.mock.calls).toEqual([
-    [tenantA.id, 'cs-test', expect.objectContaining({ eventId: 'evt-first', refundedAmountCents: 100 }), undefined],
-    [tenantA.id, 'cs-test', expect.objectContaining({ eventId: 'evt-advance', refundedAmountCents: 300 }), { orderId: 'test-order', status: 'partially_refunded' }],
-    [tenantA.id, 'cs-test', expect.objectContaining({ eventId: 'evt-full', refundedAmountCents: 4900 }), undefined],
+    [tenantA.id, 'cs-test', expect.objectContaining({ eventId: 'evt-first', refundedAmountCents: 100 }), undefined, undefined],
+    [tenantA.id, 'cs-test', expect.objectContaining({ eventId: 'evt-advance', refundedAmountCents: 300 }), { orderId: 'test-order', status: 'partially_refunded' }, undefined],
+    [tenantA.id, 'cs-test', expect.objectContaining({ eventId: 'evt-full', refundedAmountCents: 4900 }), undefined, undefined],
   ]);
 });
 

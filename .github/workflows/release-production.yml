@@ -14,18 +14,55 @@ on:
 
 permissions: {}
 
+env:
+  REQUIRED_CI_WORKFLOWS: '[".github/workflows/ci.yml"]'
+
 concurrency:
   group: k3s-production-release
   cancel-in-progress: false
 
 jobs:
+  verify:
+    if: github.repository == 'coderoadpl/togethercommunity-app' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      verified_sha: ${{ steps.verify.outputs.verified_sha }}
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.2'
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
+        timeout-minutes: 10
+        with:
+          package_json_file: app/package.json
+      - run: pnpm install --frozen-lockfile
+        working-directory: app
+        timeout-minutes: 10
+      - name: Verify required CI workflows for the exact release commit
+        id: verify
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: pnpm exec tsx scripts/verify-release-checks.ts
+        working-directory: app
+
   publish:
+    needs: [verify]
     if: github.repository == 'coderoadpl/togethercommunity-app' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: k3s-release-signing
     timeout-minutes: 45
     permissions:
       contents: read
+      actions: read
       packages: write
       id-token: write
     env:
@@ -38,6 +75,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -74,9 +112,19 @@ jobs:
           APP_VERSION: ${{ steps.version.outputs.version }}
           GHCR_TOKEN: ${{ github.token }}
           EDGE_MODE: ${{ inputs.edge_mode }}
+          VERIFIED_SHA: ${{ needs.verify.outputs.verified_sha }}
         run: |
           set -euo pipefail
+          assert_verified_commit() {
+            checked_out_sha="$(git rev-parse HEAD)"
+            if [ "$checked_out_sha" != "$GITHUB_SHA" ] || [ "$checked_out_sha" != "$VERIFIED_SHA" ]; then
+              echo "::error::Checkout $checked_out_sha does not match verified commit $VERIFIED_SHA (workflow SHA $GITHUB_SHA)."
+              exit 1
+            fi
+          }
+          assert_verified_commit
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          ci_token="$GHCR_TOKEN"
           unset GHCR_TOKEN
           tag="release-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-${GITHUB_SHA}"
           docker buildx build --file app/Dockerfile --platform linux/amd64 --push \
@@ -93,9 +141,28 @@ jobs:
           edge=$(jq -er "$digest_filter" "$RUNNER_TEMP/edge.json")
           backup=$(jq -er "$digest_filter" "$RUNNER_TEMP/backup.json")
           release="$RUNNER_TEMP/together-release"
-          node deploy/build-release.mjs "$release" "$app" "$edge" "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" "$EDGE_MODE"
+          node deploy/build-release.mjs "$release" "$app" "$edge" "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" "$EDGE_MODE" "$backup"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint node "$APP_IMAGE@$app" --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            if (process.env.APP_COMMIT_SHA !== process.argv[1]) throw new Error("Image commit differs from release commit");
+            process.stdout.write(JSON.stringify({
+              journal: JSON.parse(readFileSync("/app/drizzle/meta/_journal.json", "utf8")),
+              declarations: JSON.parse(readFileSync("/app/drizzle/release-classes.json", "utf8")),
+            }));
+          ' "$GITHUB_SHA" > "$RUNNER_TEMP/release-image-migrations.json"
+          node --input-type=module -e '
+            import { deepStrictEqual } from "node:assert";
+            import { readFileSync } from "node:fs";
+            import { migrationManifest } from "./deploy/build-release.mjs";
+            const release = JSON.parse(readFileSync(process.argv[1], "utf8"));
+            const image = JSON.parse(readFileSync(process.argv[2], "utf8"));
+            deepStrictEqual(release.migrations, migrationManifest(image.journal, image.declarations));
+          ' "$release/release.json" "$RUNNER_TEMP/release-image-migrations.json"
           kubectl kustomize "$release/flux" >/dev/null
           kubectl kustomize "$release/k8s/overlays/prod" >/dev/null
+          assert_verified_commit
+          GH_TOKEN="$ci_token" bash app/scripts/verify-release-ci.sh
           cosign sign --yes "$APP_IMAGE@$app"
           cosign sign --yes "$EDGE_IMAGE@$edge"
           cosign sign --yes "$BACKUP_IMAGE@$backup"

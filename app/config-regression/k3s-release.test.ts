@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -9,6 +9,8 @@ import { z } from 'zod';
 
 import { DOMAIN_ROUTING_CHECK_PATH } from '../core/domain/domain-routing-challenge.js';
 import { generateCaddyRoutes } from '../scripts/generate-caddy-routes.js';
+import { verifyRelease } from '../scripts/verify-release-checks.js';
+import { migrationManifest } from '../../deploy/build-release.mjs';
 
 const app = join(import.meta.dirname, '..');
 
@@ -66,6 +68,7 @@ const repo = join(app, '..');
 const deploy = join(repo, 'deploy');
 const appDigest = `sha256:${'a'.repeat(64)}`;
 const edgeDigest = `sha256:${'b'.repeat(64)}`;
+const backupDigest = `sha256:${'d'.repeat(64)}`;
 const commit = 'c'.repeat(40);
 const sequence = '42';
 const releaseConfig = [{ kind: 'ConfigMap', name: 'together-release' }];
@@ -145,7 +148,7 @@ const rollbackWorkflowSchema = z.object({
 });
 
 const buildRelease = (output: string, mode: string) => execFileSync(process.execPath, [
-  join(deploy, 'build-release.mjs'), output, appDigest, edgeDigest, commit, sequence, mode,
+  join(deploy, 'build-release.mjs'), output, appDigest, edgeDigest, commit, sequence, mode, backupDigest,
 ]);
 
 const caddyAdaptRun = () => {
@@ -205,6 +208,51 @@ describe('K3s release workflows', () => {
     expect(workflowTriggersSchema.parse(parse(smoke)).on).not.toContain('workflow_run');
     expect(smoke).not.toContain('release-production');
     expect(smoke).not.toContain('rollback-production');
+  });
+
+  it('verifies PostgreSQL 17 for migration services and records the self-host Compose exception', () => {
+    const ci = z.object({ jobs: z.record(workflowJobSchema) }).parse(parse(read(repo, '.github/workflows/ci.yml')));
+    const postgresJobs = Object.entries(ci.jobs).filter(([, job]) => job.steps.some((step) => step.name === 'Start service container: postgres'));
+    expect(postgresJobs.map(([name]) => name).sort()).toEqual(['check', 'e2e', 'previous-release', 'smoke']);
+    const quickstart = ci.jobs['smoke']?.steps.find((step) => step.run === 'pnpm run quickstart:probe');
+    expect(quickstart).toBeDefined();
+    const compose = z.object({ services: z.object({ postgres: z.object({ image: z.string() }) }) })
+      .parse(parse(read(app, 'docker-compose.yml')));
+    expect(compose.services.postgres.image).toMatch(/^public\.ecr\.aws\/docker\/library\/postgres:16-bookworm@sha256:[a-f0-9]{64}$/u);
+    const probe = read(app, 'scripts/quickstart-probe.ts');
+    expect(probe).toContain("['up', '-d']");
+    expect(read(app, 'docker-entrypoint.sh')).toContain('migrate');
+    expect(read(app, 'docs/migration-release-classes.md')).toContain('The self-host quickstart probe is an explicit exception');
+    for (const [, job] of postgresJobs) {
+      const service = job.steps.find((step) => step.name === 'Start service container: postgres');
+      expect(service?.with?.image).toMatch(/^public\.ecr\.aws\/docker\/library\/postgres:17@sha256:[a-f0-9]{64}$/u);
+      const versionCheck = job.steps.find((step) => step.name === 'Verify PostgreSQL 17')?.run ?? '';
+      expect(versionCheck).toContain("SHOW server_version_num");
+      expect(versionCheck).toContain('server_version_num < 170000 || server_version_num > 179999');
+    }
+  });
+
+  it('allows older PostgreSQL images only in the explicit persistent Compose exceptions', () => {
+    const exceptions: Record<string, string> = {
+      'app/docker-compose.yml': '16-bookworm',
+      'app/docker-compose.dev.yml': '16',
+    };
+    const scripts = readdirSync(join(app, 'scripts'), { recursive: true, encoding: 'utf8' })
+      .filter((file) => /\.(?:[cm]?[jt]s|sh)$/u.test(file) && !file.endsWith('.test.ts'))
+      .map((file) => `app/scripts/${file}`);
+    const compose = globSync(['**/*compose*.yml', '**/*compose*.yaml'], {
+      cwd: repo, exclude: ['**/node_modules/**', '**/.git/**'],
+    });
+    const images = [...scripts, ...compose].flatMap((file) =>
+      [...read(repo, file).matchAll(/(?:^|[\s"'`])((?:[a-zA-Z0-9._:-]+\/)*postgres:([a-zA-Z0-9_][a-zA-Z0-9_.-]*)(?:@sha256:[a-f0-9]{64})?)/gu)]
+        .map((match) => ({ file, image: match[1], version: match[2] })));
+    expect(images.length).toBeGreaterThan(0);
+    expect(images.filter(({ file }) => file.startsWith('app/scripts/')).length).toBeGreaterThan(0);
+    expect([...new Set(images.filter(({ version }) => version !== '17').map(({ file }) => file))].sort())
+      .toEqual(Object.keys(exceptions).sort());
+    for (const { file, image, version } of images) {
+      expect(version, `${file}: ${image}`).toBe(exceptions[file] ?? '17');
+    }
   });
 
   it('passes a version derived from full Git history to the production app build', () => {
@@ -355,6 +403,22 @@ describe('K3s release workflows', () => {
 });
 
 describe('K3s release artifacts', () => {
+  it('preserves journal order, defaults missing classes, skips extra declarations, and normalizes invalid classes', () => {
+    expect(migrationManifest({ entries: [
+      { idx: 0, tag: '0000_first' },
+      { idx: 1, tag: '0001_invalid' },
+      { idx: 2, tag: '0002_later' },
+    ] }, {
+      '0000_first.sql': { class: 'alone' },
+      '0001_invalid.sql': { class: 'unsafe' },
+      '9999_unused.sql': { class: 'window' },
+    })).toEqual([
+      { tag: '0000_first', class: 'alone' },
+      { tag: '0001_invalid', class: 'unknown-needs-review' },
+      { tag: '0002_later', class: 'unknown-needs-review' },
+    ]);
+  });
+
   it('strips file capabilities from the edge Caddy binary for drop-ALL containers', () => {
     const lines = read(deploy, 'edge.Dockerfile').trim().split('\n');
     expect(lines.at(-1)).toBe('RUN setcap -r /usr/bin/caddy');
@@ -712,7 +776,12 @@ describe('K3s release artifacts', () => {
     try {
       const output = join(temp, 'release');
       buildRelease(output, mode);
-      expect(JSON.parse(read(output, 'release.json'))).toEqual({ commit, sequence, appDigest, edgeDigest, edgeMode: mode });
+      const release = z.object({ migrations: z.array(z.object({ tag: z.string(), class: z.enum(['additive-safe', 'alone', 'window', 'unknown-needs-review']) })) }).passthrough().parse(JSON.parse(read(output, 'release.json')));
+      expect(release).toMatchObject({ commit, sequence, appDigest, edgeDigest, edgeMode: mode, backupDigest });
+      expect(release).not.toHaveProperty('releaseClass');
+      const journal = z.object({ entries: z.array(z.object({ tag: z.string() })) }).parse(JSON.parse(read(app, 'drizzle/meta/_journal.json')));
+      expect(release.migrations).toHaveLength(journal.entries.length);
+      expect(release.migrations.map(({ tag }) => tag)).toEqual(journal.entries.map(({ tag }) => tag));
       expect(existsSync(join(deploy, 'k8s/overlays/staging'))).toBe(true);
       expect(existsSync(join(output, 'k8s/overlays/staging'))).toBe(false);
 
@@ -780,5 +849,148 @@ describe('K3s release artifacts', () => {
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
+  });
+});
+
+describe('release verification workflow', () => {
+  const sha = 'a'.repeat(40);
+  const otherSha = 'b'.repeat(40);
+
+  it('gates signing and approval on verification and pins both checkouts to the same SHA', () => {
+    const workflow = z.object({
+      env: z.record(z.string()),
+      jobs: z.record(z.object({
+        if: z.string(),
+        env: z.record(z.string()).optional(),
+        needs: z.array(z.string()).optional(),
+        environment: z.string().optional(),
+        permissions: z.record(z.string()),
+        outputs: z.record(z.string()).optional(),
+        steps: z.array(z.object({
+          uses: z.string().optional(),
+          with: z.record(z.unknown()).optional(),
+          run: z.string().optional(),
+          env: z.record(z.string()).optional(),
+        }).passthrough()),
+      }).passthrough()),
+    }).parse(parse(readFileSync(join(repo, '.github/workflows/release-production.yml'), 'utf8')));
+    const verify = workflow.jobs['verify'];
+    const publish = workflow.jobs['publish'];
+    expect(verify?.environment).toBeUndefined();
+    expect(verify?.permissions).toEqual({ contents: 'read', actions: 'read' });
+    expect(publish?.permissions).toEqual({ contents: 'read', actions: 'read', packages: 'write', 'id-token': 'write' });
+    expect(publish?.needs).toEqual(['verify']);
+    expect(publish?.environment).toBe('k3s-release-signing');
+    expect(verify?.outputs?.['verified_sha']).toBe('${{ steps.verify.outputs.verified_sha }}');
+    expect(JSON.parse(workflow.env['REQUIRED_CI_WORKFLOWS'] ?? 'null')).toEqual(['.github/workflows/ci.yml']);
+    expect(publish?.steps.some(({ run: command }) => /(?:pnpm install|npm install|npm ci)/.test(command ?? ''))).toBe(false);
+    for (const target of [verify, publish]) {
+      expect(target?.if).toBe("github.repository == 'coderoadpl/togethercommunity-app' && github.ref == 'refs/heads/main'");
+      const checkout = target?.steps.find(({ uses }) => uses?.startsWith('actions/checkout@'));
+      expect(checkout?.with?.['ref']).toBe('${{ github.sha }}');
+    }
+    expect(workflow.env['GH_TOKEN']).toBeUndefined();
+    expect(publish?.env?.['GH_TOKEN']).toBeUndefined();
+    for (const step of publish?.steps ?? []) expect(step.env?.['GH_TOKEN']).toBeUndefined();
+    const signing = publish?.steps.find(({ run: command }) => command?.includes('cosign sign'))?.run ?? '';
+    expect(signing).toContain('assert_verified_commit\nGH_TOKEN="$ci_token" bash app/scripts/verify-release-ci.sh\ncosign sign');
+    expect(signing.split('\n').filter((line) => line.includes('GH_TOKEN')))
+      .toEqual(['GH_TOKEN="$ci_token" bash app/scripts/verify-release-ci.sh']);
+    expect(signing).not.toMatch(/\$\{\{[^}]*token[^}]*\}\}/i);
+    expect(signing.split('\n').filter((line) => line.includes('ci_token'))).toEqual([
+      'ci_token="$GHCR_TOKEN"', 'GH_TOKEN="$ci_token" bash app/scripts/verify-release-ci.sh',
+    ]);
+    expect(signing).toContain('ci_token="$GHCR_TOKEN"\nunset GHCR_TOKEN\n');
+    expect(signing.indexOf('unset GHCR_TOKEN\n')).toBeLessThan(signing.indexOf('docker buildx build'));
+
+    expect(signing.match(/^assert_verified_commit$/gm)).toHaveLength(2);
+  });
+
+  it.each([
+    { status: 'completed', conclusion: 'failure', run_attempt: 1, expected: 1 },
+    { status: 'in_progress', conclusion: null, run_attempt: 1, expected: 1 },
+    { status: 'completed', conclusion: 'cancelled', run_attempt: 1, expected: 1 },
+    { status: 'completed', conclusion: 'success', run_attempt: 1, expected: 0 },
+    { status: 'completed', conclusion: 'success', run_attempt: 2, expected: 1 },
+  ])('rechecks changed CI before any signature: %o', async ({ status, conclusion, run_attempt, expected }) => {
+    const workflow = z.object({ env: z.record(z.string()), jobs: z.object({ publish: z.object({
+      steps: z.array(z.object({ run: z.string().optional() })),
+    }) }) }).parse(parse(readFileSync(join(repo, '.github/workflows/release-production.yml'), 'utf8')));
+    const signing = workflow.jobs.publish.steps.find(({ run: command }) => command?.includes('cosign sign'))?.run ?? '';
+    const initialEnd = signing.indexOf('assert_verified_commit\n') + 'assert_verified_commit\n'.length;
+    const captureStart = signing.indexOf('ci_token="$GHCR_TOKEN"\n');
+    const captureEnd = signing.indexOf('unset GHCR_TOKEN\n', captureStart) + 'unset GHCR_TOKEN\n'.length;
+    expect(captureStart).toBeGreaterThan(initialEnd);
+    const firstSignature = signing.indexOf('cosign sign');
+    const recheckStart = signing.lastIndexOf('assert_verified_commit\n', firstSignature);
+    const signatureEnd = signing.indexOf('\n', firstSignature);
+    expect(recheckStart).toBeGreaterThan(initialEnd);
+    const directory = mkdtempSync(join(tmpdir(), 'release-signing-ci-'));
+    try {
+      const bin = join(directory, 'bin');
+      mkdirSync(bin);
+      const pages = join(directory, 'pages.json');
+      const query = join(directory, 'query.txt');
+      const marker = join(directory, 'signature');
+      const greenRun = {
+        id: 100, path: '.github/workflows/ci.yml', event: 'push', head_branch: 'main', head_sha: sha,
+        run_attempt: 1, status: 'completed', conclusion: 'success',
+      };
+      const verificationEnv = {
+        GITHUB_SHA: sha, GITHUB_REPOSITORY: 'owner/repo', GITHUB_TOKEN: 'test-token',
+        REQUIRED_CI_WORKFLOWS: workflow.env['REQUIRED_CI_WORKFLOWS'],
+      };
+      await expect(verifyRelease(verificationEnv, async () => Response.json({ workflow_runs: [greenRun] }))).resolves.toBe(sha);
+      writeFileSync(pages, JSON.stringify({ workflow_runs: [{ ...greenRun, run_attempt, status, conclusion }] }));
+      writeFileSync(join(bin, 'curl'), [
+        '#!/bin/sh', 'set -eu', String.raw`printf '%s\n' "$@" >> "$CI_QUERY"`,
+        'while [ "$#" -gt 0 ]; do',
+        '  case "$1" in --output) cp "$CI_RUN_PAGES" "$2"; shift 2 ;; *) shift ;; esac',
+        'done', 'printf 200', '',
+      ].join('\n'));
+      chmodSync(join(bin, 'curl'), 0o755);
+      const result = spawnSync('bash', ['--noprofile', '--norc', '-c', [
+        `git() { printf '%s\\n' "$GITHUB_SHA"; }`,
+        "cosign() { bash -c '[ -z \"${GH_TOKEN+x}\" ] && [ -z \"${ci_token+x}\" ] && [ -z \"${GHCR_TOKEN+x}\" ]'; printf signed > \"$SIGNATURE_MARKER\"; }",
+        signing.slice(0, initialEnd), signing.slice(captureStart, captureEnd),
+        "bash -c '[ -z \"${GH_TOKEN+x}\" ] && [ -z \"${ci_token+x}\" ] && [ -z \"${GHCR_TOKEN+x}\" ]'",
+        signing.slice(recheckStart, signatureEnd),
+      ].join('\n')], {
+        cwd: repo, encoding: 'utf8', env: {
+          ...process.env, ...verificationEnv, GH_TOKEN: undefined, GITHUB_TOKEN: undefined, GHCR_TOKEN: 'test-token', VERIFIED_SHA: sha,
+          PATH: `${bin}:${process.env['PATH'] ?? ''}`, RUNNER_TEMP: directory,
+          CI_RUN_PAGES: pages, CI_QUERY: query, SIGNATURE_MARKER: marker,
+          APP_IMAGE: 'synthetic-image', app: `sha256:${'a'.repeat(64)}`,
+        },
+      });
+      expect(result.status, result.stderr).toBe(expected);
+      expect(existsSync(marker)).toBe(expected === 0);
+      expect(readFileSync(query, 'utf8')).toContain(`head_sha=${sha}&event=push`);
+      if (expected !== 0) expect(result.stderr).toContain(sha);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { checkout: sha, verified: sha, workflow: sha, expected: 0 },
+    { checkout: otherSha, verified: sha, workflow: sha, expected: 1 },
+    { checkout: sha, verified: otherSha, workflow: sha, expected: 1 },
+    { checkout: sha, verified: sha, workflow: otherSha, expected: 1 },
+    { checkout: sha, verified: '', workflow: sha, expected: 1 },
+  ])('checks the actual signing guard against mismatched revisions: %o', ({ checkout, verified, workflow, expected }) => {
+    const parsed = z.object({ jobs: z.object({ publish: z.object({ steps: z.array(z.object({
+      run: z.string().optional(),
+    })) }) }) }).parse(parse(readFileSync(join(repo, '.github/workflows/release-production.yml'), 'utf8')));
+    const signing = parsed.jobs.publish.steps.find(({ run: command }) => command?.includes('cosign sign'))?.run ?? '';
+    const firstAssertion = signing.indexOf('assert_verified_commit\n');
+    expect(firstAssertion).toBeGreaterThan(0);
+    const guard = signing.slice(0, firstAssertion + 'assert_verified_commit\n'.length);
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-c', `git() { printf '%s\\n' "$CHECKOUT_SHA"; }\n${guard}`], {
+      encoding: 'utf8',
+      env: { ...process.env, CHECKOUT_SHA: checkout, VERIFIED_SHA: verified, GITHUB_SHA: workflow },
+    });
+    expect(result.status, result.stderr).toBe(expected);
+    if (expected !== 0) expect(result.stdout).toContain(`does not match verified commit ${verified}`);
   });
 });

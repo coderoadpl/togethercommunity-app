@@ -8,8 +8,59 @@ text detector. It also runs through `pnpm run migration-lint`, inside the existi
 **A declared class is NOT a proof and NOT an authorisation.** This is validation
 and documentation only: the declaration does not approve execution, prove
 old-application compatibility, or measure locks, duration, or production data.
-The migration runner, transaction handling, release process, and deployment
-configuration do not consume these declarations and remain unchanged.
+The migration runner and transaction handling do not consume these declarations.
+The signed production release manifest records them for downstream deployment
+planning; the application repository does not calculate an overall release class.
+
+## Signed release manifest
+
+`deploy/build-release.mjs` preserves the `commit`, `sequence`, `appDigest`,
+`edgeDigest`, and `edgeMode` fields in `release.json`. It adds the required
+`backupDigest` (`sha256:` followed by 64 lowercase hexadecimal digits, excluding
+the zero placeholder) and `migrations`. Future format changes must be additive.
+Each migration contains only its journal `tag` (without `.sql`) and `class`.
+The manifest includes the entire journal in its array order, rather than the
+set difference from another release. A nonempty journal must have distinct tags
+and each `idx` must equal its array position; malformed journals stop the build. Extra declarations without journal entries
+are omitted. Missing declarations and invalid class values both become
+`unknown-needs-review`: a package for a planned maintenance window can still
+be signed without passing through an unrecognized classification string.
+The separate migration release lint continues to reject missing or invalid
+class declarations in pull requests.
+
+The production workflow builds the app and manifest from the same checkout.
+Before signing, it runs Node without network access, capabilities, privilege
+escalation, or a writable root filesystem in the app image addressed by its
+published digest. It checks that the baked `APP_COMMIT_SHA` equals `GITHUB_SHA`
+and reads both the journal and release class declarations from `/app/drizzle`.
+It compares the complete ordered tag–class pairs against the manifest, using
+the same normalization rules for missing or invalid classes and never sorting
+either side. This proves that
+the package covers the same journal as that exact image; its count also equals
+that image's `/api/health` `expectedMigrations`, which uses the journal length.
+It does not prove that a database has applied those migrations or that the old
+application is compatible with the new schema.
+
+The primary CI migration services (`check`, `smoke`, and every `e2e` matrix
+entry) use a pinned PostgreSQL 17 image. After the service container becomes healthy and before
+migrations, each job queries `SHOW server_version_num` using `psql` inside that
+container and fails unless the value is within 170000–179999.
+The `check` job sets `MIGRATION_TEST_PG_CONTAINER=postgres` so migration dump
+and restore tests use that container's PostgreSQL tools instead of the runner's
+possibly older clients. Temporary databases for local PoC, subscription, and
+marketing E2E scripts also use PostgreSQL 17.
+The required `previous-release` CI job checks out the complete Git history and release tags,
+migrates a fresh PostgreSQL 17 database with the current code, then installs and runs
+the newest `vX.Y.Z` release in the repository whose commit does not contain the
+current HEAD against that schema. It fails clearly when no release tag is available,
+and labels checkout or server failures with the selected tag.
+
+The self-host quickstart probe is an explicit exception: the `smoke` job also
+runs `quickstart:probe`, which starts `docker-compose.yml` and applies migrations
+using its pinned PostgreSQL 16 image. That probe tests the supported self-host
+configuration; it does not use or inherit the primary service's version check.
+Both that Compose file and `docker-compose.dev.yml` keep their existing major
+versions because their persistent volumes require a separate upgrade decision.
 
 ## Classes
 

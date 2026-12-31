@@ -965,6 +965,98 @@ printf '%s' "$COMPARISON"
     expect(attempted.outputs).toEqual({ attempted: 'true' });
   });
 
+  const reseedAnswering = (answer: string, curlExit = 0) => {
+    const stubs = mkdtempSync(join(tmpdir(), 'prod-smoke-reseed-'));
+    try {
+      writeFileSync(join(stubs, 'curl'), '#!/bin/sh\nprintf \'%s\' "$ANSWER"\nexit "$CURL_EXIT"\n', { mode: 0o755 });
+      return executeStep('Reseed the smoke tenant', {
+        PATH: `${stubs}:/usr/bin:${process.env.PATH ?? ''}`,
+        BASE_URL: TENANT_HOST,
+        TENANT_BASE_URL: TENANT_HOST,
+        OPERATOR_SECRET: 'operator-secret',
+        PRODUCTION: 'true',
+        SMOKE_TENANT: SMOKE_TENANT_SLUG,
+        ANSWER: answer,
+        CURL_EXIT: String(curlExit),
+      });
+    } finally {
+      rmSync(stubs, { recursive: true, force: true });
+    }
+  };
+  const reseedAnswer = (testPayments: unknown) => JSON.stringify({ ok: true, data: { tenantId: 'private-detail', testPayments } });
+  const testPaymentsSummary = (outputs: Record<string, string>) => executeStep('Summarize the smoke checks', {
+    BASE_URL: TENANT_HOST, PRODUCTION: 'true', FAILING: '', RESEED_OUTCOME: 'success', DELIVERY: 'cluster',
+    EXPECTED_SHA: DEPLOYED_SHA, SUPERSEDED: '',
+    RESEED_ATTEMPTED: outputs['attempted'] ?? '', TEST_PAYMENTS: outputs['test_payments'] ?? '',
+  }).summary.split('\n').filter((line) => line.includes('test payments'));
+
+  it('reports test payments as set up only when the reseed says configured', () => {
+    const configured = reseedAnswering(reseedAnswer('configured'));
+    expect(configured).toMatchObject({
+      status: 0, log: 'testPayments: configured\n', outputs: { attempted: 'true', test_payments: 'configured' },
+    });
+    expect(testPaymentsSummary(configured.outputs)).toEqual(['- [ok] test payments — configured']);
+  });
+
+  it.each(['not-configured', 'failed'])('keeps the reseed green but warns when test payments are %s', (status) => {
+    const result = reseedAnswering(reseedAnswer(status));
+    expect(result).toMatchObject({
+      status: 0,
+      log: `::warning::testPayments: ${status}; the smoke tenant is reseeded, but test payments are NOT set up\n`,
+      outputs: { attempted: 'true', test_payments: status },
+    });
+    expect(testPaymentsSummary(result.outputs)).toEqual([`- [NOT set up] test payments — ${status}`]);
+  });
+
+  it.each([
+    { name: 'an empty body', answer: '' },
+    { name: 'a missing field', answer: JSON.stringify({ ok: true, data: { tenantId: 'private-detail' } }) },
+    { name: 'no data', answer: JSON.stringify({ ok: true }) },
+    { name: 'null', answer: reseedAnswer(null) },
+    { name: 'an unknown value', answer: reseedAnswer('private-detail') },
+    { name: 'a workflow command', answer: reseedAnswer('configured\n::set-output name=x::private-detail') },
+    { name: 'a trailing newline', answer: reseedAnswer('configured\n') },
+    { name: 'another type', answer: reseedAnswer(['configured']) },
+    { name: 'two answers', answer: reseedAnswer('configured') + reseedAnswer('configured') },
+    { name: 'configured followed by an empty document', answer: `${reseedAnswer('configured')}\n{}` },
+    { name: 'configured followed by an unknown status', answer: `${reseedAnswer('configured')}\n${reseedAnswer('unknown')}` },
+    { name: 'an HTML page', answer: '<html>private-detail</html>' },
+    { name: 'a cut answer', answer: reseedAnswer('configured').slice(0, -1) },
+  ])('fails the reseed step with one fixed message on $name', ({ answer }) => {
+    const result = reseedAnswering(answer);
+    expect(result).toMatchObject({
+      status: 1,
+      log: '::error::testPayments: unreadable; the reseed answer carries no known testPayments value\n',
+      outputs: { attempted: 'true' },
+    });
+    expect(result.outputs).not.toHaveProperty('test_payments');
+    expect(testPaymentsSummary(result.outputs)).toEqual(['- [UNKNOWN] test payments — the reseed gave no readable answer']);
+  });
+
+  it.each([22, 28, 6])('preserves curl exit %i without printing the reseed body', (curlExit) => {
+    const refused = reseedAnswering(reseedAnswer('configured'), curlExit);
+    expect(refused).toMatchObject({ status: curlExit, log: '', outputs: { attempted: 'true' } });
+    expect(refused.outputs).not.toHaveProperty('test_payments');
+  });
+
+  it('does not claim the reseed was absent after an unconfirmed response', () => {
+    const result = executeStep('Summarize the smoke checks', {
+      BASE_URL: TENANT_HOST, PRODUCTION: 'true', FAILING: 'reseed', RESEED_OUTCOME: 'failure',
+      DELIVERY: 'cluster', EXPECTED_SHA: DEPLOYED_SHA, SUPERSEDED: '', RESEED_ATTEMPTED: 'true',
+    });
+    expect(result.summary).toContain('- [failed] reseed — the reseed result was NOT CONFIRMED before the checks');
+    expect(result.summary).not.toContain('was not reseeded');
+    expect(result.summary).toContain('- [UNKNOWN] test payments');
+  });
+
+  it('feeds the summary from the reseed step and says nothing about a reseed that was not sent', () => {
+    expect(step('Summarize the smoke checks').env).toMatchObject({
+      RESEED_ATTEMPTED: '${{ steps.reseed.outputs.attempted }}',
+      TEST_PAYMENTS: '${{ steps.reseed.outputs.test_payments }}',
+    });
+    expect(testPaymentsSummary({})).toEqual([]);
+  });
+
   it('lets an alias with no commit to compare through without marking it compared', () => {
     expect(runStep('Wait for the deployment to serve the expected commit', {
       BASE_URL: TENANT_HOST,

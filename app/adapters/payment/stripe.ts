@@ -223,6 +223,7 @@ export const stripeCheckoutSessionParams = (
     }),
     ...(input.salesLinkId === undefined ? {} : { salesLinkId: input.salesLinkId }),
     ...(input.checkoutSnapshotId === undefined ? {} : { checkoutSnapshotId: input.checkoutSnapshotId }),
+    ...(input.purchaseSmokeReference === undefined ? {} : { purchaseSmokeReference: input.purchaseSmokeReference }),
     ...productMetadata,
     tenantId: input.tenantId,
     productId: input.productId,

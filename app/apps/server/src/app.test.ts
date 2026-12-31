@@ -607,6 +607,7 @@ const deps = (input: {
     changeProposalTransaction: createChangeProposalTransactionFake(emptyCatalogState(), changeProposalStore),
     quarantinedImages: createQuarantinedImagesFake(emptyCatalogState(), changeProposalStore).repository,
     purchaseSmoke: {
+      hasRetainingCourseOrder: async () => false,
       hasCheckout: async () => false,
       recordAppliedEvent: async () => undefined,
       findRun: async () => null,

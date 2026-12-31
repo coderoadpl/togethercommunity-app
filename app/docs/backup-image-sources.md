@@ -60,9 +60,13 @@ in #722 is separate; an absence of full PR CI is not evidence that these
 checks passed.
 
 The `backup-image` CI job (`pnpm run backup:image:check`) pulls the
-digest-pinned base images anonymously from Amazon ECR Public and Docker Hub on
-every run, with no image cache and no registry sign-in, so each run resolves
-and verifies the same digests again. When a build fails only because a step
+digest-pinned base images from Amazon ECR Public and Docker Hub on every run,
+with no image cache, so each run resolves and verifies the same digests again.
+It signs in to Amazon ECR Public through OIDC when `ECR_PUBLIC_ROLE_ARN` is
+configured and falls back to anonymous pulls otherwise; Docker Hub images are
+always pulled anonymously. See
+[Manifest, plan and gate](promotion.md#manifest-plan-and-gate).
+When a build fails only because a step
 that resolves or pulls one of those pinned base images (or fetches its registry
 token) got a throttling answer (`429 Too Many Requests`, `toomanyrequests`),
 a `500`, `502`, `503` or `504` answer, or a TLS handshake timeout, I/O timeout,

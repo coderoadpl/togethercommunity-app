@@ -30,12 +30,24 @@ Production is promoted through a pull request from `staging` to `main`.
 
 5. The owner approves the pull request on GitHub. Merge it after that approval.
 
-6. The owner dispatches `.github/workflows/release-production.yml` on `main`
+6. Wait for `.github/workflows/ci.yml` for a `push` to `main` with `head_sha`
+   equal to the full commit being released. At least one matching run must
+   exist, and every matching run must finish with `success` on its first
+   attempt. Check that exact commit, not the latest branch run. Both release
+   checks refuse missing, unfinished, cancelled, unsuccessful or repeated
+   runs immediately; they do not wait. A newer green run for the same SHA
+   does not erase an earlier failed run. Rerunning cancelled or failed CI
+   does not unlock a release: release a newer commit whose CI passes on its
+   first attempt. Follow [the recovery below](#recovery-the-merge-commit-is-on-main-but-nothing-ran).
+   Both checks use the repository's shared `jq` filter and require `jq` on `PATH`.
+   The owner then dispatches `.github/workflows/release-production.yml` on `main`
    with `edge_mode=default` and approves its protected signing environment. The
    workflow publishes signed app and edge images and a signed release artifact;
    it does not deploy. The owner then updates the pinned release digest in their
    cluster deployment manifests. For Kubernetes deployments, a Vercel build of
    `main` is not production delivery evidence.
+   Always start a new release run; never rerun an old release run, because it
+   retains its original workflow and may bypass the current verification.
    See the [release contract](kubernetes.md#release-workflows).
 
 7. Once `/api/health` reports the promoted commit, confirm a measuring
@@ -100,32 +112,39 @@ and nothing more while the owner fixes one part after the other; see
 
    An empty list confirms the missing CI event, not the production runtime state.
 
-2. The owner follows step 6 of the [runbook](#runbook): publish the signed
-   release for `main` and update the deployed cluster manifest digest. Do not
+2. If the run is missing, a new reviewed promotion must create a new push to
+   `main`. `ci.yml` has no manual trigger. Every main-push CI run for that new
+   full SHA must complete successfully on its first attempt, then release that
+   new SHA through step 6 of the [runbook](#runbook). The missing run cannot be
+   bypassed with a watchdog acknowledgement or a manual release dispatch.
+
+   If an existing run was cancelled or failed, inspect the cause first. CI uses
+   `cancel-in-progress`, so a newer push to `main` can cancel an older commit's
+   run. A rerun of either a cancelled or failed run cannot provide release
+   evidence, even if it turns green. Investigate and fix failures through a
+   reviewed change. A new reviewed promotion must create a newer commit on
+   `main` whose CI passes on its first attempt. Release that newer commit:
+   release dispatch uses the head of `main`. Rerunning an older commit's CI
+   can also cancel the newer commit's CI because both use the same concurrency
+   group.
+
+3. The owner publishes the signed release only after that exact commit passes
+   verification, then updates the deployed cluster manifest digest. Do not
    recover a Kubernetes production deployment through the Vercel dashboard.
    `rollback-production.yml` only verifies a signed rollback candidate; an
    actual manifest digest update remains an owner action outside this repository.
 
-3. Once production serves the commit, smoke it explicitly with the full
-   40-character commit (the workflow rejects a shortened one):
+4. Once production serves the released commit, smoke it explicitly with its
+   full 40-character SHA:
 
    ```bash
-   gh workflow run prod-smoke.yml --ref main -f expected_sha=<commit>
+   gh workflow run prod-smoke.yml --ref main -f expected_sha=<released-commit>
    ```
 
-4. The owner sets the repository Actions variable
-   `MAIN_WATCHDOG_ACKNOWLEDGED_SHA` to the full commit. The watchdog's ci run
-   part then passes as "acknowledged by the owner", and the next run that also
-   sees production serving the commit sends `RECOVERED`. The variable covers
-   only that commit; it can stay set, because the next head of `main` is judged
-   normally.
-
-What cannot be recovered today: `ci.yml` has no manual trigger, so the commit's
-`ci` run on `main` and its release tag are not produced until the next push to
-`main`; without the acknowledgement `main-watchdog` keeps reporting the ci run
-part until then. That release number is never tagged: the next promotion
-derives the next minor version, because the untagged promotion still counts,
-and its changelog starts at the last existing tag, so it lists both promotions.
+A watchdog acknowledgement affects only watchdog reporting; it does not supply
+CI evidence or allow signing. A missing CI run also means its release tag was
+not produced. The next reviewed push to `main` has its own commit and release
+number; it does not retroactively create CI evidence or a tag for the old SHA.
 
 ## Promotion Guard
 
@@ -240,12 +259,14 @@ manifest's `advisorySteps` (optional steps with `continue-on-error: true`)
 are never named as the failed step.
 
 To avoid anonymous Amazon ECR Public pull limits on shared runners, CI can
-sign in through GitHub OIDC before starting service containers. Set the
+sign in through GitHub OIDC before starting service containers or building the
+backup image. Set the
 `ECR_PUBLIC_ROLE_ARN` repository secret to the role's ARN. A role ARN is an
 identifier, not a credential; it is stored as a secret only so that the AWS
 account number is masked in the public run logs; the `registry-login` action
-registers the account number itself as a masked value as well. Only `check`, `smoke`, `e2e`,
-and `telemetry-mongodb` have `id-token: write` in `ci.yml`. Any step of those
+registers the account number itself as a masked value as well. Only `check`,
+`smoke`, `e2e`, `telemetry-mongodb`, `backup-image`, and `previous-release`
+have `id-token: write` in `ci.yml`. Any step of those
 jobs, including code from a pull request branch of this repository, can
 request that identity and so use the role's one ability: signed-in pulls of
 public images, which AWS bills to the role's account above its free allowance.
@@ -262,8 +283,8 @@ in the Docker client configuration. Pull requests from forks and unconfigured
 repositories pull anonymously. A failed sign-in never fails the job; CI
 continues with anonymous pulls.
 
-The jobs that need a database (`check`, `smoke`, `e2e`, `telemetry-mongodb`)
-declare no `services:`; they start Postgres or MongoDB with the composite action
+The jobs that need a database (`check`, `smoke`, `e2e`, `previous-release`,
+`telemetry-mongodb`) declare no `services:`; they start Postgres or MongoDB with the composite action
 `.github/actions/service-container`, which starts the image on the same
 `localhost` port and waits for its health check. Service image keys
 (`service-image-v3-…`) include runner OS and architecture, the Docker storage

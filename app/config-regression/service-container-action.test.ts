@@ -50,10 +50,11 @@ const action = actionSchema.parse(parse(read('actions', 'service-container', 'ac
 const actionPath = './.github/actions/service-container';
 
 const SERVICE_JOBS = [
-  { job: 'check', service: 'postgres', port: '5432:5432', url: ['DATABASE_URL', 'localhost:5432'] },
-  { job: 'smoke', service: 'postgres', port: '5432:5432', url: ['DATABASE_URL', 'localhost:5432'] },
-  { job: 'e2e', service: 'postgres', port: '5432:5432', url: ['E2E_DATABASE_URL', 'localhost:5432'] },
-  { job: 'telemetry-mongodb', service: 'mongodb', port: '27017:27017', url: ['MONGODB_TEST_URL', '127.0.0.1:27017'] },
+  { job: 'check', service: 'postgres', port: '5432:5432', url: ['DATABASE_URL', 'localhost:5432'], registryLogin: true },
+  { job: 'smoke', service: 'postgres', port: '5432:5432', url: ['DATABASE_URL', 'localhost:5432'], registryLogin: true },
+  { job: 'e2e', service: 'postgres', port: '5432:5432', url: ['E2E_DATABASE_URL', 'localhost:5432'], registryLogin: true },
+  { job: 'previous-release', service: 'postgres', port: '5432:5432', url: ['E2E_DATABASE_URL', 'localhost:5432'], registryLogin: true },
+  { job: 'telemetry-mongodb', service: 'mongodb', port: '27017:27017', url: ['MONGODB_TEST_URL', '127.0.0.1:27017'], registryLogin: true },
 ] as const;
 
 const jobOf = (id: string) => {
@@ -410,28 +411,39 @@ describe('registry-login composite action', () => {
     }
   });
 
-  it.each(SERVICE_JOBS)('makes sign-in optional and bounded immediately before $service starts in $job', ({ job, service }) => {
+  it.each(SERVICE_JOBS)('keeps registry sign-in optional immediately before $service starts in $job', ({ job, service, registryLogin }) => {
     const { steps } = jobOf(job);
     const start = steps.findIndex((step) => step.name === `${manifest.serviceContainerStepPrefix}: ${service}`);
     const login = steps[start - 1];
 
-    expect(steps.filter((step) => step.uses === registryAction)).toHaveLength(1);
-    expect(login?.name?.startsWith(manifest.serviceContainerStepPrefix)).toBe(false);
-    expect(login).toEqual({
-      name: loginName,
-      uses: registryAction,
-      'continue-on-error': true,
-      'timeout-minutes': 2,
-      with: { 'role-arn': '${{ secrets.ECR_PUBLIC_ROLE_ARN }}' },
-    });
+    expect(steps.filter((step) => step.uses === registryAction)).toHaveLength(registryLogin ? 1 : 0);
+    if (registryLogin) {
+      expect(login?.name?.startsWith(manifest.serviceContainerStepPrefix)).toBe(false);
+      expect(login).toEqual({
+        name: loginName,
+        uses: registryAction,
+        'continue-on-error': true,
+        'timeout-minutes': 2,
+        with: { 'role-arn': '${{ secrets.ECR_PUBLIC_ROLE_ARN }}' },
+      });
+    } else {
+      expect(login?.uses).not.toBe(registryAction);
+    }
   });
 
-  it('calls the action only in the service container jobs', () => {
+  it('keeps previous-release fork-safe with optional registry sign-in', () => {
+    const previous = jobOf('previous-release');
+    expect(previous.permissions).toEqual({ contents: 'read', 'id-token': 'write' });
+    const secretReferences = JSON.stringify(previous).match(/secrets\.[A-Za-z0-9_]+/gu) ?? [];
+    expect(secretReferences).toEqual(['secrets.ECR_PUBLIC_ROLE_ARN']);
+  });
+
+  it('calls registry sign-in in every image-pulling job', () => {
     const callers = Object.entries(ci.jobs)
       .filter(([, entry]) => entry.steps.some((step) => step.uses === registryAction))
       .map(([id]) => id);
 
-    expect(callers.sort()).toEqual(SERVICE_JOBS.map((entry) => entry.job).sort());
+    expect(callers.sort()).toEqual([...SERVICE_JOBS.map((entry) => entry.job), 'backup-image'].sort());
   });
 
   it.each(['success', 'failure'])('keeps the gate verdict when optional sign-in fails and check is %s', (conclusion) => {

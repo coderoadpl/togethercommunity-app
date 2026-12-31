@@ -20,6 +20,7 @@ overrides:
   seroval-plugins: 1.6.12
   zod@>=4.0.0 <4.6.6: 4.6.7
   source-map-js@<1.2.2: 1.2.2
+  ws@>=8.0.0 <8.23.4: 8.23.4
 
 pnpmfileChecksum: sha256-/yzA7+NTvCIrnl1hV1GcWq/pxGZcvHstlcf12zcZyiE=
 
@@ -140,7 +141,7 @@ importers:
         version: 3.31.3
       '@vercel/functions':
         specifier: ^3.9.7
-        version: 3.9.7(@aws-sdk/credential-provider-web-identity@3.972.67)(ws@8.23.1)
+        version: 3.9.7(@aws-sdk/credential-provider-web-identity@3.972.67)(ws@8.23.4)
       '@xmldom/xmldom':
         specifier: 0.9.12
         version: 0.9.12
@@ -3161,7 +3162,7 @@ packages:
     engines: {node: '>= 20'}
     peerDependencies:
       '@aws-sdk/credential-provider-web-identity': '*'
-      ws: '>=8'
+      ws: 8.23.4
     peerDependenciesMeta:
       '@aws-sdk/credential-provider-web-identity':
         optional: true
@@ -5698,8 +5699,8 @@ packages:
     resolution: {integrity: sha512-YVGIj2kamLSTxw6NsZjoBxfSwsn0ycdesmc4p+Q21c5zPuZ1pl+NfxVdxPtdHvmNVOQ6XSYG4AUtyt/Fi7D16Q==}
     engines: {node: '>=10'}
 
-  ws@8.23.1:
-    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -8438,12 +8439,12 @@ snapshots:
     dependencies:
       execa: 5.1.1
 
-  '@vercel/functions@3.9.7(@aws-sdk/credential-provider-web-identity@3.972.67)(ws@8.23.1)':
+  '@vercel/functions@3.9.7(@aws-sdk/credential-provider-web-identity@3.972.67)(ws@8.23.4)':
     dependencies:
       '@vercel/oidc': 3.8.7
     optionalDependencies:
       '@aws-sdk/credential-provider-web-identity': 3.972.67
-      ws: 8.23.1
+      ws: 8.23.4
 
   '@vercel/oidc@3.8.7':
     dependencies:
@@ -10806,7 +10807,7 @@ snapshots:
       recast: 0.23.12
       semver: 7.8.6
       use-sync-external-store: 1.6.0(react@19.2.8)
-      ws: 8.23.1
+      ws: 8.23.4
     optionalDependencies:
       '@types/react': 19.2.17
     transitivePeerDependencies:
@@ -11247,7 +11248,7 @@ snapshots:
       string-width: 4.2.3
       strip-ansi: 6.0.1
 
-  ws@8.23.1: {}
+  ws@8.23.4: {}
 
   wsl-utils@0.1.0:
     dependencies:

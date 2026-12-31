@@ -67,8 +67,8 @@ const stagingEnv = {
   STRIPE_TEST_PUBLISHABLE_KEY_STAGING: 'pk_test_staging',
   VERCEL_AUTOMATION_BYPASS_SECRET: 'bypass',
   PRODUCTION_DATABASE_FINGERPRINT: PRODUCTION_FINGERPRINT,
-  PURCHASE_E2E_BASE_URL: 'https://acme.staging.example.test',
-  PURCHASE_E2E_STAGING_HOST: 'acme.staging.example.test',
+  PURCHASE_E2E_BASE_URL: 'https://acme.staging.togethercommunity.app',
+  PURCHASE_E2E_STAGING_HOST: 'acme.staging.togethercommunity.app',
   PURCHASE_E2E_ENVIRONMENT: 'staging',
 };
 
@@ -100,9 +100,9 @@ const meData = {
 };
 
 const options: PurchaseE2eOptions = {
-  baseUrl: 'https://acme.staging.example.test',
+  baseUrl: 'https://acme.staging.togethercommunity.app',
   environment: 'staging',
-  stagingHost: 'acme.staging.example.test',
+  stagingHost: 'acme.staging.togethercommunity.app',
   bypassSecret: 'bypass',
   staff: { email: SMOKE_TENANT_CREATOR_EMAIL, password: DEMO_SEED_PASSWORD },
   keys: { restricted: 'rk_test_example', publishable: 'pk_test_example' },
@@ -217,7 +217,7 @@ describe('purchaseE2eOptionsFromEnv', () => {
   });
 
   it('refuses a staging host for production and the production host for staging', () => {
-    expect(purchaseE2eOptionsFromEnv({ ...productionEnv, PURCHASE_E2E_BASE_URL: 'https://acme.staging.example.test' }))
+    expect(purchaseE2eOptionsFromEnv({ ...productionEnv, PURCHASE_E2E_BASE_URL: 'https://acme.staging.togethercommunity.app' }))
       .toEqual({ problems: ['PURCHASE_E2E_BASE_URL: the base URL must be the https origin of the production acme fixture workspace'] });
     expect(purchaseE2eOptionsFromEnv({ ...stagingEnv, PURCHASE_E2E_BASE_URL: productionEnv.PURCHASE_E2E_BASE_URL }))
       .toEqual({ problems: [HOST_PROBLEM] });
@@ -241,18 +241,26 @@ describe('purchaseE2eOptionsFromEnv', () => {
   });
 
   it.each([
-    ['app', productionEnv.PURCHASE_E2E_BASE_URL],
-    ['other.example.test', 'https://acme.staging.other.example.test'],
-    ['preview.example.test', 'https://acme.preview.example.test'],
-  ])('keeps staging on the platform domain whatever the domain override %s says', (domain, baseUrl) => {
-    expect(purchaseE2eOptionsFromEnv({ ...stagingEnv, PURCHASE_E2E_PLATFORM_DOMAIN: domain, PURCHASE_E2E_BASE_URL: baseUrl }))
-      .toEqual({ problems: [HOST_PROBLEM] });
+    ['togethercommunity.app', 'acme.togethercommunity.app'],
+    ['other.example.test', 'acme.staging.other.example.test'],
+    ['cluster.example.test', 'acme.cluster.example.test'],
+    ['example.test', 'acme.togethercommunity.app.example.test'],
+    ['nottogethercommunity.app', 'acme.staging.nottogethercommunity.app'],
+    ['togethercommunity.app', 'studio.staging.togethercommunity.app'],
+    ['togethercommunity.app', 'acme..togethercommunity.app'],
+  ])('refuses a staging host outside the platform domain or fixture workspace even when the domain override is %s and the configured host is %s', (domain, host) => {
+    expect(purchaseE2eOptionsFromEnv({
+      ...stagingEnv,
+      PURCHASE_E2E_PLATFORM_DOMAIN: domain,
+      PURCHASE_E2E_STAGING_HOST: host,
+      PURCHASE_E2E_BASE_URL: `https://${host}`,
+    })).toEqual({ problems: [HOST_PROBLEM] });
   });
 
   it('accepts the configured staging fixture without a deployment bypass', () => {
     const parsed = purchaseE2eOptionsFromEnv({ ...stagingEnv,
-      PURCHASE_E2E_STAGING_HOST: 'acme.cluster.example.test',
-      PURCHASE_E2E_BASE_URL: 'https://acme.cluster.example.test',
+      PURCHASE_E2E_STAGING_HOST: 'acme.cluster.togethercommunity.app',
+      PURCHASE_E2E_BASE_URL: 'https://acme.cluster.togethercommunity.app',
       VERCEL_AUTOMATION_BYPASS_SECRET: undefined,
     });
     expect(parsed).toMatchObject({ options: { environment: 'staging', bypassSecret: null } });
@@ -260,7 +268,7 @@ describe('purchaseE2eOptionsFromEnv', () => {
 
   it('refuses staging without its keys or configured host', () => {
     expect(purchaseE2eOptionsFromEnv({
-      PURCHASE_E2E_BASE_URL: 'https://acme.staging.example.test',
+      PURCHASE_E2E_BASE_URL: 'https://acme.staging.togethercommunity.app',
       PURCHASE_E2E_ENVIRONMENT: 'staging',
       PRODUCTION_DATABASE_FINGERPRINT: PRODUCTION_FINGERPRINT,
       STRIPE_TEST_RESTRICTED_KEY: 'rk_test_unsuffixed',
@@ -286,12 +294,12 @@ describe('purchaseE2eOptionsFromEnv', () => {
   });
 
   it.each([
-    'https://studio.staging.example.test',
-    'http://acme.staging.example.test',
+    'https://studio.staging.togethercommunity.app',
+    'http://acme.staging.togethercommunity.app',
     'https://acme.staging.other.example.test',
     productionEnv.PURCHASE_E2E_BASE_URL,
-    'https://acme.staging.example.test:8443',
-    'https://acme.staging.example.test/path',
+    'https://acme.staging.togethercommunity.app:8443',
+    'https://acme.staging.togethercommunity.app/path',
   ])('refuses %s', (baseUrl) => {
     expect(purchaseE2eOptionsFromEnv({ ...stagingEnv, PURCHASE_E2E_BASE_URL: baseUrl })).toEqual({ problems: [HOST_PROBLEM] });
   });
@@ -394,7 +402,7 @@ describe('listRecentEvents', () => {
 
 describe('checkoutSessionIdFromUrl', () => {
   it('matches only the exact test-mode webhook endpoint of the fixture workspace', () => {
-    const origin = 'https://acme.staging.example.test';
+    const origin = 'https://acme.staging.togethercommunity.app';
     const path = API_PATHS.stripeWebhook.replace(':tenantId', SMOKE_TENANT_ID);
     const endpoints = [
       `${origin}${path}?mode=test`,
@@ -606,7 +614,7 @@ const recordingFetch = (answer: (url: URL, init: RequestInit | undefined) => Res
 describe('runPurchaseE2e', () => {
   it.each([
     ['the production host', { baseUrl: productionEnv.PURCHASE_E2E_BASE_URL }],
-    ['another workspace', { baseUrl: 'https://studio.staging.example.test' }],
+    ['another workspace', { baseUrl: 'https://studio.staging.togethercommunity.app' }],
     ['a live key', { keys: { restricted: 'rk_live_example', publishable: 'pk_test_example' } }],
     ['no production fingerprint', { databaseFingerprint: { expected: null, production: null } }],
     ['a malformed production fingerprint', { databaseFingerprint: { expected: null, production: PRODUCTION_FINGERPRINT.toUpperCase() } }],

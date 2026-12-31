@@ -787,7 +787,9 @@ with `PURCHASE_E2E_ENVIRONMENT`:
 | Event delivery | the runner forwards events | the provider delivers events to the registered test endpoint |
 | Deployment bypass | optional; sent to the staging origin only when configured | never read or sent |
 
-The staging mode takes its host from `STAGING_HOST`. The prepared
+The staging mode takes its host from `STAGING_HOST` and accepts only a host of the
+fixture workspace below the platform domain, never the production host. A staging
+host elsewhere is refused before any request or credential is sent. The prepared
 `staging-purchase-e2e.yml` workflow is
 disabled until the owner records the exact-head approval required by Decision 1;
 the existing staging smoke remains the only job that reads the deployment
@@ -1047,7 +1049,7 @@ requirements above are met.
 | `PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY` | not read | `pk_test_` key of that same sandbox |
 
 `PURCHASE_E2E_RUN_ID` is optional in both modes and defaults to the current
-Unix time in milliseconds. Production uses `https://<fixture host>` from repository configuration, checked against the runner's fixed fixture origin; staging targets the configured `STAGING_HOST`.
+Unix time in milliseconds. Production uses `https://<fixture host>` from repository configuration, checked against the runner's fixed fixture origin; staging targets the configured `STAGING_HOST` when it is a staging host of the fixture workspace below the platform domain.
 Also optional on staging only:
 `PURCHASE_E2E_STAFF_EMAIL`, `PURCHASE_E2E_EXPECTED_DATABASE_FINGERPRINT`,
 `PURCHASE_E2E_LOCKER_CODE` (default `WAW01M`) and `PURCHASE_E2E_TEST_ORDER_CAP`.

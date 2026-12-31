@@ -1134,11 +1134,18 @@ const DEFAULT_PLATFORM_DOMAIN = 'togethercommunity.app';
 
 export const productionPurchaseOrigin = (): string => `https://${SMOKE_TENANT_SLUG}.${DEFAULT_PLATFORM_DOMAIN}`;
 
+const isStagingFixtureHost = (host: string): boolean => {
+  const prefix = `${SMOKE_TENANT_SLUG}.`;
+  const suffix = `.${DEFAULT_PLATFORM_DOMAIN}`;
+  if (!host.startsWith(prefix) || !host.endsWith(suffix) || host.length <= prefix.length + suffix.length) return false;
+  return host.slice(prefix.length, -suffix.length).split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label));
+};
+
 const fixtureOrigin = (baseUrl: string, environment: PurchaseE2eEnvironment, stagingHost?: string): boolean => {
   if (!URL.canParse(baseUrl)) return false;
   const url = new URL(baseUrl);
   const host = environment === 'production' ? `${SMOKE_TENANT_SLUG}.${DEFAULT_PLATFORM_DOMAIN}` : stagingHost;
-  if (host === undefined || host === '' || (environment === 'staging' && (!host.startsWith(`${SMOKE_TENANT_SLUG}.`) || host === `${SMOKE_TENANT_SLUG}.${DEFAULT_PLATFORM_DOMAIN}`))) return false;
+  if (host === undefined || (environment === 'staging' && !isStagingFixtureHost(host))) return false;
   return url.protocol === 'https:' && url.port === '' && url.pathname === '/' && url.hostname === host
     && url.username === '' && url.password === '' && url.search === '' && url.hash === '';
 };

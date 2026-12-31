@@ -283,8 +283,8 @@ in the Docker client configuration. Pull requests from forks and unconfigured
 repositories pull anonymously. A failed sign-in never fails the job; CI
 continues with anonymous pulls.
 
-The jobs that need a database (`check`, `smoke`, `e2e`, `telemetry-mongodb`)
-declare no `services:`; they start Postgres or MongoDB with the composite action
+The jobs that need a database (`check`, `smoke`, `e2e`, `previous-release`,
+`telemetry-mongodb`) declare no `services:`; they start Postgres or MongoDB with the composite action
 `.github/actions/service-container`, which starts the image on the same
 `localhost` port and waits for its health check. Service image keys
 (`service-image-v3-…`) include runner OS and architecture, the Docker storage

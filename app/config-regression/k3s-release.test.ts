@@ -213,7 +213,7 @@ describe('K3s release workflows', () => {
   it('verifies PostgreSQL 17 for migration services and records the self-host Compose exception', () => {
     const ci = z.object({ jobs: z.record(workflowJobSchema) }).parse(parse(read(repo, '.github/workflows/ci.yml')));
     const postgresJobs = Object.entries(ci.jobs).filter(([, job]) => job.steps.some((step) => step.name === 'Start service container: postgres'));
-    expect(postgresJobs.map(([name]) => name).sort()).toEqual(['check', 'e2e', 'smoke']);
+    expect(postgresJobs.map(([name]) => name).sort()).toEqual(['check', 'e2e', 'previous-release', 'smoke']);
     const quickstart = ci.jobs['smoke']?.steps.find((step) => step.run === 'pnpm run quickstart:probe');
     expect(quickstart).toBeDefined();
     const compose = z.object({ services: z.object({ postgres: z.object({ image: z.string() }) }) })

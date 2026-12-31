@@ -259,12 +259,14 @@ manifest's `advisorySteps` (optional steps with `continue-on-error: true`)
 are never named as the failed step.
 
 To avoid anonymous Amazon ECR Public pull limits on shared runners, CI can
-sign in through GitHub OIDC before starting service containers. Set the
+sign in through GitHub OIDC before starting service containers or building the
+backup image. Set the
 `ECR_PUBLIC_ROLE_ARN` repository secret to the role's ARN. A role ARN is an
 identifier, not a credential; it is stored as a secret only so that the AWS
 account number is masked in the public run logs; the `registry-login` action
-registers the account number itself as a masked value as well. Only `check`, `smoke`, `e2e`,
-and `telemetry-mongodb` have `id-token: write` in `ci.yml`. Any step of those
+registers the account number itself as a masked value as well. Only `check`,
+`smoke`, `e2e`, `telemetry-mongodb`, `backup-image`, and `previous-release`
+have `id-token: write` in `ci.yml`. Any step of those
 jobs, including code from a pull request branch of this repository, can
 request that identity and so use the role's one ability: signed-in pulls of
 public images, which AWS bills to the role's account above its free allowance.
@@ -281,8 +283,8 @@ in the Docker client configuration. Pull requests from forks and unconfigured
 repositories pull anonymously. A failed sign-in never fails the job; CI
 continues with anonymous pulls.
 
-The jobs that need a database (`check`, `smoke`, `e2e`, `telemetry-mongodb`)
-declare no `services:`; they start Postgres or MongoDB with the composite action
+The jobs that need a database (`check`, `smoke`, `e2e`, `previous-release`,
+`telemetry-mongodb`) declare no `services:`; they start Postgres or MongoDB with the composite action
 `.github/actions/service-container`, which starts the image on the same
 `localhost` port and waits for its health check. Service image keys
 (`service-image-v3-…`) include runner OS and architecture, the Docker storage

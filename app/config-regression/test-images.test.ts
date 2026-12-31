@@ -71,7 +71,7 @@ describe('test container images', () => {
       'public.ecr.aws/docker/library/mongo:8.0.32@sha256:d0d926f94df099bff534b7ee5b5986458131a22489dfff8664509af0c1e2ca9c',
       'public.ecr.aws/docker/library/postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57',
     ]);
-    expect(ciServiceImages).toHaveLength(4);
+    expect(ciServiceImages).toHaveLength(5);
     expect(ciServiceImages.every((image) => /@sha256:[0-9a-f]{64}$/.test(image))).toBe(true);
   });
 

@@ -52,6 +52,7 @@ const legacyPerJobChecks = [
   'e2e (image-assets)',
   'e2e (custom-domain)',
   'e2e (meta-capi)',
+  'previous-release',
 ];
 
 const planDrivenRaw = (overrides: Record<string, unknown> = {}) => ({

@@ -23,19 +23,16 @@ type WorkflowRun = z.output<typeof workflowRunSchema>;
 type Env = Readonly<Record<string, string | undefined>>;
 type Fetch = typeof fetch;
 
-const judgeReleaseChecks = (sha: string, workflows: readonly string[], runs: readonly WorkflowRun[], attempts: readonly WorkflowRun[] = []) => {
+const judgeReleaseChecks = (sha: string, workflows: readonly string[], runs: readonly WorkflowRun[]) => {
   const result = spawnSync('jq', ['-c', '-f', join(import.meta.dirname, 'verify-release-ci.jq')], {
-    input: JSON.stringify({ sha, workflows, runs, attempts }), encoding: 'utf8',
+    input: JSON.stringify({ sha, workflows, runs }), encoding: 'utf8',
   });
   if (result.status !== 0) throw new Error(`Cannot verify commit ${sha}: release CI filter failed`);
-  return z.object({
-    accepted: z.array(workflowRunSchema), failures: z.array(z.string()),
-    required_attempts: z.array(z.object({ workflow: z.string(), run_id: z.number().int().positive(), run_attempt: z.number().int().positive() })),
-  }).parse(JSON.parse(result.stdout));
+  return z.object({ accepted: z.array(workflowRunSchema), failures: z.array(z.string()) }).parse(JSON.parse(result.stdout));
 };
 
-export const verifyReleaseChecks = (sha: string, workflows: readonly string[], runs: readonly WorkflowRun[], attempts: readonly WorkflowRun[] = []): string[] =>
-  judgeReleaseChecks(sha, workflows, runs, attempts).failures;
+export const verifyReleaseChecks = (sha: string, workflows: readonly string[], runs: readonly WorkflowRun[]): string[] =>
+  judgeReleaseChecks(sha, workflows, runs).failures;
 
 export const verifyRelease = async (env: Env, request: Fetch = fetch): Promise<string> => {
   const sha = shaSchema.parse(env['GITHUB_SHA']);
@@ -82,16 +79,7 @@ export const verifyRelease = async (env: Env, request: Fetch = fetch): Promise<s
   const runs = (await Promise.all(workflows.map((workflow) => pages(
     `actions/workflows/${workflow.slice(workflow.lastIndexOf('/') + 1)}/runs?head_sha=${sha}&event=push`,
   )))).flat();
-  const required = judgeReleaseChecks(sha, workflows, runs).required_attempts;
-  const attempts = await Promise.all(required.map(async (prior) => {
-    try {
-      return workflowRunSchema.parse(await get(`actions/runs/${String(prior.run_id)}/attempts/${String(prior.run_attempt)}`));
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      throw new Error(`Cannot verify CI (${prior.workflow}) for commit ${sha}: earlier attempt ${String(prior.run_attempt)} could not be read; a rerun to green is not release evidence. ${message}`);
-    }
-  }));
-  const { accepted: acceptedRuns, failures } = judgeReleaseChecks(sha, workflows, runs, attempts);
+  const { accepted: acceptedRuns, failures } = judgeReleaseChecks(sha, workflows, runs);
   if (failures.length > 0) throw new Error(failures.join('\n'));
   const runUrl = (run: WorkflowRun): string => `https://github.com/${repository}/actions/runs/${String(run.id)}`;
   const summary = env['GITHUB_STEP_SUMMARY'];

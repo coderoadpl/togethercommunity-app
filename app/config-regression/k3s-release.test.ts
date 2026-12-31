@@ -907,11 +907,12 @@ describe('release verification workflow', () => {
   });
 
   it.each([
-    { status: 'completed', conclusion: 'failure', expected: 1 },
-    { status: 'in_progress', conclusion: null, expected: 1 },
-    { status: 'completed', conclusion: 'cancelled', expected: 1 },
-    { status: 'completed', conclusion: 'success', expected: 0 },
-  ])('rechecks changed CI before any signature: %o', async ({ status, conclusion, expected }) => {
+    { status: 'completed', conclusion: 'failure', run_attempt: 1, expected: 1 },
+    { status: 'in_progress', conclusion: null, run_attempt: 1, expected: 1 },
+    { status: 'completed', conclusion: 'cancelled', run_attempt: 1, expected: 1 },
+    { status: 'completed', conclusion: 'success', run_attempt: 1, expected: 0 },
+    { status: 'completed', conclusion: 'success', run_attempt: 2, expected: 1 },
+  ])('rechecks changed CI before any signature: %o', async ({ status, conclusion, run_attempt, expected }) => {
     const workflow = z.object({ env: z.record(z.string()), jobs: z.object({ publish: z.object({
       steps: z.array(z.object({ run: z.string().optional() })),
     }) }) }).parse(parse(readFileSync(join(repo, '.github/workflows/release-production.yml'), 'utf8')));
@@ -940,15 +941,12 @@ describe('release verification workflow', () => {
         REQUIRED_CI_WORKFLOWS: workflow.env['REQUIRED_CI_WORKFLOWS'],
       };
       await expect(verifyRelease(verificationEnv, async () => Response.json({ workflow_runs: [greenRun] }))).resolves.toBe(sha);
-      writeFileSync(pages, JSON.stringify({ workflow_runs: [greenRun, { ...greenRun, run_attempt: 2, status, conclusion }] }));
-      writeFileSync(join(directory, 'prior.json'), JSON.stringify({ ...greenRun, conclusion: 'cancelled' }));
+      writeFileSync(pages, JSON.stringify({ workflow_runs: [{ ...greenRun, run_attempt, status, conclusion }] }));
       writeFileSync(join(bin, 'curl'), [
         '#!/bin/sh', 'set -eu', String.raw`printf '%s\n' "$@" >> "$CI_QUERY"`,
         'while [ "$#" -gt 0 ]; do',
-        '  case "$1" in --output) output="$2"; shift 2 ;; *) request="$1"; shift ;; esac',
-        'done', 'case "$request" in',
-        '  */attempts/1) cp "$CI_PRIOR_ATTEMPT" "$output" ;;',
-        '  *) cp "$CI_RUN_PAGES" "$output" ;;', 'esac', 'printf 200', '',
+        '  case "$1" in --output) cp "$CI_RUN_PAGES" "$2"; shift 2 ;; *) shift ;; esac',
+        'done', 'printf 200', '',
       ].join('\n'));
       chmodSync(join(bin, 'curl'), 0o755);
       const result = spawnSync('bash', ['--noprofile', '--norc', '-c', [
@@ -961,7 +959,7 @@ describe('release verification workflow', () => {
         cwd: repo, encoding: 'utf8', env: {
           ...process.env, ...verificationEnv, GH_TOKEN: undefined, GITHUB_TOKEN: undefined, GHCR_TOKEN: 'test-token', VERIFIED_SHA: sha,
           PATH: `${bin}:${process.env['PATH'] ?? ''}`, RUNNER_TEMP: directory,
-          CI_RUN_PAGES: pages, CI_PRIOR_ATTEMPT: join(directory, 'prior.json'), CI_QUERY: query, SIGNATURE_MARKER: marker,
+          CI_RUN_PAGES: pages, CI_QUERY: query, SIGNATURE_MARKER: marker,
           APP_IMAGE: 'synthetic-image', app: `sha256:${'a'.repeat(64)}`,
         },
       });

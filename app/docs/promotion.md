@@ -30,16 +30,16 @@ Production is promoted through a pull request from `staging` to `main`.
 
 5. The owner approves the pull request on GitHub. Merge it after that approval.
 
-6. Wait for the latest attempt of `.github/workflows/ci.yml` for a `push` to
-   `main` with `head_sha` equal to the full commit being released to finish with
-   `success`. Check that exact commit, not the latest branch run. The release
-   verifier refuses immediately when CI is missing or unfinished; it does not
-   wait. For a missing or cancelled run, follow [the recovery below](#recovery-the-merge-commit-is-on-main-but-nothing-ran).
-   For a rerun, both release checks read every earlier attempt of that exact
-   CI run. Each must be completed with `cancelled`; an earlier failure, timeout,
-   unknown result, unfinished attempt or unreadable history refuses the release.
-   Rerunning failed CI to obtain success is not release evidence. Both checks
-   use the repository's shared `jq` filter and require `jq` on `PATH`.
+6. Wait for `.github/workflows/ci.yml` for a `push` to `main` with `head_sha`
+   equal to the full commit being released. At least one matching run must
+   exist, and every matching run must finish with `success` on its first
+   attempt. Check that exact commit, not the latest branch run. Both release
+   checks refuse missing, unfinished, cancelled, unsuccessful or repeated
+   runs immediately; they do not wait. A newer green run for the same SHA
+   does not erase an earlier failed run. Rerunning cancelled or failed CI
+   does not unlock a release: release a newer commit whose CI passes on its
+   first attempt. Follow [the recovery below](#recovery-the-merge-commit-is-on-main-but-nothing-ran).
+   Both checks use the repository's shared `jq` filter and require `jq` on `PATH`.
    The owner then dispatches `.github/workflows/release-production.yml` on `main`
    with `edge_mode=default` and approves its protected signing environment. The
    workflow publishes signed app and edge images and a signed release artifact;
@@ -113,21 +113,20 @@ and nothing more while the owner fixes one part after the other; see
    An empty list confirms the missing CI event, not the production runtime state.
 
 2. If the run is missing, a new reviewed promotion must create a new push to
-   `main`. `ci.yml` has no manual trigger. Wait for the latest main-push CI
-   attempt for that new full SHA to complete successfully, then release that
+   `main`. `ci.yml` has no manual trigger. Every main-push CI run for that new
+   full SHA must complete successfully on its first attempt, then release that
    new SHA through step 6 of the [runbook](#runbook). The missing run cannot be
    bypassed with a watchdog acknowledgement or a manual release dispatch.
 
-   If an existing run was cancelled, inspect its cancellation first. CI uses
+   If an existing run was cancelled or failed, inspect the cause first. CI uses
    `cancel-in-progress`, so a newer push to `main` can cancel an older commit's
-   run. Only rerun CI when its SHA is still the current head of `main`, and
-   wait for the newest attempt to finish with `success` before starting a new
-   release run. If a newer push exists, wait for that newer commit's CI and
-   release the newer commit instead: release dispatch uses the head of `main`.
-   Rerunning an older commit's CI can cancel the newer commit's CI because
-   both use the same concurrency group. Never rerun an unexplained failure
-   merely to turn it green: investigate and fix the cause through a reviewed
-   change instead.
+   run. A rerun of either a cancelled or failed run cannot provide release
+   evidence, even if it turns green. Investigate and fix failures through a
+   reviewed change. A new reviewed promotion must create a newer commit on
+   `main` whose CI passes on its first attempt. Release that newer commit:
+   release dispatch uses the head of `main`. Rerunning an older commit's CI
+   can also cancel the newer commit's CI because both use the same concurrency
+   group.
 
 3. The owner publishes the signed release only after that exact commit passes
    verification, then updates the deployed cluster manifest digest. Do not

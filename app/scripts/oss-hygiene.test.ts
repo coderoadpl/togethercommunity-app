@@ -744,10 +744,10 @@ describe('OSS hygiene review partition metadata', () => {
     ]));
     const threeParts = partitionChange(change([{ path: 'three.ts', content: three }]));
     const indexes = [...parts, ...threeParts].map(indexText).join('\n');
-    expect(indexes).toContain('"two.ts"\tpatch piece 1 of 2; remaining in parts 2');
-    expect(indexes).toContain('"three.ts"\tpatch piece 1 of 3; remaining in parts 2,3');
-    expect(indexes).toContain('"three.ts"\tpatch piece 2 of 3; remaining in parts 1,3');
-    expect(indexes).toContain('"three.ts"\tpatch piece 3 of 3; remaining in parts 1,2');
+    expect(indexes).toContain('"two.ts"\tpatch source patch-1 piece 1 of 2; complete at line boundary; remaining in parts 2');
+    expect(indexes).toContain('"three.ts"\tpatch source patch-1 piece 1 of 3; complete at line boundary; remaining in parts 2,3');
+    expect(indexes).toContain('"three.ts"\tpatch source patch-1 piece 2 of 3; continues previous hunk; complete at line boundary; remaining in parts 1,3');
+    expect(indexes).toContain('"three.ts"\tpatch source patch-1 piece 3 of 3; continues previous hunk; complete at line boundary; remaining in parts 1,2');
     expect(indexes).not.toContain('"intact.ts"\tpatch piece');
     expect(payload(parts, 'patches', 'two.ts')).toBe(two);
     expect(payload(threeParts, 'patches', 'three.ts')).toBe(three);
@@ -764,10 +764,60 @@ describe('OSS hygiene review partition metadata', () => {
     const parts = partitionChange(change([{ path, content: patch }]));
     const transientParts = partitionChange(change([], [{ path: transientPath, content: transient }]));
     const indexes = [...parts, ...transientParts].map(indexText).join('\n');
-    expect(indexes).toContain(`"${transientPath}"\ttransient-additions piece 1 of 2`);
+    expect(indexes).toContain(`"${transientPath}"\ttransient-additions source transient-1 piece 1 of 2`);
     expect(indexes).not.toContain(`"${path}"\tpatch piece 99 of 99`);
     expect(payload(parts, 'patches', path)).toBe(patch);
     expect(payload(transientParts, 'transient-additions.patch', transientPath)).toBe(transient);
     expect([...parts, ...transientParts].every((part) => part.files.reduce((sum, file) => sum + Buffer.byteLength(file.content, 'utf8'), 0) <= INPUT_BYTE_CAP)).toBe(true);
+  });
+
+  it('keeps a line that fits an empty part intact when the current part is full', () => {
+    const boundary = '@@ -1 +1 @@\n+' + 'x'.repeat(6_000) + '\n-' + 'y'.repeat(6_000) + '\n';
+    const parts = partitionChange(change([
+      { path: 'filler.ts', content: '@@ -1 +1 @@\n' + 'f\n'.repeat(35_000) },
+      { path: 'boundary.ts', content: boundary },
+    ]));
+    expect(payload(parts, 'patches', 'boundary.ts')).toBe(boundary);
+    expect(parts.map(indexText).join('\n')).not.toContain('"boundary.ts"\tpatch source');
+  });
+
+  it('marks a line longer than a whole part as an incomplete mid-line fragment', () => {
+    const path = 'long-line.ts';
+    const content = '@@ -1 +1 @@\n+' + 'x'.repeat(INPUT_BYTE_CAP + 1_000);
+    const parts = partitionChange(change([{ path, content }]));
+    const indexes = parts.map(indexText).join('\n');
+    expect(indexes).toContain(`"${path}"\tpatch source patch-1`);
+    expect(indexes).toContain('split inside line; incomplete-input required');
+    expect(indexes).toContain('continues previous piece');
+    expect(payload(parts, 'patches', path)).toBe(content);
+  });
+
+  it('keeps separate patches for one path in separate source groups', () => {
+    const first = '@@ -1 +1 @@\n' + 'a\n'.repeat(80_000);
+    const second = '@@ -1 +1 @@\n' + 'b\n'.repeat(80_000);
+    const path = 'same.ts';
+    const parts = partitionChange(change([{ path, content: first }, { path, content: second }]));
+    const indexes = parts.map(indexText).join('\n');
+    expect(indexes).toContain(`"${path}"\tpatch source patch-1 piece`);
+    expect(indexes).toContain(`"${path}"\tpatch source patch-2 piece`);
+    expect(indexes).not.toContain('piece 1 of 4');
+    expect(payload(parts, 'patches', path)).toBe(`${first}${second}`);
+  });
+
+  it('quotes hostile paths before writing fragment metadata', () => {
+    const path = 'bad\t"patch piece 1 of 2"\nname.ts';
+    const content = '@@ -1 +1 @@\n' + 'z\n'.repeat(80_000);
+    const parts = partitionChange(change([{ path, content }]));
+    const indexes = parts.map(indexText).join('\n');
+    expect(indexes).toContain(JSON.stringify(path));
+    expect(indexes).not.toContain(path);
+    expect(payload(parts, 'patches', path)).toBe(content);
+  });
+
+  it('keeps the prompt distinction between line-boundary and mid-line fragments', () => {
+    const prompt = readFileSync(join(import.meta.dirname, '../../.github/oss-hygiene/PROMPT.txt'), 'utf8');
+    expect(prompt).toContain('complete at a line boundary');
+    expect(prompt).toContain('split inside line');
+    expect(prompt).toContain('block\nwith kind incomplete-input');
   });
 });

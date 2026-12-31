@@ -97,6 +97,7 @@ jobs:
           health-timeout: 5s
           health-retries: '5'
       - name: Verify PostgreSQL 17
+        timeout-minutes: 2
         run: |
           set -euo pipefail
           server_version_num=$(docker exec postgres psql --username together --dbname together --no-psqlrc --tuples-only --no-align --command 'SHOW server_version_num')
@@ -469,6 +470,7 @@ jobs:
           health-timeout: 5s
           health-retries: '5'
       - name: Verify PostgreSQL 17
+        timeout-minutes: 2
         run: |
           set -euo pipefail
           server_version_num=$(docker exec postgres psql --username together --dbname together --no-psqlrc --tuples-only --no-align --command 'SHOW server_version_num')
@@ -546,6 +548,7 @@ jobs:
           health-timeout: 5s
           health-retries: '5'
       - name: Verify PostgreSQL 17
+        timeout-minutes: 2
         run: |
           set -euo pipefail
           server_version_num=$(docker exec postgres psql --username together --dbname together --no-psqlrc --tuples-only --no-align --command 'SHOW server_version_num')

@@ -493,6 +493,7 @@ describe('stripeCheckoutSessionParams', () => {
       customerEmail: 'buyer@example.com',
       language: 'pl',
       checkoutConsentCaptureId: 'capture-opaque-1',
+      purchaseSmokeReference: 'fixture-reference',
     });
 
     expect(params).toMatchObject({
@@ -505,6 +506,7 @@ describe('stripeCheckoutSessionParams', () => {
         memberEmail: 'buyer@example.com',
         language: 'pl',
         checkoutConsentCaptureId: 'capture-opaque-1',
+        purchaseSmokeReference: 'fixture-reference',
       },
       line_items: [
         {

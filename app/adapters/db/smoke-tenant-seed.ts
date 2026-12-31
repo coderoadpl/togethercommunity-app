@@ -1,6 +1,8 @@
 import { and, eq, sql } from 'drizzle-orm';
 
 import {
+  SMOKE_PURCHASE_COURSE_ID,
+  SMOKE_PURCHASE_COURSE_PRODUCT_ID,
   SMOKE_PURCHASE_PRIVACY_URL,
   SMOKE_PURCHASE_PRODUCT,
   SMOKE_PURCHASE_SALES_LINK,
@@ -100,6 +102,32 @@ const seedPurchaseFixtures = async (
     .update(products)
     .set({ vatRate: 23 })
     .where(and(eq(products.tenantId, SMOKE_TENANT_ID), eq(products.id, PRODUCT_ID)));
+
+  const moduleId = 'module-acme-purchase-intro';
+  const lessonId = 'lesson-acme-purchase-intro';
+  await db.insert(courseLessons).values({
+    id: lessonId, tenantId: SMOKE_TENANT_ID, name: 'Purchase test lesson', isPreview: false,
+    contents: [{ type: 'html', html: '<p>Purchase test course content.</p>' }], durationMinutes: 1, createdAt: options.nextIso(),
+  }).onConflictDoNothing();
+  await db.insert(courses).values({
+    id: SMOKE_PURCHASE_COURSE_ID, tenantId: SMOKE_TENANT_ID, name: 'Purchase test course',
+    description: 'Synthetic purchase fixture.', imageUrl: null, moduleOrder: [moduleId], publiclyVisible: false, createdAt: options.nextIso(),
+  }).onConflictDoNothing();
+  await db.insert(courseModules).values({
+    id: moduleId, tenantId: SMOKE_TENANT_ID, courseIds: [SMOKE_PURCHASE_COURSE_ID], title: 'Purchase test module', prefix: 'Part 1',
+    chapters: [{ id: 'chapter-acme-purchase-intro', name: 'Purchase test chapter',
+      contents: [{ id: 'content-acme-purchase-intro', name: 'Purchase test lesson', lessonId }] }], createdAt: options.nextIso(),
+  }).onConflictDoNothing();
+  await db.insert(products).values({
+    id: SMOKE_PURCHASE_COURSE_PRODUCT_ID, tenantId: SMOKE_TENANT_ID, type: 'course', slug: 'purchase-e2e-course',
+    title: 'Purchase test course', description: '', priceCents: 9900, vatRate: 23, currency: 'PLN', published: true,
+    accessItems: [{ level: 'course', courseId: SMOKE_PURCHASE_COURSE_ID }], createdAt: options.nextIso(),
+  }).onConflictDoNothing();
+  options.nextIso();
+  await db.insert(productPrices).values({
+    id: `price-${SMOKE_PURCHASE_COURSE_PRODUCT_ID}`, tenantId: SMOKE_TENANT_ID, productId: SMOKE_PURCHASE_COURSE_PRODUCT_ID,
+    kind: 'one_time', interval: null, amountCents: 9900, currency: 'PLN', active: true, createdAt: options.relativeIso(0),
+  }).onConflictDoNothing();
 
   await db
     .insert(products)

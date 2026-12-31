@@ -1,6 +1,5 @@
 name: purchase-prod-smoke
 on:
-  deployment_status:
   workflow_run:
     workflows: [prod-smoke]
     types: [completed]
@@ -44,7 +43,6 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           SOURCE_RUN: ${{ github.event.workflow_run.id }}
           REPOSITORY_ID: ${{ github.repository_id }}
-          CLUSTER_DELIVERY: ${{ vars.PROD_SMOKE_DELIVERY }}
           CURRENT_RUN: ${{ github.run_id }}
         shell: bash
         run: |
@@ -57,7 +55,7 @@ jobs:
           expected_sha=$(jq -er '[.artifacts[] | select(.expired == false) | .name |
             select(test("^prod-smoke-cluster-target-[0123456789abcdef]{40}$")) |
             sub("^prod-smoke-cluster-target-"; "")] | if length == 1 then .[0] else "" end' <<< "$artifacts")
-          if [ -z "$expected_sha" ] && [ "$CLUSTER_DELIVERY" = cluster ]; then
+          if [ -z "$expected_sha" ]; then
             expected_sha=$(curl -fsS --max-time 15 "$PROD_BASE_URL/api/health" |
               jq -er '.data.sha | select(type == "string" and test("^[0123456789abcdef]{40}$"))')
           fi
@@ -102,9 +100,7 @@ jobs:
       !cancelled() && (
       (github.event_name == 'workflow_run' && (needs.probe.result == 'failure' || (needs.probe.result == 'success' && needs.probe.outputs.due == 'true'))) ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      github.event_name == 'schedule' ||
-      (github.event_name == 'deployment_status' && vars.PROD_SMOKE_DELIVERY != 'cluster' &&
-       github.event.deployment_status.state == 'success' && github.event.deployment_status.environment == 'Production'))
+      github.event_name == 'schedule')
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     outputs:
@@ -114,7 +110,7 @@ jobs:
       - name: Read and validate the served status target
         id: served
         env:
-          EXPECTED_SHA: ${{ needs.probe.outputs.expected_sha || github.event.deployment.sha || inputs.expected_sha }}
+          EXPECTED_SHA: ${{ needs.probe.outputs.expected_sha || inputs.expected_sha }}
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
         shell: bash
@@ -160,20 +156,16 @@ jobs:
       group: >-
         ${{ ((github.event_name == 'workflow_run' && (needs.probe.result == 'failure' || (needs.probe.result == 'success' && needs.probe.outputs.due == 'true'))) ||
              (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-             github.event_name == 'schedule' ||
-             (github.event_name == 'deployment_status' && vars.PROD_SMOKE_DELIVERY != 'cluster' &&
-              github.event.deployment_status.state == 'success' && github.event.deployment_status.environment == 'Production')) &&
-            'prod-smoke' || format('purchase-smoke-skipped-{0}-{1}', github.run_id, github.run_attempt) }}
+             github.event_name == 'schedule') &&
+            'purchase-prod-smoke' || format('purchase-smoke-skipped-{0}-{1}', github.run_id, github.run_attempt) }}
       cancel-in-progress: false
     if: >-
       !cancelled() && (
       (github.event_name == 'workflow_run' && (needs.probe.result == 'failure' || (needs.probe.result == 'success' && needs.probe.outputs.due == 'true'))) ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      github.event_name == 'schedule' ||
-      (github.event_name == 'deployment_status' && vars.PROD_SMOKE_DELIVERY != 'cluster' &&
-       github.event.deployment_status.state == 'success' && github.event.deployment_status.environment == 'Production'))
+      github.event_name == 'schedule')
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
       PRODUCTION_DATABASE_FINGERPRINT: ${{ vars.PRODUCTION_DATABASE_FINGERPRINT }}
     defaults:
@@ -193,7 +185,6 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           DISPATCH_BASE_URL: ${{ inputs.base_url }}
           DISPATCH_SHA: ${{ inputs.expected_sha }}
-          DEPLOYMENT_SHA: ${{ github.event.deployment.sha }}
           CLUSTER_SHA: ${{ needs.probe.outputs.expected_sha }}
           STATUS_SHA: ${{ needs.status-start.outputs.sha }}
           STATUS_READY: ${{ needs.status-start.result == 'success' && needs.status-start.outputs.matched == 'true' }}
@@ -207,6 +198,13 @@ jobs:
             echo "failing=configuration" >> "$GITHUB_OUTPUT"
             exit 1
           fi
+          base_url="${DISPATCH_BASE_URL:-$PROD_BASE_URL}"
+          if [ "$base_url" != "$PROD_BASE_URL" ]; then
+            echo "::error::purchase target must be the production fixture origin"
+            echo "failing=configuration" >> "$GITHUB_OUTPUT"
+            if [ "$EVENT_NAME" = workflow_dispatch ]; then echo "skip_alert=true" >> "$GITHUB_OUTPUT"; fi
+            exit 1
+          fi
           if [ "$PROBE_FAILED" = true ]; then
             echo "::error::cluster-probe failed; nothing was purchased"
             exit 1
@@ -217,11 +215,6 @@ jobs:
           fi
           origin_pattern='^https://[abcdefghijklmnopqrstuvwxyz0123456789.-]+$'
           sha_pattern='^[0123456789abcdef]{40}$'
-          base_url="${DISPATCH_BASE_URL:-$PROD_BASE_URL}"
-          if [ "$base_url" != "$PROD_BASE_URL" ]; then
-            echo "::error::purchase target must be the production fixture origin"
-            exit 1
-          fi
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             base_url="${DISPATCH_BASE_URL:-$PROD_BASE_URL}"
             expected_sha="$DISPATCH_SHA"
@@ -231,9 +224,6 @@ jobs:
           elif [ "$EVENT_NAME" = "workflow_run" ]; then
             base_url="$PROD_BASE_URL"
             expected_sha="$CLUSTER_SHA"
-          elif [ "$EVENT_NAME" = "deployment_status" ]; then
-            base_url="$PROD_BASE_URL"
-            expected_sha="$DEPLOYMENT_SHA"
           else
             base_url="$PROD_BASE_URL"
             expected_sha="$STATUS_SHA"
@@ -286,6 +276,52 @@ jobs:
             echo "::error::the deployed commit does not support automated purchase outcomes; deploy the purchase runner update first"
             exit 1
           fi
+      - name: Wait for fixture reseeding to finish
+        id: fixture-idle
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          echo "measured=true" >> "$GITHUB_OUTPUT"
+          deadline=$(( $(date +%s) + 600 ))
+          fail_wait() {
+            echo "::error::fixture-idle: $1; no purchase started; purchase status error"
+            echo "purchase-e2e: STATUS error"
+            echo "failing=fixture-idle" >> "$GITHUB_OUTPUT"
+            exit 1
+          }
+          read_actions() {
+            remaining=$(( deadline - $(date +%s) ))
+            if [ "$remaining" -le 0 ]; then fail_wait "timed out waiting for prod-smoke"; fi
+            if [ "$remaining" -gt 20 ]; then remaining=20; fi
+            timeout "${remaining}s" gh api --paginate --slurp "$1"
+          }
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            active=""
+            for run_status in in_progress queued; do
+              runs=$(read_actions "repos/$REPOSITORY/actions/workflows/prod-smoke.yml/runs?status=$run_status&per_page=100") || fail_wait "workflow API unavailable"
+              ids=$(jq -er 'if type == "array" and length > 0 and all(.[]; (.workflow_runs | type) == "array" and
+                all(.workflow_runs[]; (.id | type) == "number" and (.status | type) == "string")) then
+                [.[] | .workflow_runs[] | select(.status != "completed") | .id | tostring] | join(" ")
+                else error("invalid runs") end' <<< "$runs") || fail_wait "workflow API unreadable"
+              active="$active $ids"
+            done
+            active=$(tr ' ' '\n' <<< "$active" | sort -u)
+            busy=false
+            for run_id in $active; do
+              jobs=$(read_actions "repos/$REPOSITORY/actions/runs/$run_id/jobs?per_page=100") || fail_wait "jobs API unavailable"
+              state=$(jq -er 'if type == "array" and length > 0 and all(.[]; (.jobs | type) == "array" and
+                all(.jobs[]; (.name | type) == "string" and (.status | type) == "string")) then
+                [.[] | .jobs[] | select(.name == "smoke" and .status != "completed")] | length > 0 | tostring
+                else error("invalid jobs") end' <<< "$jobs") || fail_wait "jobs API unreadable"
+              if [ "$state" = true ]; then busy=true; fi
+            done
+            if [ "$busy" = false ]; then exit 0; fi
+            sleep 15
+          done
+          fail_wait "timed out waiting for prod-smoke"
       - name: Verify the deployment still serves the expected commit
         id: alias
         env:
@@ -356,6 +392,8 @@ jobs:
         id: failures
         if: always()
         env:
+          WAIT_CHECKED: ${{ steps.fixture-idle.outputs.measured }}
+          WAIT_FAILING: ${{ steps.fixture-idle.outputs.failing }}
           TARGET_FAILING: ${{ steps.target.outputs.failing }}
           ALIAS_FAILING: ${{ steps.alias.outputs.failing }}
           SMOKE_FAILING: ${{ steps.smoke.outputs.failing }}
@@ -368,7 +406,7 @@ jobs:
         shell: bash
         run: |
           failing=""
-          for name in "$TARGET_FAILING" "$ALIAS_FAILING" "$SMOKE_FAILING"; do
+          for name in "$TARGET_FAILING" "$WAIT_FAILING" "$ALIAS_FAILING" "$SMOKE_FAILING"; do
             if [ -n "$name" ]; then failing="${failing:+$failing,}$name"; fi
           done
           if [ "$STATUS_READY" != true ]; then failing="${failing:+$failing,}commit-status"; fi
@@ -383,6 +421,7 @@ jobs:
           measured="${measured:+$measured,}provider-unavailable"
           if [ "$CLUSTER_CHECKED" = true ]; then measured="${measured:+$measured,}cluster-probe"; fi
           if [ -n "$PURCHASE_OUTCOME" ]; then measured="${measured:+$measured,}configuration,runner,runner-timeout,monitor-setup,commit-status"; fi
+          if [ "$WAIT_CHECKED" = true ]; then measured="${measured:+$measured,}fixture-idle"; fi
           echo "checks=$measured" >> "$GITHUB_OUTPUT"
       - name: Classify the commit status
         id: status-result
@@ -429,7 +468,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Gate the alert on a state change
         id: alert
-        if: always() && steps.bootstrap.outcome == 'success'
+        if: always() && steps.bootstrap.outcome == 'success' && steps.target.outputs.skip_alert != 'true'
         uses: ./.github/actions/alert-gate
         with:
           monitor: purchase-prod-smoke.yml

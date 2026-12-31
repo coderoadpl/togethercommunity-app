@@ -38,11 +38,10 @@ import {
   generateForwardingSecret,
   LEGACY_ACCOUNT_API_VERSION,
   listRecentEvents,
-  listPurchaseTestSessions,
+  listPaymentRefunds,
   refundTestRemainder,
   PurchaseProviderUnavailable,
   listWebhookEndpoints,
-  listPaymentRefunds,
   PAID_CHECKOUT_EVENT_TYPES,
   PROVIDER_API_ORIGIN,
   paymentIntentOf,
@@ -54,6 +53,8 @@ import {
   webhookSignatureHeader,
   type ProviderEvent,
 } from './purchase-e2e-provider.js';
+
+import { recoverPreviousPurchases, PurchaseRecoveryError, UNAPPLIED_REFUND_MESSAGE } from './purchase-e2e-recovery.js';
 
 type Fetch = typeof fetch;
 
@@ -165,8 +166,6 @@ const DEFAULT_TIMING: Timing = {
 };
 
 const PRODUCTION_TIMING: Timing = { ...DEFAULT_TIMING, webhookTimeoutMs: 45_000, refundTimeoutMs: 60_000 };
-const CLEANUP_LOOKBACK_MS = 7 * 86_400_000;
-const UNAPPLIED_REFUND_MESSAGE = 'refund recorded by the provider was not applied by the application; reseed required';
 
 class PurchaseConfigurationError extends Error {}
 class PurchaseApplicationUnavailable extends Error {}
@@ -218,7 +217,7 @@ const createRun = <Name extends string>(names: readonly Name[]) => {
         checks.push({ name, status: 'failed', ms: Date.now() - startedAt, detail: cause instanceof Error ? cause.message : String(cause),
           ...(cause instanceof PurchaseProviderUnavailable ? { inconclusive: true } : {}),
           ...(cause instanceof PurchaseDeploymentChanged ? { inconclusive: true, deploymentChanged: true } : {}),
-          ...(cause instanceof PurchaseConfigurationError ? { configuration: true } : {}) });
+          ...(cause instanceof PurchaseConfigurationError || cause instanceof PurchaseRecoveryError ? { configuration: true } : {}) });
         return null;
       }
     },
@@ -763,8 +762,17 @@ const runProductionPurchaseE2e = async (
   let paidLockerSession: string | null = null;
   const startedCheckouts: PurchaseSmokeCheckout[] = [];
   const key = options.keys.restricted;
-  const readResult = async (checkout: PurchaseSmokeCheckout): Promise<PurchaseSmokeResult> =>
-    checkResultIdentity(valueOf(await shop.getPurchaseSmokeResult(checkout.reference), 'purchase smoke result'), checkout);
+  const visibleOrders = new Set<string>();
+  let fixtureReseeded = false;
+  const readResult = async (checkout: PurchaseSmokeCheckout): Promise<PurchaseSmokeResult> => {
+    const saved = checkResultIdentity(valueOf(await shop.getPurchaseSmokeResult(checkout.reference), 'purchase smoke result'), checkout);
+    if (saved.order === null && visibleOrders.has(checkout.reference)) {
+      fixtureReseeded = true;
+      throw new PurchaseDeploymentChanged('fixture reseeded during purchase');
+    }
+    if (saved.order !== null) visibleOrders.add(checkout.reference);
+    return saved;
+  };
 
   const describePreflightFailure = (cause: unknown): Error => {
     if (cause instanceof PurchaseProviderUnavailable || cause instanceof PurchaseApplicationUnavailable) return cause;
@@ -799,44 +807,9 @@ const runProductionPurchaseE2e = async (
     return result();
   }
 
-  const previous = await run.step('cleanup-previous', async () => {
-    const deadline = timing.now() + timing.refundTimeoutMs;
-    const pending = new Map<string, string>();
-    const since = Math.max(0, Math.floor((timing.now() - CLEANUP_LOOKBACK_MS) / 1000));
-    for (const session of await listPurchaseTestSessions(request, key, since)) {
-      const reference = session.metadata?.['purchaseSmokeReference'];
-      if (session.metadata?.['tenantId'] !== SMOKE_TENANT_ID || reference === undefined || !z.string().uuid().safeParse(reference).success) continue;
-      if (session.payment_status !== 'paid') continue;
-      const own = await shop.getPurchaseSmokeResult(reference);
-      if (!own.ok && own.error.code === 'not_found') continue;
-      const checkout = valueOf(own, 'cleanup ownership');
-      if (checkout.sessionId !== session.id || checkout.reference !== reference) throw new Error('cleanup ownership does not match the provider session');
-      if (checkout.refundState === 'full') continue;
-      const intent = paymentIntentOf(session);
-      if (intent === null) throw new Error('paid cleanup session has no payment intent');
-      const settled = await listPaymentRefunds(request, key, intent);
-      if (settled.filter((refund) => refund.status === 'succeeded').reduce((total, refund) => total + refund.amount, 0) !== session.amount_total) {
-        await refundTestRemainder(request, key, session.id, PRODUCTION_TOTALS[checkout.scenario], intent);
-      }
-      pending.set(session.id, reference);
-    }
-    if (pending.size > 0) {
-      const reconciliation = createShopManagementClient({ baseUrl: origin, apiKey: options.shopKey,
-        fetchImpl: (input, init) => request(input, { ...init, signal: AbortSignal.timeout(Math.max(1, deadline - timing.now())) }) });
-      await pollFor(timing, Math.max(0, deadline - timing.now()), async () => {
-        for (const [sessionId, reference] of pending) {
-          if (timing.now() >= deadline) return null;
-          const response = await reconciliation.getPurchaseSmokeResult(reference);
-          if (timing.now() >= deadline) return null;
-          const applied = valueOf(response, 'cleanup refund reconciliation');
-          if (applied.sessionId !== sessionId || applied.reference !== reference) throw new Error('cleanup ownership does not match the provider session');
-          if (applied.refundState === 'full') pending.delete(sessionId);
-        }
-        return pending.size === 0 ? true : null;
-      }, () => new PurchaseConfigurationError(UNAPPLIED_REFUND_MESSAGE));
-    }
-    return true;
-  });
+  const previous = await run.step('cleanup-previous', () => recoverPreviousPurchases({
+    request, origin, shopKey: options.shopKey, key, timing, totals: PRODUCTION_TOTALS, valueOf,
+  }));
   if (previous === null) {
     run.skipRest('previous purchase cleanup failed; no checkout was started');
     return result();
@@ -865,6 +838,10 @@ const runProductionPurchaseE2e = async (
 
   try {
     for (const scenario of PRODUCTION_SCENARIOS) {
+      if (fixtureReseeded) {
+        for (const name of [`start-${scenario}`, `pay-${scenario}`, `paid-${scenario}`] as const) run.skip(name, 'fixture reseeded during purchase');
+        continue;
+      }
       const checkout = await run.step(`start-${scenario}`, async () => {
         const started = scenario === 'digital-course' && prefetched !== null
           ? prefetched
@@ -1032,7 +1009,7 @@ const runProductionPurchaseE2e = async (
     if (!response.ok) throw new Error('application health request failed');
     const health = envelopeSchema(healthOutputSchema).parse(await response.json());
     if (!health.ok) throw new Error('application health request failed');
-    if (health.data.sha !== identity) throw new PurchaseDeploymentChanged('deployment changed during purchase; result cannot be attributed');
+    if (health.data.sha !== identity) throw new PurchaseDeploymentChanged('fixture reseeded during purchase; deployment changed');
   });
   return result();
 };
@@ -1279,11 +1256,10 @@ export const purchaseE2eLog = (result: PurchaseE2eResult): string => {
       : /application (?:health )?request/.test(check.detail ?? '') ? 'application request failed, timed out or redirected; no purchase started' : /fingerprint|production database/i.test(check.detail ?? '')
       ? 'database fingerprint mismatch; verify PRODUCTION_DATABASE_FINGERPRINT; no credentials sent'
       : /commit mismatch/.test(check.detail ?? '') ? 'deployment commit mismatch; no credentials sent' : 'target identity check failed; no credentials sent';
-    const detail = check.name === 'cleanup-previous' && check.configuration === true && check.detail === UNAPPLIED_REFUND_MESSAGE
-      ? ` — ${UNAPPLIED_REFUND_MESSAGE}` : check.name === 'key-expiry' && check.detail !== null && check.detail !== '' ? ` — ${check.detail}` : (check.name === 'preflight' || check.name === 'shop-key') && check.status === 'failed' && check.detail !== null
+    const detail = check.deploymentChanged === true ? ' — fixture reseeded during purchase; result is inconclusive' : check.name === 'cleanup-previous' && check.configuration === true && [UNAPPLIED_REFUND_MESSAGE, 'previous purchase sweep exceeded 90 seconds; next run retries owned cleanup'].includes(check.detail ?? '')
+      ? ` — ${check.detail}` : check.name === 'key-expiry' && check.detail !== null && check.detail !== '' ? ` — ${check.detail}` : (check.name === 'preflight' || check.name === 'shop-key') && check.status === 'failed' && check.detail !== null
       ? ` — ${check.detail}` : check.name === 'target' && check.status === 'failed' ? ` — ${targetDetail}`
-        : check.name === 'target-final' && check.status === 'failed' ? check.deploymentChanged === true
-          ? ' — deployment changed during purchase; result is inconclusive' : ' — application health request failed after purchase' : '';
+        : check.name === 'target-final' && check.status === 'failed' ? ' — application health request failed after purchase' : '';
     return `  [${check.status}] ${check.name} (${String(check.ms)}ms)${detail}`;
   });
   if (result.checks.some((check) => check.name === 'key-expiry' && check.status === 'ok' && check.detail !== null && check.detail !== '')) {

@@ -2,8 +2,8 @@ import { and, eq } from 'drizzle-orm';
 
 import type { AccessItem, PurchaseSmokeStoredReceipt } from '#core/domain/index.js';
 
-import type { Db } from './client.js';
-import { orders, purchaseSmokeReceipts, products } from './schema.js';
+import type { Db } from '#adapters/db/client.js';
+import { orders, purchaseSmokeReceipts, products } from '#adapters/db/schema.js';
 
 export const setPurchaseSmokeOrder = async (
   db: Db, tenantId: string, reference: string,

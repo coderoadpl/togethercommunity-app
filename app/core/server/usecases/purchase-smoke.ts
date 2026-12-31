@@ -225,5 +225,6 @@ export const getPurchaseSmokeResult = async (
       && (candidate.lines === undefined ? candidate.productId === SMOKE_PURCHASE_COURSE_PRODUCT_ID
         : candidate.lines.some((line) => line.productId === SMOKE_PURCHASE_COURSE_PRODUCT_ID && line.productType !== 'physical'))),
   };
-  return ok(purchaseSmokeResultSchema.parse({ ...checkoutResult, order, courseAccess }));
+  const projected = purchaseSmokeResultSchema.safeParse({ ...checkoutResult, order, courseAccess });
+  return projected.success ? ok(projected.data) : err(appError('internal', 'Invalid purchase smoke result'));
 };

@@ -57,6 +57,7 @@ jobs:
         working-directory: app
     env:
       NODE_OPTIONS: --max-old-space-size=6144
+      MIGRATION_TEST_PG_CONTAINER: postgres
       DATABASE_URL: postgres://together:together@localhost:5432/together
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
@@ -85,7 +86,7 @@ jobs:
         uses: ./.github/actions/service-container
         with:
           name: postgres
-          image: public.ecr.aws/docker/library/postgres:16@sha256:33f923b05f64ca54ac4401c01126a6b92afe839a0aa0a52bc5aeb5cc958e5f20
+          image: public.ecr.aws/docker/library/postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
           port: 5432:5432
           container-env: |
             POSTGRES_USER=together
@@ -95,6 +96,15 @@ jobs:
           health-interval: 10s
           health-timeout: 5s
           health-retries: '5'
+      - name: Verify PostgreSQL 17
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          server_version_num=$(docker exec postgres psql --username together --dbname together --no-psqlrc --tuples-only --no-align --command 'SHOW server_version_num')
+          if [[ ! "$server_version_num" =~ ^[0-9]{6}$ ]] || (( server_version_num < 170000 || server_version_num > 179999 )); then
+            echo "::error::Expected PostgreSQL 17 (server_version_num 170000-179999), got $server_version_num."
+            exit 1
+          fi
       - run: pnpm install --frozen-lockfile
         timeout-minutes: 10
       - name: Check the web bundle budget
@@ -449,7 +459,7 @@ jobs:
         uses: ./.github/actions/service-container
         with:
           name: postgres
-          image: public.ecr.aws/docker/library/postgres:16@sha256:33f923b05f64ca54ac4401c01126a6b92afe839a0aa0a52bc5aeb5cc958e5f20
+          image: public.ecr.aws/docker/library/postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
           port: 5432:5432
           container-env: |
             POSTGRES_USER=together
@@ -459,6 +469,15 @@ jobs:
           health-interval: 10s
           health-timeout: 5s
           health-retries: '5'
+      - name: Verify PostgreSQL 17
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          server_version_num=$(docker exec postgres psql --username together --dbname together --no-psqlrc --tuples-only --no-align --command 'SHOW server_version_num')
+          if [[ ! "$server_version_num" =~ ^[0-9]{6}$ ]] || (( server_version_num < 170000 || server_version_num > 179999 )); then
+            echo "::error::Expected PostgreSQL 17 (server_version_num 170000-179999), got $server_version_num."
+            exit 1
+          fi
       - run: pnpm install --frozen-lockfile
         timeout-minutes: 10
       - run: pnpm run smoke
@@ -518,7 +537,7 @@ jobs:
         uses: ./.github/actions/service-container
         with:
           name: postgres
-          image: public.ecr.aws/docker/library/postgres:16@sha256:33f923b05f64ca54ac4401c01126a6b92afe839a0aa0a52bc5aeb5cc958e5f20
+          image: public.ecr.aws/docker/library/postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
           port: 5432:5432
           container-env: |
             POSTGRES_USER=together
@@ -528,6 +547,15 @@ jobs:
           health-interval: 10s
           health-timeout: 5s
           health-retries: '5'
+      - name: Verify PostgreSQL 17
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          server_version_num=$(docker exec postgres psql --username together --dbname together --no-psqlrc --tuples-only --no-align --command 'SHOW server_version_num')
+          if [[ ! "$server_version_num" =~ ^[0-9]{6}$ ]] || (( server_version_num < 170000 || server_version_num > 179999 )); then
+            echo "::error::Expected PostgreSQL 17 (server_version_num 170000-179999), got $server_version_num."
+            exit 1
+          fi
       - run: pnpm install --frozen-lockfile
         timeout-minutes: 10
       - if: matrix.browser

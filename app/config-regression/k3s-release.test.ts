@@ -9,6 +9,7 @@ import { z } from 'zod';
 
 import { DOMAIN_ROUTING_CHECK_PATH } from '../core/domain/domain-routing-challenge.js';
 import { generateCaddyRoutes } from '../scripts/generate-caddy-routes.js';
+import { verifyRelease } from '../scripts/verify-release-checks.js';
 import { migrationManifest } from '../../deploy/build-release.mjs';
 
 const app = join(import.meta.dirname, '..');
@@ -848,5 +849,148 @@ describe('K3s release artifacts', () => {
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
+  });
+});
+
+describe('release verification workflow', () => {
+  const sha = 'a'.repeat(40);
+  const otherSha = 'b'.repeat(40);
+
+  it('gates signing and approval on verification and pins both checkouts to the same SHA', () => {
+    const workflow = z.object({
+      env: z.record(z.string()),
+      jobs: z.record(z.object({
+        if: z.string(),
+        env: z.record(z.string()).optional(),
+        needs: z.array(z.string()).optional(),
+        environment: z.string().optional(),
+        permissions: z.record(z.string()),
+        outputs: z.record(z.string()).optional(),
+        steps: z.array(z.object({
+          uses: z.string().optional(),
+          with: z.record(z.unknown()).optional(),
+          run: z.string().optional(),
+          env: z.record(z.string()).optional(),
+        }).passthrough()),
+      }).passthrough()),
+    }).parse(parse(readFileSync(join(repo, '.github/workflows/release-production.yml'), 'utf8')));
+    const verify = workflow.jobs['verify'];
+    const publish = workflow.jobs['publish'];
+    expect(verify?.environment).toBeUndefined();
+    expect(verify?.permissions).toEqual({ contents: 'read', actions: 'read' });
+    expect(publish?.permissions).toEqual({ contents: 'read', actions: 'read', packages: 'write', 'id-token': 'write' });
+    expect(publish?.needs).toEqual(['verify']);
+    expect(publish?.environment).toBe('k3s-release-signing');
+    expect(verify?.outputs?.['verified_sha']).toBe('${{ steps.verify.outputs.verified_sha }}');
+    expect(JSON.parse(workflow.env['REQUIRED_CI_WORKFLOWS'] ?? 'null')).toEqual(['.github/workflows/ci.yml']);
+    expect(publish?.steps.some(({ run: command }) => /(?:pnpm install|npm install|npm ci)/.test(command ?? ''))).toBe(false);
+    for (const target of [verify, publish]) {
+      expect(target?.if).toBe("github.repository == 'coderoadpl/togethercommunity-app' && github.ref == 'refs/heads/main'");
+      const checkout = target?.steps.find(({ uses }) => uses?.startsWith('actions/checkout@'));
+      expect(checkout?.with?.['ref']).toBe('${{ github.sha }}');
+    }
+    expect(workflow.env['GH_TOKEN']).toBeUndefined();
+    expect(publish?.env?.['GH_TOKEN']).toBeUndefined();
+    for (const step of publish?.steps ?? []) expect(step.env?.['GH_TOKEN']).toBeUndefined();
+    const signing = publish?.steps.find(({ run: command }) => command?.includes('cosign sign'))?.run ?? '';
+    expect(signing).toContain('assert_verified_commit\nGH_TOKEN="$ci_token" bash app/scripts/verify-release-ci.sh\ncosign sign');
+    expect(signing.split('\n').filter((line) => line.includes('GH_TOKEN')))
+      .toEqual(['GH_TOKEN="$ci_token" bash app/scripts/verify-release-ci.sh']);
+    expect(signing).not.toMatch(/\$\{\{[^}]*token[^}]*\}\}/i);
+    expect(signing.split('\n').filter((line) => line.includes('ci_token'))).toEqual([
+      'ci_token="$GHCR_TOKEN"', 'GH_TOKEN="$ci_token" bash app/scripts/verify-release-ci.sh',
+    ]);
+    expect(signing).toContain('ci_token="$GHCR_TOKEN"\nunset GHCR_TOKEN\n');
+    expect(signing.indexOf('unset GHCR_TOKEN\n')).toBeLessThan(signing.indexOf('docker buildx build'));
+
+    expect(signing.match(/^assert_verified_commit$/gm)).toHaveLength(2);
+  });
+
+  it.each([
+    { status: 'completed', conclusion: 'failure', run_attempt: 1, expected: 1 },
+    { status: 'in_progress', conclusion: null, run_attempt: 1, expected: 1 },
+    { status: 'completed', conclusion: 'cancelled', run_attempt: 1, expected: 1 },
+    { status: 'completed', conclusion: 'success', run_attempt: 1, expected: 0 },
+    { status: 'completed', conclusion: 'success', run_attempt: 2, expected: 1 },
+  ])('rechecks changed CI before any signature: %o', async ({ status, conclusion, run_attempt, expected }) => {
+    const workflow = z.object({ env: z.record(z.string()), jobs: z.object({ publish: z.object({
+      steps: z.array(z.object({ run: z.string().optional() })),
+    }) }) }).parse(parse(readFileSync(join(repo, '.github/workflows/release-production.yml'), 'utf8')));
+    const signing = workflow.jobs.publish.steps.find(({ run: command }) => command?.includes('cosign sign'))?.run ?? '';
+    const initialEnd = signing.indexOf('assert_verified_commit\n') + 'assert_verified_commit\n'.length;
+    const captureStart = signing.indexOf('ci_token="$GHCR_TOKEN"\n');
+    const captureEnd = signing.indexOf('unset GHCR_TOKEN\n', captureStart) + 'unset GHCR_TOKEN\n'.length;
+    expect(captureStart).toBeGreaterThan(initialEnd);
+    const firstSignature = signing.indexOf('cosign sign');
+    const recheckStart = signing.lastIndexOf('assert_verified_commit\n', firstSignature);
+    const signatureEnd = signing.indexOf('\n', firstSignature);
+    expect(recheckStart).toBeGreaterThan(initialEnd);
+    const directory = mkdtempSync(join(tmpdir(), 'release-signing-ci-'));
+    try {
+      const bin = join(directory, 'bin');
+      mkdirSync(bin);
+      const pages = join(directory, 'pages.json');
+      const query = join(directory, 'query.txt');
+      const marker = join(directory, 'signature');
+      const greenRun = {
+        id: 100, path: '.github/workflows/ci.yml', event: 'push', head_branch: 'main', head_sha: sha,
+        run_attempt: 1, status: 'completed', conclusion: 'success',
+      };
+      const verificationEnv = {
+        GITHUB_SHA: sha, GITHUB_REPOSITORY: 'owner/repo', GITHUB_TOKEN: 'test-token',
+        REQUIRED_CI_WORKFLOWS: workflow.env['REQUIRED_CI_WORKFLOWS'],
+      };
+      await expect(verifyRelease(verificationEnv, async () => Response.json({ workflow_runs: [greenRun] }))).resolves.toBe(sha);
+      writeFileSync(pages, JSON.stringify({ workflow_runs: [{ ...greenRun, run_attempt, status, conclusion }] }));
+      writeFileSync(join(bin, 'curl'), [
+        '#!/bin/sh', 'set -eu', String.raw`printf '%s\n' "$@" >> "$CI_QUERY"`,
+        'while [ "$#" -gt 0 ]; do',
+        '  case "$1" in --output) cp "$CI_RUN_PAGES" "$2"; shift 2 ;; *) shift ;; esac',
+        'done', 'printf 200', '',
+      ].join('\n'));
+      chmodSync(join(bin, 'curl'), 0o755);
+      const result = spawnSync('bash', ['--noprofile', '--norc', '-c', [
+        `git() { printf '%s\\n' "$GITHUB_SHA"; }`,
+        "cosign() { bash -c '[ -z \"${GH_TOKEN+x}\" ] && [ -z \"${ci_token+x}\" ] && [ -z \"${GHCR_TOKEN+x}\" ]'; printf signed > \"$SIGNATURE_MARKER\"; }",
+        signing.slice(0, initialEnd), signing.slice(captureStart, captureEnd),
+        "bash -c '[ -z \"${GH_TOKEN+x}\" ] && [ -z \"${ci_token+x}\" ] && [ -z \"${GHCR_TOKEN+x}\" ]'",
+        signing.slice(recheckStart, signatureEnd),
+      ].join('\n')], {
+        cwd: repo, encoding: 'utf8', env: {
+          ...process.env, ...verificationEnv, GH_TOKEN: undefined, GITHUB_TOKEN: undefined, GHCR_TOKEN: 'test-token', VERIFIED_SHA: sha,
+          PATH: `${bin}:${process.env['PATH'] ?? ''}`, RUNNER_TEMP: directory,
+          CI_RUN_PAGES: pages, CI_QUERY: query, SIGNATURE_MARKER: marker,
+          APP_IMAGE: 'synthetic-image', app: `sha256:${'a'.repeat(64)}`,
+        },
+      });
+      expect(result.status, result.stderr).toBe(expected);
+      expect(existsSync(marker)).toBe(expected === 0);
+      expect(readFileSync(query, 'utf8')).toContain(`head_sha=${sha}&event=push`);
+      if (expected !== 0) expect(result.stderr).toContain(sha);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { checkout: sha, verified: sha, workflow: sha, expected: 0 },
+    { checkout: otherSha, verified: sha, workflow: sha, expected: 1 },
+    { checkout: sha, verified: otherSha, workflow: sha, expected: 1 },
+    { checkout: sha, verified: sha, workflow: otherSha, expected: 1 },
+    { checkout: sha, verified: '', workflow: sha, expected: 1 },
+  ])('checks the actual signing guard against mismatched revisions: %o', ({ checkout, verified, workflow, expected }) => {
+    const parsed = z.object({ jobs: z.object({ publish: z.object({ steps: z.array(z.object({
+      run: z.string().optional(),
+    })) }) }) }).parse(parse(readFileSync(join(repo, '.github/workflows/release-production.yml'), 'utf8')));
+    const signing = parsed.jobs.publish.steps.find(({ run: command }) => command?.includes('cosign sign'))?.run ?? '';
+    const firstAssertion = signing.indexOf('assert_verified_commit\n');
+    expect(firstAssertion).toBeGreaterThan(0);
+    const guard = signing.slice(0, firstAssertion + 'assert_verified_commit\n'.length);
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-c', `git() { printf '%s\\n' "$CHECKOUT_SHA"; }\n${guard}`], {
+      encoding: 'utf8',
+      env: { ...process.env, CHECKOUT_SHA: checkout, VERIFIED_SHA: verified, GITHUB_SHA: workflow },
+    });
+    expect(result.status, result.stderr).toBe(expected);
+    if (expected !== 0) expect(result.stdout).toContain(`does not match verified commit ${verified}`);
   });
 });

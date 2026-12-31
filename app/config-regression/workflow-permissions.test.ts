@@ -58,7 +58,10 @@ const cases = [
   {
     file: 'release-production.yml',
     defaults: {},
-    jobs: { publish: { contents: 'read', packages: 'write', 'id-token': 'write' } },
+    jobs: {
+      verify: { contents: 'read', actions: 'read' },
+      publish: { contents: 'read', actions: 'read', packages: 'write', 'id-token': 'write' },
+    },
   },
   {
     file: 'release-sdk.yml',

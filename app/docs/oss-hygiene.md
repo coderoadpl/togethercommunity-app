@@ -115,13 +115,22 @@ compare the merge base to the head; matrix legs reuse the same pinned SHAs.
 
 The AI uses `claude-sonnet-5-5` at high effort with read-only tools confined to a
 runner-temporary input directory. `index.txt` lists every input file with its size
-and part number, plus only the paths with content in that part. The complete change
-path list appears once in `change-paths.txt` in part 1 and is used separately for
-verdict path validation. Indexes and that full list count toward the byte cap.
+and part number, plus only the paths with content in that part. For a patch or
+transient-additions source that was split, it records the source identifier, piece
+number, total pieces and the parts containing the other pieces. Sources are
+identified by the partitioner, not by PR text; separate patches for the same path
+remain separate sources. A piece marked `complete at line boundary` may be judged
+as complete input. A piece marked `split inside line` must still produce an
+`incomplete-input` block, because only a line longer than a whole part may be cut
+in the middle. The complete change path list appears once in `change-paths.txt` in
+part 1 and is used separately for verdict path validation. Indexes and that full
+list count toward the byte cap.
 Adjacent small patches share `patches/NNNN.patch` files up to 12000 UTF-8 bytes
 so a wide change can be read within the 50-turn budget. Each patch retains its
 own `Path:` header and real newlines. Larger patches stay separate; oversized paths
-are split by hunks, then lines when a hunk itself is too large. Intermediate additions
+are split by hunks, then complete lines when a hunk itself is too large. A line that
+fits in an empty part is moved to the next part instead of being cut because the
+current part has less room. Intermediate additions
 absent from the net diff appear in `transient-additions.patch`. Commit messages,
 PR text and skipped-content inventory appear in part 1. Each part is at most 150000
 UTF-8 bytes; more than eight parts fails closed with a fixed message. A matrix

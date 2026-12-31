@@ -130,7 +130,7 @@ function splitPatch(patch: Patch, limit: number, source: string): PatchPiece[] {
 
 const fragmentKey = (fragment: Pick<Fragment, 'source' | 'transient'>): string => `${fragment.transient ? 'transient' : 'patch'}:${fragment.source}`;
 
-type FragmentGroup = { key: string; fragments: Fragment[] };
+type FragmentGroup = { fragments: Fragment[] };
 type FragmentIndex = { groups: Map<string, FragmentGroup>; partByOrder: Map<number, number> };
 
 function fragmentIndex(parts: readonly PartAssembly[]): FragmentIndex {
@@ -139,7 +139,7 @@ function fragmentIndex(parts: readonly PartAssembly[]): FragmentIndex {
   for (const [partIndex, part] of parts.entries()) {
     for (const fragment of part.fragments) {
       const key = fragmentKey(fragment);
-      const group = groups.get(key) ?? { key, fragments: [] };
+      const group = groups.get(key) ?? { fragments: [] };
       group.fragments.push(fragment);
       groups.set(key, group);
       partByOrder.set(fragment.order, partIndex + 1);

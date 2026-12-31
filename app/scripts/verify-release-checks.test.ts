@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -119,9 +120,48 @@ describe('GitHub API verification', () => {
     },
   );
 
-  it('fails closed if GitHub denies access', async () => {
-    await expect(verifyRelease(env, vi.fn<typeof fetch>(async () => new Response('', { status: 403 }))))
-      .rejects.toThrow(`Cannot verify commit ${sha}`);
+  it('retries a server error before accepting CI', async () => {
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('', { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ workflow_runs: [run] }));
+    await expect(verifyRelease(env, request)).resolves.toBe(sha);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses CI after three server errors', async () => {
+    const request = vi.fn<typeof fetch>(async () => new Response('', { status: 502 }));
+    await expect(verifyRelease(env, request)).rejects.toThrow('HTTP 502');
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it('retries a network failure before accepting CI', async () => {
+    const request = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError('Network unavailable'))
+      .mockResolvedValueOnce(Response.json({ workflow_runs: [run] }));
+    await expect(verifyRelease(env, request)).resolves.toBe(sha);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses CI after three request timeouts', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+      .mockImplementation(() => AbortSignal.abort(new DOMException('Request timed out', 'TimeoutError')));
+    try {
+      const request = vi.fn<typeof fetch>(async (_url, options) => {
+        options?.signal?.throwIfAborted();
+        return Response.json({ workflow_runs: [run] });
+      });
+      await expect(verifyRelease(env, request)).rejects.toThrow(`Cannot verify commit ${sha}`);
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(timeout).toHaveBeenCalledTimes(3);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('fails closed without retrying when GitHub denies access', async () => {
+    const request = vi.fn<typeof fetch>(async () => new Response('', { status: 403 }));
+    await expect(verifyRelease(env, request)).rejects.toThrow(`Cannot verify commit ${sha}`);
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it('fails closed if GitHub returns malformed run data', async () => {
@@ -162,6 +202,41 @@ describe('GitHub API verification', () => {
       await expect(verifyRelease({ ...env, GITHUB_STEP_SUMMARY: summary }, request)).rejects.toThrow(sha);
       expect(existsSync(summary)).toBe(false);
       expect(request.mock.calls.every(([, options]) => options?.method === 'GET')).toBe(true);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+
+describe('pre-signing API transport', () => {
+  it.each([
+    { pages: [{ workflow_runs: [run] }], apiExit: 1, accepted: false },
+    { pages: { workflow_runs: [run] }, apiExit: 0, accepted: false },
+    { pages: [{ workflow_runs: [{ ...run, run_attempt: null }] }], apiExit: 0, accepted: false },
+    { pages: [{ workflow_runs: [] }], apiExit: 0, accepted: false },
+    { pages: [{ workflow_runs: [{ ...run, conclusion: 'failure' }] },
+      { workflow_runs: [{ ...run, run_attempt: 2 }] }], apiExit: 0, accepted: true },
+    { pages: [{ workflow_runs: [run] },
+      { workflow_runs: [{ ...run, id: 101, conclusion: 'failure' }] }], apiExit: 0, accepted: false },
+  ])('fails closed on transport or invalid evidence and consumes every page: %o', ({ pages, apiExit, accepted }) => {
+    const directory = mkdtempSync(join(tmpdir(), 'release-ci-transport-'));
+    try {
+      const bin = join(directory, 'bin');
+      mkdirSync(bin);
+      writeFileSync(join(directory, 'pages.json'), JSON.stringify(pages));
+      writeFileSync(join(bin, 'gh'), `#!/bin/sh\ncat "$CI_RUN_PAGES"\nexit "$CI_API_EXIT"\n`);
+      chmodSync(join(bin, 'gh'), 0o755);
+      const result = spawnSync('bash', [join(import.meta.dirname, 'verify-release-ci.sh')], {
+        encoding: 'utf8', env: {
+          ...process.env, ...env, GH_TOKEN: 'test-token', RUNNER_TEMP: directory,
+          PATH: `${bin}:${process.env['PATH'] ?? ''}`,
+          CI_RUN_PAGES: join(directory, 'pages.json'), CI_API_EXIT: String(apiExit),
+        },
+      });
+      expect(result.status === 0, result.stderr).toBe(accepted);
+      if (accepted) expect(result.stdout).toContain(`Accepted CI run 100 (https://github.com/owner/repo/actions/runs/100) for commit ${sha}`);
+      else expect(result.stdout).not.toContain('Accepted CI run');
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

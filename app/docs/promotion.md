@@ -30,12 +30,19 @@ Production is promoted through a pull request from `staging` to `main`.
 
 5. The owner approves the pull request on GitHub. Merge it after that approval.
 
-6. The owner dispatches `.github/workflows/release-production.yml` on `main`
+6. Wait for the latest attempt of `.github/workflows/ci.yml` for a `push` to
+   `main` with `head_sha` equal to the full commit being released to finish with
+   `success`. Check that exact commit, not the latest branch run. The release
+   verifier refuses immediately when CI is missing or unfinished; it does not
+   wait. For a missing or cancelled run, follow [the recovery below](#recovery-the-merge-commit-is-on-main-but-nothing-ran).
+   The owner then dispatches `.github/workflows/release-production.yml` on `main`
    with `edge_mode=default` and approves its protected signing environment. The
    workflow publishes signed app and edge images and a signed release artifact;
    it does not deploy. The owner then updates the pinned release digest in their
    cluster deployment manifests. For Kubernetes deployments, a Vercel build of
    `main` is not production delivery evidence.
+   Always start a new release run; never rerun an old release run, because it
+   retains its original workflow and may bypass the current verification.
    See the [release contract](kubernetes.md#release-workflows).
 
 7. Once `/api/health` reports the promoted commit, confirm a measuring
@@ -100,32 +107,37 @@ and nothing more while the owner fixes one part after the other; see
 
    An empty list confirms the missing CI event, not the production runtime state.
 
-2. The owner follows step 6 of the [runbook](#runbook): publish the signed
-   release for `main` and update the deployed cluster manifest digest. Do not
+2. If the run is missing, a new reviewed promotion must create a new push to
+   `main`. `ci.yml` has no manual trigger. Wait for the latest main-push CI
+   attempt for that new full SHA to complete successfully, then release that
+   new SHA through step 6 of the [runbook](#runbook). The missing run cannot be
+   bypassed with a watchdog acknowledgement or a manual release dispatch.
+
+   If an existing run was cancelled, inspect its cancellation first. CI uses
+   `cancel-in-progress`, so a newer push to `main` can cancel an older commit's
+   run. After confirming the cancellation, the owner can rerun that existing
+   CI run for the same SHA and wait for its newest attempt to finish with
+   `success`. A newer push can cancel it again. Never rerun an unexplained
+   failure merely to turn it green: investigate and fix the cause through a
+   reviewed change instead.
+
+3. The owner publishes the signed release only after that exact commit passes
+   verification, then updates the deployed cluster manifest digest. Do not
    recover a Kubernetes production deployment through the Vercel dashboard.
    `rollback-production.yml` only verifies a signed rollback candidate; an
    actual manifest digest update remains an owner action outside this repository.
 
-3. Once production serves the commit, smoke it explicitly with the full
-   40-character commit (the workflow rejects a shortened one):
+4. Once production serves the released commit, smoke it explicitly with its
+   full 40-character SHA:
 
    ```bash
-   gh workflow run prod-smoke.yml --ref main -f expected_sha=<commit>
+   gh workflow run prod-smoke.yml --ref main -f expected_sha=<released-commit>
    ```
 
-4. The owner sets the repository Actions variable
-   `MAIN_WATCHDOG_ACKNOWLEDGED_SHA` to the full commit. The watchdog's ci run
-   part then passes as "acknowledged by the owner", and the next run that also
-   sees production serving the commit sends `RECOVERED`. The variable covers
-   only that commit; it can stay set, because the next head of `main` is judged
-   normally.
-
-What cannot be recovered today: `ci.yml` has no manual trigger, so the commit's
-`ci` run on `main` and its release tag are not produced until the next push to
-`main`; without the acknowledgement `main-watchdog` keeps reporting the ci run
-part until then. That release number is never tagged: the next promotion
-derives the next minor version, because the untagged promotion still counts,
-and its changelog starts at the last existing tag, so it lists both promotions.
+A watchdog acknowledgement affects only watchdog reporting; it does not supply
+CI evidence or allow signing. A missing CI run also means its release tag was
+not produced. The next reviewed push to `main` has its own commit and release
+number; it does not retroactively create CI evidence or a tag for the old SHA.
 
 ## Promotion Guard
 

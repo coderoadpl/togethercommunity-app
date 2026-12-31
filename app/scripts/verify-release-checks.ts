@@ -1,4 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { appendFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { z } from 'zod';
@@ -21,25 +23,16 @@ type WorkflowRun = z.output<typeof workflowRunSchema>;
 type Env = Readonly<Record<string, string | undefined>>;
 type Fetch = typeof fetch;
 
-const latestCiRun = (sha: string, workflow: string, runs: readonly WorkflowRun[]): WorkflowRun | undefined =>
-  runs.filter((run) => run.head_sha === sha && run.path === workflow
-    && run.event === 'push' && run.head_branch === 'main')
-    .sort((left, right) => right.id - left.id || right.run_attempt - left.run_attempt)[0];
-
-export const verifyReleaseChecks = (sha: string, workflows: readonly string[], runs: readonly WorkflowRun[]): string[] => {
-  shaSchema.parse(sha);
-  return workflows.flatMap((workflow) => {
-    const run = latestCiRun(sha, workflow, runs);
-    if (run === undefined) return [`${workflow} (main push) is missing for commit ${sha}`];
-    if (run.conclusion === 'cancelled') {
-      return [`CI (${workflow}) for commit ${sha} was cancelled. Newer pushes to main cancel CI for earlier commits through the ci-refs/heads/main concurrency group. CI must be run again for this commit and complete successfully before it can be released.`];
-    }
-    if (run.status !== 'completed' || run.conclusion !== 'success') {
-      return [`${workflow} (main push) is ${run.status}/${run.conclusion ?? 'no conclusion'} for commit ${sha}`];
-    }
-    return [];
+const judgeReleaseChecks = (sha: string, workflows: readonly string[], runs: readonly WorkflowRun[]) => {
+  const result = spawnSync('jq', ['-c', '-f', join(import.meta.dirname, 'verify-release-ci.jq')], {
+    input: JSON.stringify({ sha, workflows, runs }), encoding: 'utf8',
   });
+  if (result.status !== 0) throw new Error(`Cannot verify commit ${sha}: release CI filter failed`);
+  return z.object({ accepted: z.array(workflowRunSchema), failures: z.array(z.string()) }).parse(JSON.parse(result.stdout));
 };
+
+export const verifyReleaseChecks = (sha: string, workflows: readonly string[], runs: readonly WorkflowRun[]): string[] =>
+  judgeReleaseChecks(sha, workflows, runs).failures;
 
 export const verifyRelease = async (env: Env, request: Fetch = fetch): Promise<string> => {
   const sha = shaSchema.parse(env['GITHUB_SHA']);
@@ -47,17 +40,31 @@ export const verifyRelease = async (env: Env, request: Fetch = fetch): Promise<s
   const token = z.string().min(1).parse(env['GITHUB_TOKEN']);
   const workflows = workflowsSchema.parse(JSON.parse(z.string().min(1).parse(env['REQUIRED_CI_WORKFLOWS'])));
   const get = async (path: string): Promise<unknown> => {
-    const response = await request(`https://api.github.com/repos/${repository}/${path}`, {
-      method: 'GET',
-      headers: {
-        accept: 'application/vnd.github+json',
-        authorization: `Bearer ${token}`,
-        'x-github-api-version': '2022-11-28',
-      },
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok) throw new Error(`Cannot verify commit ${sha}: GitHub GET ${path} returned HTTP ${String(response.status)}`);
-    return await response.json();
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      let response: Response;
+      try {
+        response = await request(`https://api.github.com/repos/${repository}/${path}`, {
+          method: 'GET',
+          headers: {
+            accept: 'application/vnd.github+json',
+            authorization: `Bearer ${token}`,
+            'x-github-api-version': '2022-11-28',
+          },
+          signal: AbortSignal.timeout(15_000),
+        });
+      } catch {
+        if (attempt === 3) throw new Error(`Cannot verify commit ${sha}: GitHub GET ${path} failed after 3 network attempts`);
+        await new Promise<void>((resolve) => setTimeout(resolve, 250 * attempt));
+        continue;
+      }
+      if (response.status >= 500 && response.status <= 599 && attempt < 3) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 250 * attempt));
+        continue;
+      }
+      if (!response.ok) throw new Error(`Cannot verify commit ${sha}: GitHub GET ${path} returned HTTP ${String(response.status)}`);
+      return await response.json();
+    }
+    throw new Error(`Cannot verify commit ${sha}: GitHub GET ${path} exhausted its attempts`);
   };
   const pages = async (path: string): Promise<WorkflowRun[]> => {
     const all: WorkflowRun[] = [];
@@ -71,12 +78,8 @@ export const verifyRelease = async (env: Env, request: Fetch = fetch): Promise<s
   const runs = (await Promise.all(workflows.map((workflow) => pages(
     `actions/workflows/${workflow.slice(workflow.lastIndexOf('/') + 1)}/runs?head_sha=${sha}&event=push`,
   )))).flat();
-  const failures = verifyReleaseChecks(sha, workflows, runs);
+  const { accepted: acceptedRuns, failures } = judgeReleaseChecks(sha, workflows, runs);
   if (failures.length > 0) throw new Error(failures.join('\n'));
-  const acceptedRuns = workflows.flatMap((workflow) => {
-    const run = latestCiRun(sha, workflow, runs);
-    return run === undefined ? [] : [run];
-  });
   const runUrl = (run: WorkflowRun): string => `https://github.com/${repository}/actions/runs/${String(run.id)}`;
   const summary = env['GITHUB_STEP_SUMMARY'];
   if (summary !== undefined && summary !== '') {

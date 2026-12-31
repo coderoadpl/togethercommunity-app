@@ -33,12 +33,15 @@ import {
   HOSTED_CHECKOUT_ORIGIN,
   LEGACY_ACCOUNT_API_VERSION,
   listRecentEvents,
+  listRecentRefundTotals,
+  PurchaseProviderInventoryError,
   PROVIDER_API_ORIGIN,
   replayCheckoutSession,
   TEST_BUYER_ADDRESS,
   webhookSignatureHeader,
   type ProviderCheckoutSession,
 } from './purchase-e2e-provider.js';
+import { waitForAppCapacity, PurchaseRateLimitError } from './purchase-e2e-app-requests.js';
 
 const PRODUCTION_FINGERPRINT = '0123456789ab';
 const STAGING_FINGERPRINT = 'ba9876543210';
@@ -723,7 +726,7 @@ describe('runPurchaseE2e', () => {
       if (method === 'POST' && url.pathname === API_PATHS.checkoutSession) {
         checkoutBodies.push(JSON.parse(String(init?.body)));
         const message = checkoutBodies.length === 1 ? refusal : 'Stop before payment rk_test_marker_in_checkout_message';
-        return jsonResponse({ ok: false, error: { code: 'validation', message } }, { status: 400 });
+        return jsonResponse({ ok: false, error: { code: /daily checkout limit|test order cap/.test(message) ? 'rate_limited' : 'validation', message } }, { status: /daily checkout limit|test order cap/.test(message) ? 429 : 400 });
       }
       const data = responses.get(`${method} ${url.pathname}`);
       if (data !== undefined) return jsonResponse({ ok: true, data });
@@ -782,15 +785,16 @@ const productionScenarios = ([
 }));
 
 const productionResult = (data: Omit<PurchaseSmokeResult, 'paid' | 'refundState' | 'courseAccess' | 'refundedAmountCents'> &
-  Partial<Pick<PurchaseSmokeResult, 'courseAccess' | 'refundedAmountCents'>>): PurchaseSmokeResult => {
+  Partial<Pick<PurchaseSmokeResult, 'courseAccess' | 'refundedAmountCents'>>, corruptRefundReceipt = false): PurchaseSmokeResult => {
   const status = data.order === null ? null : orderSchema.shape.status.parse(data.order.status);
   const paid = ['paid', 'partially_refunded', 'refunded'].includes(status ?? '');
+  if (status === 'partially_refunded' && !corruptRefundReceipt && !data.receipts.some((receipt) => receipt.type === 'charge.refunded' && (receipt.refundedAmountCents ?? 0) > 0)) throw new Error('Partially refunded fixture requires a refund receipt');
   const retaining = data.courseAccess?.retainedByOtherOrder ?? false;
   const courseAccess = data.order === null || data.scenario !== 'digital-course' ? null : {
     productId: 'product-acme-purchase-course', courseId: 'course-acme-purchase', linkedToOrder: paid,
     active: paid && (status !== 'refunded' || retaining), retainedByOtherOrder: retaining,
     ...data.courseAccess,
-    ...(status === 'pending' ? { active: false, linkedToOrder: false } : {}),
+    ...(!paid ? { active: false, linkedToOrder: false } : {}),
   };
   return { ...data, courseAccess, paid,
     refundedAmountCents: Math.max(0, ...data.receipts.map(({ refundedAmountCents }) => refundedAmountCents ?? 0)),
@@ -852,6 +856,17 @@ const productionFetch = (overrides: FakeProductionOverrides = {}) => {
   const recorded = recordingFetch((url, init) => {
     const headers = new Headers(init?.headers);
     const method = init?.method ?? 'GET';
+    if (url.origin === PROVIDER_API_ORIGIN) {
+      const credential = headers.get('authorization');
+      const expanded = [...url.searchParams.keys(), ...new URLSearchParams(String(init?.body ?? '')).keys()].some((name) => name.startsWith('expand'));
+      const allowed = credential === `Bearer ${productionEnv.PURCHASE_E2E_PRODUCTION_STRIPE_KEY}`
+        ? (method === 'GET' && (/^\/v1\/checkout\/sessions(?:\/cs_test_[A-Za-z0-9]+)?$/.test(url.pathname)
+          || ['/v1/events', '/v1/webhook_endpoints', '/v1/refunds'].includes(url.pathname))) || (method === 'POST' && url.pathname === '/v1/refunds')
+        : credential === `Bearer ${productionEnv.PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY}` &&
+          ((method === 'POST' && url.pathname === '/v1/payment_methods') || (method === 'GET' && /^\/v1\/payment_pages\/cs_test_[A-Za-z0-9]+$/.test(url.pathname))
+            || (method === 'POST' && /^\/v1\/payment_pages\/cs_test_[A-Za-z0-9]+\/confirm$/.test(url.pathname)));
+      if (!allowed || expanded) return jsonResponse({ error: { message: 'Permission denied' } }, { status: 403 });
+    }
     if (url.origin === productionEnv.PURCHASE_E2E_BASE_URL) {
       if (url.pathname === API_PATHS.health) return okResponse(health('production', true));
       if (url.pathname.endsWith('/00000000-0000-4000-8000-000000000000/result')) return jsonResponse({ ok: false, error: { code: 'not_found', message: 'not found' } }, { status: 404 });
@@ -922,15 +937,19 @@ const productionFetch = (overrides: FakeProductionOverrides = {}) => {
               ? [receipt(`evt_refund_${sessionId}`, 'charge.refunded', '2025-09-30.clover', reflected)]
               : []),
           ],
-        }));
+        }, overrides.noRefundReceipt === true));
       }
     }
     if (url.origin === PROVIDER_API_ORIGIN) {
       if (method === 'GET' && url.pathname === '/v1/checkout/sessions') return jsonResponse({ data: productionScenarios.filter(({ sessionId }) => confirmed.has(sessionId)).map((scenario) => ({
-        id: scenario.sessionId, created: Date.parse('2026-11-25T12:00:00.000Z') / 1000, livemode: false, amount_total: scenario.amount, payment_intent: { id: scenario.paymentIntent, latest_charge: { livemode: false, amount: scenario.amount, amount_refunded: refunds.get(scenario.sessionId) ?? 0 } }, payment_status: 'paid',
+        id: scenario.sessionId, created: Date.parse('2026-11-25T12:00:00.000Z') / 1000, livemode: false, amount_total: scenario.amount, payment_intent: scenario.paymentIntent, payment_status: 'paid',
         metadata: { tenantId: SMOKE_TENANT_ID, purchaseSmokeReference: scenario.reference },
       })), has_more: false });
       if (method === 'GET' && url.pathname === '/v1/refunds') {
+        if (url.searchParams.has('created[gte]')) return jsonResponse({ data: productionScenarios.flatMap((scenario) => {
+          const amount = refunds.get(scenario.sessionId) ?? 0;
+          return amount === 0 ? [] : [{ id: `re_existing${scenario.sessionId}`, amount, status: 'succeeded', payment_intent: scenario.paymentIntent }];
+        }), has_more: false });
         const scenario = productionScenarios.find(({ paymentIntent }) => paymentIntent === url.searchParams.get('payment_intent'));
         if (scenario === undefined) throw new Error('unknown refund query');
         const amount = refunds.get(scenario.sessionId) ?? 0;
@@ -1022,6 +1041,55 @@ describe('production purchase machine run', () => {
     expect(absent).toMatchObject({ order: null, courseAccess: null, paid: false, refundState: 'none', refundedAmountCents: 9900 });
     const invalid = productionFetch({ orderPatch: { status: 'invalid' } });
     await expect(invalid.request(url)).rejects.toThrow();
+  });
+
+  it('keeps failed orders without access and requires refund evidence for partial states', async () => {
+    const fake = productionFetch();
+    const reference = productionScenarios[0]?.reference ?? '';
+    const response = await fake.request(new URL(PURCHASE_SMOKE_ROUTES.result.path.replace(':reference', reference), productionEnv.PURCHASE_E2E_BASE_URL));
+    const data = z.object({ data: purchaseSmokeResultSchema }).parse(await response.json()).data;
+    if (data.order === null || data.courseAccess === null) throw new Error('fixture missing');
+    const order = data.order;
+    const failed = productionResult({ ...data, order: { ...order, status: 'failed' }, courseAccess: { ...data.courseAccess, active: true, linkedToOrder: true } });
+    expect(failed).toMatchObject({ paid: false, courseAccess: { active: false, linkedToOrder: false } });
+    expect(() => productionResult({ ...data, order: { ...order, status: 'partially_refunded' }, receipts: [] })).toThrow('requires a refund receipt');
+    expect(productionResult({ ...data, order: { ...order, status: 'partially_refunded' }, receipts: historicalRefundReceipt(500) }))
+      .toMatchObject({ refundState: 'partial', refundedAmountCents: 500 });
+  });
+
+  it.each([
+    ['GET', '/v1/payment_intents/pi_1', 'restricted'],
+    ['POST', '/v1/checkout/sessions', 'restricted'],
+    ['GET', '/v1/payment_pages/cs_test_1', 'restricted'],
+    ['GET', '/v1/events', 'publishable'],
+    ['GET', '/v1/checkout/sessions?expand[]=data.payment_intent.latest_charge', 'restricted'],
+  ])('denies provider calls outside existing permissions: %s %s (%s)', async (method, path, kind) => {
+    const fake = productionFetch();
+    const credential = kind === 'restricted' ? productionEnv.PURCHASE_E2E_PRODUCTION_STRIPE_KEY : productionEnv.PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY;
+    expect((await fake.request(new URL(path, PROVIDER_API_ORIGIN), { method, headers: { authorization: `Bearer ${credential}` } })).status).toBe(403);
+  });
+
+  it.each([401, 403])('classifies denied provider permissions as error with fixed guidance (HTTP %s)', async (status) => {
+    for (const [path, method, permission] of [
+      ['/v1/checkout/sessions', 'GET', 'Checkout Sessions: Read'],
+      ['/v1/events', 'GET', 'Events: Read'],
+      ['/v1/webhook_endpoints', 'GET', 'Webhook Endpoints: Read'],
+      ['/v1/refunds', 'GET', 'Charges and Refunds: Read'],
+      ['/v1/refunds', 'POST', 'Charges and Refunds: Write'],
+      ['/v1/payment_methods', 'POST', 'sandbox publishable key payment confirmation'],
+    ]) {
+      const fake = productionFetch();
+      const result = await runPurchaseE2e(productionOptions(), async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin === PROVIDER_API_ORIGIN && url.pathname === path && (init?.method ?? 'GET') === method) {
+          return jsonResponse({ error: { code: 'private_provider_code', message: 'private_provider_detail' } }, { status });
+        }
+        return fake.request(input, init);
+      }, scriptedTiming());
+      expect(result, purchaseE2eLog(result)).toMatchObject({ ok: false, commitStatus: 'error' });
+      expect(purchaseE2eLog(result)).toContain(`provider authorization rejected; verify ${permission}`);
+      expect(purchaseE2eLog(result)).not.toContain('private_provider');
+    }
   });
 
   it.each([
@@ -1384,7 +1452,7 @@ describe('purchase result and cleanup contract', () => {
     }, timing);
     expect(checkByName(result, 'cleanup-previous')?.status).toBe('ok');
     expect(queries).toEqual([String(cutoff)]);
-    expect(refundQueries).toEqual(['pi_1', 'pi_1']);
+    expect(refundQueries).toEqual(['', 'pi_1', 'pi_1']);
     expect(fake.refunds.get('cs_test_1')).toBe(9900);
   });
 
@@ -1402,7 +1470,7 @@ describe('purchase result and cleanup contract', () => {
     expect(fake.calls).toEqual([]);
   });
 
-  it('skips provider refund queries for owned sessions already fully refunded by the server', async () => {
+  it('uses only the bulk refund inventory for owned sessions already fully refunded by the server', async () => {
     const fake = productionFetch();
     for (const scenario of productionScenarios) {
       fake.confirmed.add(scenario.sessionId);
@@ -1422,7 +1490,7 @@ describe('purchase result and cleanup contract', () => {
       return response;
     }, scriptedTiming());
     expect(checkByName(result, 'cleanup-previous')?.status).toBe('ok');
-    expect(refundQueries).toBe(0);
+    expect(refundQueries).toBe(1);
   });
 
   it.each([false, true])('waits for the application after a full provider refund (already recorded: %s)', async (alreadyRefunded) => {
@@ -1464,7 +1532,7 @@ describe('purchase result and cleanup contract', () => {
       return response;
     }, timing);
     expect(result).toMatchObject({ outcome: 'failed', commitStatus: 'error', failing: ['cleanup-previous'] });
-    expect(purchaseE2eLog(result)).toContain('provider refund not yet applied by the application; next run retries; reseed only if persistent');
+    expect(purchaseE2eLog(result)).toContain('provider refund not applied by the application; rechecked only while the session is under ten minutes old; inspect persistent state');
     expect(timing.now() - began).toBe(timing.refundTimeoutMs);
     expect(fake.calls.some(({ url }) => url.pathname === PURCHASE_SMOKE_ROUTES.start.path || url.pathname.endsWith('/confirm'))).toBe(false);
   });
@@ -1508,6 +1576,9 @@ describe('purchase result and cleanup contract', () => {
       if (url.origin === PROVIDER_API_ORIGIN && url.pathname === '/v1/checkout/sessions') {
         return jsonResponse({ data: [{ id: sessionId, created: began / 1000, livemode: false, amount_total: 9900,
           payment_intent: 'pi_previous', payment_status: 'paid', metadata: { tenantId: SMOKE_TENANT_ID, purchaseSmokeReference: reference } }], has_more: false });
+      }
+      if (url.origin === PROVIDER_API_ORIGIN && url.pathname === '/v1/refunds' && url.searchParams.has('created[gte]')) {
+        return jsonResponse({ data: [{ id: 're_previous', amount: 9900, status: 'succeeded', payment_intent: 'pi_previous' }], has_more: false });
       }
       if (url.origin === PROVIDER_API_ORIGIN && url.pathname === '/v1/refunds' && url.searchParams.get('payment_intent') === 'pi_previous') {
         return jsonResponse({ data: [{ id: 're_previous', amount: 9900, status: 'succeeded', payment_intent: 'pi_previous' }], has_more: false });
@@ -1559,7 +1630,7 @@ describe('purchase result and cleanup contract', () => {
     expect(timing.now() - began).toBeLessThan(100);
   });
 
-  it('uses retained full-refund receipts after reseed without querying the provider refunds', async () => {
+  it('uses retained full-refund receipts after reseed with one refund inventory read', async () => {
     const fake = productionFetch();
     fake.confirmed.add('cs_test_1');
     fake.refunds.set('cs_test_1', 9900);
@@ -1577,7 +1648,7 @@ describe('purchase result and cleanup contract', () => {
     }, scriptedTiming());
     expect(checkByName(result, 'cleanup-previous')?.status).toBe('ok');
     expect(started).toBe(true);
-    expect(refundQueries).toBe(0);
+    expect(refundQueries).toBe(1);
   });
 
   it.each(['reseed', 'not_found'])('resolves pending reconciliation when ownership becomes %s', async (state) => {
@@ -1686,6 +1757,9 @@ describe('purchase result and cleanup contract', () => {
             .filter(({ created }) => created >= Number(url.searchParams.get('created[gte]'))).map(providerSession), has_more: false });
           const session = [...history.values()].find(({ data }) => url.pathname === `/v1/checkout/sessions/${data.sessionId}`);
           if (session !== undefined) return jsonResponse(providerSession(session));
+          if (url.pathname === '/v1/refunds' && url.searchParams.has('created[gte]')) return jsonResponse({ data: [...history.values()]
+            .filter(({ created, refunded }) => created >= Number(url.searchParams.get('created[gte]')) && refunded > 0)
+            .map((entry) => ({ id: `re_${entry.intent}`, amount: entry.refunded, status: 'succeeded', payment_intent: entry.intent })), has_more: false });
           const intent = init?.method === 'POST' ? new URLSearchParams(String(init.body)).get('payment_intent') : url.searchParams.get('payment_intent');
           const payment = [...history.values()].find((entry) => entry.intent === intent);
           if (url.pathname === '/v1/refunds' && payment !== undefined) {
@@ -1717,7 +1791,7 @@ describe('purchase result and cleanup contract', () => {
       return response;
     }, scriptedTiming());
     expect(result).toMatchObject({ outcome: 'inconclusive', commitStatus: 'error', inconclusiveReason: 'deployment' });
-    expect(purchaseE2eLog(result)).toContain('fixture reseeded during purchase');
+    expect(purchaseE2eLog(result)).toContain('fixture reseed or lost purchase order');
     expect(checkByName(result, 'cleanup')?.status).toBe('ok');
     expect(fake.confirmed.size).toBe(1);
     expect(fake.refunds.get('cs_test_1')).toBe(9900);
@@ -1836,16 +1910,23 @@ describe('purchase result and cleanup contract', () => {
   it.each([
     ['Purchase smoke test payment credentials are unavailable', 'payment test slot missing or unsafe'],
     ['Purchase fixture settings do not match', 'purchase fixtures missing or stale'],
-    ['Purchase smoke test order cap reached', 'test-order-cap reached'],
+    ['Purchase smoke test order cap reached; reseed the fixture before buying', 'test-order-cap reached'],
+    ['Purchase smoke daily checkout limit reached', 'daily-checkout-cap reached'],
     ['leftover paid test order; reseed required', 'leftover paid test order; reseed required'],
   ])('stops before payment when preflight says %s', async (message, detail) => {
     const fake = productionFetch();
+    const timing = scriptedTiming();
+    const began = timing.now();
+    let attempts = 0;
     const result = await runPurchaseE2e(productionOptions(), async (input, init) => {
       if (init?.method === 'POST' && String(input).endsWith(PURCHASE_SMOKE_ROUTES.start.path)) {
-        return jsonResponse({ ok: false, error: { code: 'validation', message } }, { status: 400 });
+        attempts++;
+        return jsonResponse({ ok: false, error: { code: /daily checkout limit|test order cap/.test(message) ? 'rate_limited' : 'validation', message } }, { status: /daily checkout limit|test order cap/.test(message) ? 429 : 400 });
       }
       return fake.request(input, init);
-    }, scriptedTiming());
+    }, timing);
+    expect(attempts).toBe(1);
+    expect(timing.now()).toBe(began);
     expect(result.failing).toEqual(['preflight']);
     expect(result.commitStatus).toBe('error');
     expect(purchaseE2eLog(result)).toContain(detail);
@@ -1892,6 +1973,49 @@ describe('purchase result and cleanup contract', () => {
   });
 });
 
+describe('purchase refund inventory', () => {
+  it('paginates the same seven-day window and counts only unique succeeded refunds', async () => {
+    const since = 123456;
+    const calls: URL[] = [];
+    const totals = await listRecentRefundTotals(async (input) => {
+      const url = new URL(String(input)); calls.push(url);
+      expect(url.pathname).toBe('/v1/refunds');
+      expect(url.searchParams.get('created[gte]')).toBe(String(since));
+      expect(url.searchParams.get('limit')).toBe('100');
+      expect([...url.searchParams.keys()].some((key) => key.startsWith('expand'))).toBe(false);
+      if (calls.length === 1) return jsonResponse({ data: Array.from({ length: 100 }, (_, index) => ({ id: `re_${String(index)}`, amount: 1, status: 'succeeded', payment_intent: 'pi_inventory' })), has_more: true });
+      expect(url.searchParams.get('starting_after')).toBe('re_99');
+      return jsonResponse({ data: [
+        { id: 're_99', amount: 1, status: 'succeeded', payment_intent: 'pi_inventory' },
+        ...['pending', 'failed', 'canceled', 'succeeded'].map((status) => ({ id: `re_${status}`, amount: 10, status, payment_intent: 'pi_inventory' })),
+        { id: 're_nointent', amount: 10, status: 'succeeded', payment_intent: null },
+      ], has_more: false });
+    }, 'rk_test_production', since);
+    expect(calls).toHaveLength(2);
+    expect([...totals]).toEqual([['pi_inventory', 110]]);
+  });
+
+  it.each(['overflow', 'malformed'])('treats %s inventory as configuration error before buying', async (kind) => {
+    const fake = productionFetch(); fake.confirmed.add('cs_test_1');
+    let pages = 0;
+    const result = await runPurchaseE2e(productionOptions(), async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/refunds' && url.searchParams.has('created[gte]')) {
+        pages++;
+        return jsonResponse(kind === 'malformed' ? {} : { data: [{ id: `re_${String(pages)}`, amount: 1, status: 'succeeded', payment_intent: 'pi_1' }], has_more: true });
+      }
+      return fake.request(input, init);
+    }, scriptedTiming());
+    expect(result).toMatchObject({ commitStatus: 'error', failing: ['cleanup-previous'] });
+    expect(pages).toBe(kind === 'malformed' ? 1 : 20);
+    expect(fake.calls.some(({ url }) => url.pathname === PURCHASE_SMOKE_ROUTES.start.path)).toBe(false);
+  });
+
+  it('rejects malformed inventory with its own error type', async () => {
+    await expect(listRecentRefundTotals(async () => jsonResponse({}), 'rk_test_production', 0)).rejects.toBeInstanceOf(PurchaseProviderInventoryError);
+  });
+});
+
 describe('purchase application request capacity', () => {
   const historyOf = (count: number, now: number) => Array.from({ length: count }, (_, index) => {
     const scenario = productionScenarios[index % 4];
@@ -1907,9 +2031,15 @@ describe('purchase application request capacity', () => {
   type HistoricalSession = ReturnType<typeof historyOf>[number];
   const providerEntry = (entry: HistoricalSession) => ({
     id: entry.id, created: entry.created, livemode: false, amount_total: entry.amount, payment_status: 'paid',
-    payment_intent: { id: entry.intent, latest_charge: { livemode: false, amount: entry.amount, amount_refunded: entry.refunded } },
+    payment_intent: entry.intent,
     metadata: { tenantId: SMOKE_TENANT_ID, purchaseSmokeReference: entry.reference },
   });
+  const refundInventory = (history: HistoricalSession[], url: URL) => {
+    const refunds = history.filter(({ refunded, created }) => refunded > 0 && created >= Number(url.searchParams.get('created[gte]')));
+    const cursor = url.searchParams.get('starting_after');
+    const start = cursor === null ? 0 : refunds.findIndex(({ intent }) => `re_${intent}` === cursor) + 1;
+    return jsonResponse({ data: refunds.slice(start, start + 100).map((entry) => ({ id: `re_${entry.intent}`, amount: entry.refunded, status: 'succeeded', payment_intent: entry.intent })), has_more: start + 100 < refunds.length });
+  };
   const historicalResult = (entry: HistoricalSession) => productionResult({
     runId: entry.runId, scenario: entry.scenario, reference: entry.reference, sessionId: entry.id,
     order: { mode: 'test', status: entry.refunded === entry.amount ? 'refunded' : 'paid', amountCents: entry.amount, currency: 'PLN', salesLinkId: null, lines: [], shipping: null },
@@ -1926,6 +2056,7 @@ describe('purchase application request capacity', () => {
     let reads = 0;
     const result = await runPurchaseE2e(productionOptions(), async (input, init) => {
       const url = new URL(String(input));
+      if (url.pathname === '/v1/refunds' && url.searchParams.has('created[gte]')) return refundInventory(history, url);
       if (url.pathname === '/v1/checkout/sessions') return jsonResponse({ data: history.map(providerEntry), has_more: false });
       if (history.some(({ reference }) => url.pathname.endsWith(`/${reference}/result`))) { reads++; return rateLimited(1); }
       return fake.request(input, init);
@@ -1942,6 +2073,7 @@ describe('purchase application request capacity', () => {
     const history = historyOf(9, timing.now()).map((entry) => ({ ...entry, refunded: 0 }));
     const request: typeof fetch = async (input, init) => {
       const url = new URL(String(input));
+      if (url.pathname === '/v1/refunds' && url.searchParams.has('created[gte]')) return refundInventory(history, url);
       if (url.pathname === '/v1/checkout/sessions') return jsonResponse({ data: history.map(providerEntry), has_more: false });
       const own = history.find(({ reference }) => url.pathname.endsWith(`/${reference}/result`));
       if (own !== undefined) return jsonResponse({ ok: true, data: productionResult({ ...historicalResult(own), order: null }) });
@@ -1967,6 +2099,153 @@ describe('purchase application request capacity', () => {
     expect(fake.confirmed.size).toBe(4);
   });
 
+  it('ignores twenty not-found sessions after key rotation without consuming owned slots', async () => {
+    const fake = productionFetch();
+    const timing = scriptedTiming();
+    const history = historyOf(21, timing.now()).map((entry) => ({ ...entry, refunded: 0 }));
+    const owned = history[20];
+    if (owned === undefined) throw new Error('owned history missing');
+    let reads = 0;
+    const result = await runPurchaseE2e(productionOptions(), async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/refunds' && url.searchParams.has('created[gte]')) return refundInventory(history, url);
+      if (url.pathname === '/v1/checkout/sessions') return jsonResponse({ data: history.map(providerEntry), has_more: false });
+      const entry = history.find(({ reference }) => url.pathname.endsWith(`/${reference}/result`));
+      if (entry !== undefined) {
+        reads++;
+        return entry === owned ? jsonResponse({ ok: true, data: productionResult({ ...historicalResult(owned), order: null }) })
+          : jsonResponse({ ok: false, error: { code: 'not_found', message: 'not found' } }, { status: 404 });
+      }
+      if (url.pathname === `/v1/checkout/sessions/${owned.id}`) return jsonResponse(providerEntry(owned));
+      if (url.pathname === '/v1/refunds') {
+        const intent = init?.method === 'POST' ? new URLSearchParams(String(init.body)).get('payment_intent') : url.searchParams.get('payment_intent');
+        if (history.some((entry) => entry.intent === intent)) {
+          expect(intent).toBe(owned.intent);
+          if (init?.method === 'POST') { owned.refunded = owned.amount; return jsonResponse({ amount: owned.amount, payment_intent: owned.intent }); }
+          return jsonResponse({ data: owned.refunded === 0 ? [] : [{ id: 're_owned', amount: owned.amount, status: 'succeeded', payment_intent: owned.intent }], has_more: false });
+        }
+      }
+      return fake.request(input, init);
+    }, timing);
+    expect(result, purchaseE2eLog(result)).toMatchObject({ ok: true });
+    expect(reads).toBe(21);
+    expect(owned.refunded).toBe(owned.amount);
+    expect(history.filter(({ refunded }) => refunded === 0)).toHaveLength(20);
+    expect(fake.confirmed.size).toBe(4);
+  });
+
+  it.each(['pending', 'stale-amount'])('handles %s historical refunds without an application failure', async (kind) => {
+    const fake = productionFetch();
+    const timing = scriptedTiming();
+    const history = historyOf(1, timing.now());
+    const entry = history[0];
+    if (entry === undefined) throw new Error('history missing');
+    if (kind === 'stale-amount') { entry.amount = 100; entry.refunded = 100; }
+    let reads = 0;
+    let posts = 0;
+    const result = await runPurchaseE2e(productionOptions(), async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/checkout/sessions') return jsonResponse({ data: [providerEntry(entry)], has_more: false });
+      if (url.pathname.endsWith(`/${entry.reference}/result`)) {
+        reads++;
+        return jsonResponse({ ok: true, data: productionResult({ ...historicalResult(entry), order: { mode: 'test', status: 'paid', amountCents: entry.amount, currency: 'PLN', salesLinkId: null, lines: [], shipping: null }, receipts: [] }) });
+      }
+      if (url.pathname === `/v1/checkout/sessions/${entry.id}`) return jsonResponse(providerEntry(entry));
+      if (url.pathname === '/v1/refunds' && (url.searchParams.has('created[gte]') || url.searchParams.get('payment_intent') === entry.intent || new URLSearchParams(String(init?.body)).get('payment_intent') === entry.intent)) {
+        if (init?.method === 'POST') posts++;
+        return jsonResponse({ data: [{ id: 're_old', amount: entry.refunded, status: kind === 'pending' ? 'pending' : 'succeeded', payment_intent: entry.intent }], has_more: false });
+      }
+      return fake.request(input, init);
+    }, timing);
+    expect(posts).toBe(0);
+    expect(reads).toBe(kind === 'pending' ? 1 : 0);
+    expect(result, purchaseE2eLog(result)).toMatchObject(kind === 'pending' ? { commitStatus: 'error', failing: ['cleanup-previous'] } : { ok: true });
+    if (kind === 'pending') expect(fake.confirmed.size).toBe(0);
+  });
+
+  it.each([undefined, null, 0, -1, 0.5, '2', Number.POSITIVE_INFINITY])('does not retry missing or invalid retryAfterSeconds %s', async (retryAfterSeconds) => {
+    const timing = scriptedTiming();
+    const began = timing.now();
+    let calls = 0;
+    const response = err({ code: 'rate_limited' as const, message: 'Purchase smoke test order cap reached', details: { retryAfterSeconds } });
+    expect(await waitForAppCapacity(async () => { calls++; return response; }, timing, began + 60_000)).toEqual(response);
+    expect(calls).toBe(1);
+    expect(timing.now()).toBe(began);
+  });
+
+  it('rejects a wait that cannot fit immediately without sleeping the remaining deadline', async () => {
+    const timing = scriptedTiming();
+    const began = timing.now();
+    await expect(waitForAppCapacity(async () => err({ code: 'rate_limited', message: 'Too many requests', details: { retryAfterSeconds: 2 } }), timing, began + 1000)).rejects.toBeInstanceOf(PurchaseRateLimitError);
+    expect(timing.now()).toBe(began);
+  });
+
+  it('refunds current-run paid purchases after rejecting a capacity wait near the measurement deadline', async () => {
+    const fake = productionFetch();
+    const timing = { ...scriptedTiming(), webhookTimeoutMs: 45_000, refundTimeoutMs: 60_000 };
+    const began = timing.now();
+    let delayed = false;
+    let rejected = false;
+    const result = await runPurchaseE2e(productionOptions(), async (input, init) => {
+      const url = new URL(String(input));
+      if (!delayed && url.pathname.endsWith('/confirm')) { delayed = true; await timing.wait(235_000); }
+      if (!rejected && delayed && url.pathname === API_PATHS.publicCheckoutSessionStatus) { rejected = true; return rateLimited(60); }
+      return fake.request(input, init);
+    }, timing);
+    expect(result).toMatchObject({ commitStatus: 'error' });
+    expect(purchaseE2eLog(result)).toContain('capacity deadline reached');
+    expect(checkByName(result, 'cleanup')?.status).toBe('ok');
+    expect(rejected).toBe(true);
+    expect(fake.confirmed.size).toBeGreaterThan(0);
+    for (const scenario of productionScenarios.filter(({ sessionId }) => fake.confirmed.has(sessionId))) expect(fake.refunds.get(scenario.sessionId)).toBe(scenario.amount);
+    expect(timing.now() - began).toBeLessThan(240_000);
+  });
+
+  it('runs four cleanup lanes concurrently with at most four bounded requests in each lane', async () => {
+    const fake = productionFetch();
+    let cleanup = false;
+    let active = 0;
+    let maximum = 0;
+    const laneRequests = new Map<string, number>();
+    const result = await runPurchaseE2e(productionOptions(), async (input, init) => {
+      const url = new URL(String(input));
+      if (cleanup && url.origin === PROVIDER_API_ORIGIN) {
+        const intent = url.pathname === '/v1/refunds' ? init?.method === 'POST'
+          ? new URLSearchParams(String(init.body)).get('payment_intent') : url.searchParams.get('payment_intent') : null;
+        const lane = productionScenarios.find(({ sessionId, paymentIntent }) => url.pathname === `/v1/checkout/sessions/${sessionId}` || intent === paymentIntent);
+        if (lane === undefined) throw new Error('unexpected cleanup request');
+        laneRequests.set(lane.sessionId, (laneRequests.get(lane.sessionId) ?? 0) + 1);
+        active++; maximum = Math.max(maximum, active);
+        try { await Promise.resolve(); return await fake.request(input, init); } finally { active--; }
+      }
+      const response = await fake.request(input, init);
+      if (url.pathname === '/v1/checkout/sessions/cs_test_3' && new Headers(init?.headers).get('stripe-version') === '2025-09-30.clover') cleanup = true;
+      return response;
+    }, scriptedTiming());
+    expect(result, purchaseE2eLog(result)).toMatchObject({ ok: true });
+    expect(maximum).toBe(4);
+    expect([...laneRequests.values()]).toEqual([2, 4, 4, 4]);
+    for (const scenario of productionScenarios) expect(fake.refunds.get(scenario.sessionId)).toBe(scenario.amount);
+  });
+
+  it('preserves the cleanup reserve after a provider measurement crosses four minutes', async () => {
+    const fake = productionFetch();
+    const timing = { ...scriptedTiming(), webhookTimeoutMs: 45_000, refundTimeoutMs: 60_000 };
+    const began = timing.now();
+    let crossed = false;
+    const result = await runPurchaseE2e(productionOptions(), async (input, init) => {
+      const url = new URL(String(input));
+      if (!crossed && url.pathname === '/v1/events') { crossed = true; await timing.wait(240_000); }
+      return fake.request(input, init);
+    }, timing);
+    expect(result).toMatchObject({ commitStatus: 'error' });
+    expect(purchaseE2eLog(result)).toContain('purchase measurement deadline reached; cleanup follows');
+    expect(checkByName(result, 'cleanup')?.status).toBe('ok');
+    expect(fake.confirmed.size).toBe(1);
+    expect(fake.refunds.get('cs_test_1')).toBe(9900);
+    expect(timing.now() - began).toBeLessThan(7 * 60_000);
+  });
+
   it('enforces 60 requests per minute across twenty previous runs and three consecutive purchases', async () => {
     const timing = { ...scriptedTiming(), pollIntervalMs: 3000, webhookTimeoutMs: 45_000, refundTimeoutMs: 60_000 };
     const history = historyOf(80, timing.now());
@@ -1977,6 +2256,7 @@ describe('purchase application request capacity', () => {
       const fake = productionFetch();
       const result = await runPurchaseE2e(productionOptions(), async (input, init) => {
         const url = new URL(String(input));
+        if (url.pathname === '/v1/refunds' && url.searchParams.has('created[gte]')) return refundInventory(history, url);
         if (url.origin === productionEnv.PURCHASE_E2E_BASE_URL && new Headers(init?.headers).has('X-API-Key')) {
           const bucket = Math.floor(timing.now() / 60_000);
           const used = buckets.get(bucket) ?? 0;
@@ -2022,9 +2302,10 @@ describe('purchase application request capacity', () => {
     const result = await runPurchaseE2e(productionOptions(), async (input, init) => {
       await timing.wait(400);
       const url = new URL(String(input));
+      if (url.pathname === '/v1/refunds' && url.searchParams.has('created[gte]')) return refundInventory(history, url);
       if (url.pathname === '/v1/checkout/sessions') {
         pages++;
-        expect(url.searchParams.get('expand[]')).toBe('data.payment_intent.latest_charge');
+        expect([...url.searchParams.keys()].some((key) => key.startsWith('expand'))).toBe(false);
         const offset = url.searchParams.get('starting_after');
         const start = offset === null ? 0 : history.findIndex(({ id }) => id === offset) + 1;
         return jsonResponse({ data: history.slice(start, start + 100).map(providerEntry), has_more: start + 100 < history.length });

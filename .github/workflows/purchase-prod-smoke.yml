@@ -184,17 +184,32 @@ jobs:
         run: |
           echo "skip=false" >> "$GITHUB_OUTPUT"
           if [ -z "$EXPECTED_SHA" ]; then exit 0; fi
-          attempts=$(gh api "repos/$REPOSITORY/actions/artifacts?name=purchase-cluster-attempt&per_page=100")
-          attempt_id=$(jq -er --arg repository_id "$REPOSITORY_ID" '[.artifacts[] |
-            select(.expired == false and .workflow_run.head_branch == "main" and
-              .workflow_run.head_repository_id == ($repository_id | tonumber))] |
-            sort_by(.created_at) | last | .id // ""' <<< "$attempts")
-          if [ -z "$attempt_id" ]; then exit 0; fi
-          archive=$(mktemp "$RUNNER_TEMP/purchase-cluster-XXXXXX")
-          gh api "repos/$REPOSITORY/actions/artifacts/$attempt_id/zip" > "$archive"
-          last_sha=$(unzip -p "$archive" purchase-cluster-sha.txt)
-          rm -f "$archive"
-          [[ "$last_sha" =~ ^[0123456789abcdef]{40}$ ]]
+          read_marker() {
+            for attempt in 1 2 3; do
+              if attempts=$(timeout 20s gh api "repos/$REPOSITORY/actions/artifacts?name=purchase-cluster-attempt&per_page=100") &&
+                attempt_id=$(jq -er --arg repository_id "$REPOSITORY_ID" '[.artifacts[] |
+                  select(.expired == false and .workflow_run.head_branch == "main" and
+                    .workflow_run.head_repository_id == ($repository_id | tonumber))] |
+                  sort_by(.created_at) | last | .id // ""' <<< "$attempts"); then
+                if [ -z "$attempt_id" ]; then return 0; fi
+                archive=$(mktemp "$RUNNER_TEMP/purchase-cluster-XXXXXX")
+                if timeout 20s gh api "repos/$REPOSITORY/actions/artifacts/$attempt_id/zip" > "$archive" &&
+                  last_sha=$(unzip -p "$archive" purchase-cluster-sha.txt) &&
+                  [[ "$last_sha" =~ ^[0123456789abcdef]{40}$ ]]; then
+                  rm -f "$archive"
+                  printf '%s' "$last_sha"
+                  return 0
+                fi
+                rm -f "$archive"
+              fi
+              if [ "$attempt" -lt 3 ]; then sleep 2; fi
+            done
+            return 1
+          }
+          if ! last_sha=$(read_marker); then
+            echo "::error::deployment-marker: API unavailable or unreadable after three reads; no purchase started; next run may measure this SHA"
+            exit 1
+          fi
           if [ "$last_sha" = "$EXPECTED_SHA" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "::notice::this deployment was already measured by a purchase run; no purchase started"
@@ -370,12 +385,7 @@ jobs:
           EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
         shell: bash
         run: |
-          if [ -z "$EXPECTED_SHA" ]; then
-            echo "matched=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           served=$(curl -fsS --max-time 15 "$BASE_URL/api/health" | jq -r '.data.sha // ""') || served=""
-          echo "served=$served" >> "$GITHUB_OUTPUT"
           if [ "$served" != "$EXPECTED_SHA" ]; then
             echo "::error::the production alias does not serve the expected commit"
             echo "failing=deployment-alias" >> "$GITHUB_OUTPUT"
@@ -461,12 +471,12 @@ jobs:
           echo "state=$state" >> "$GITHUB_OUTPUT"
       - name: Write the cluster purchase target
         working-directory: .
-        if: always() && github.event_name == 'workflow_run' && steps.deduplicate.outputs.skip != 'true' && needs.probe.outputs.expected_sha != '' && (!cancelled() || steps.smoke.outputs.attempted == 'true')
+        if: always() && github.event_name == 'workflow_run' && steps.deduplicate.outcome == 'success' && steps.deduplicate.outputs.skip != 'true' && needs.probe.outputs.expected_sha != '' && (!cancelled() || steps.smoke.outputs.attempted == 'true')
         env:
           EXPECTED_SHA: ${{ needs.probe.outputs.expected_sha }}
         run: printf '%s\n' "$EXPECTED_SHA" > purchase-cluster-sha.txt
       - name: Record the cluster purchase attempt
-        if: always() && github.event_name == 'workflow_run' && steps.deduplicate.outputs.skip != 'true' && needs.probe.outputs.expected_sha != '' && (!cancelled() || steps.smoke.outputs.attempted == 'true')
+        if: always() && github.event_name == 'workflow_run' && steps.deduplicate.outcome == 'success' && steps.deduplicate.outputs.skip != 'true' && needs.probe.outputs.expected_sha != '' && (!cancelled() || steps.smoke.outputs.attempted == 'true')
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: purchase-cluster-attempt

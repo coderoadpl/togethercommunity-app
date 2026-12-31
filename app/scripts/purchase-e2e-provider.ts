@@ -5,9 +5,21 @@ import { z } from 'zod';
 import { createStripePaymentProvider } from '#adapters/payment/stripe.js';
 import { err, internal, PURCHASE_SMOKE_BUYER_ADDRESS } from '#core/domain/index.js';
 
+import { PurchaseMeasurementDeadlineError } from './purchase-e2e-app-requests.js';
+
 type Fetch = typeof fetch;
 
 export class PurchaseProviderUnavailable extends Error {}
+export class PurchaseProviderPermissionError extends Error {}
+export class PurchaseProviderInventoryError extends Error {}
+
+const requiredPermission = ({ key, method, path }: ProviderRequest): string => {
+  if (key.startsWith('pk_test_')) return 'sandbox publishable key payment confirmation';
+  if (path === '/v1/refunds') return method === 'POST' ? 'Charges and Refunds: Write' : 'Charges and Refunds: Read';
+  if (path === '/v1/events') return 'Events: Read';
+  if (path === '/v1/webhook_endpoints') return 'Webhook Endpoints: Read';
+  return 'Checkout Sessions: Read';
+};
 
 export const PROVIDER_API_ORIGIN = 'https://api.stripe.com';
 
@@ -71,11 +83,15 @@ const providerCall = async (request: Fetch, call: ProviderRequest): Promise<unkn
       },
       body: call.method === 'POST' ? new URLSearchParams(call.params ?? {}).toString() : null,
     });
-  } catch {
+  } catch (cause) {
+    if (cause instanceof PurchaseMeasurementDeadlineError) throw cause;
     throw new PurchaseProviderUnavailable('payment provider network unavailable or timed out');
   }
   if (response.status === 429 || response.status >= 500) {
     throw new PurchaseProviderUnavailable('payment provider sandbox unavailable or rate limited');
+  }
+  if (response.status === 401 || response.status === 403) {
+    throw new PurchaseProviderPermissionError(`provider authorization rejected; verify ${requiredPermission(call)} in the dedicated test sandbox`);
   }
   let json: unknown = null;
   try {
@@ -392,12 +408,7 @@ export const replayCheckoutSession = async (
   return problems;
 };
 
-const cleanupChargeSchema = z.object({
-  livemode: z.literal(false), amount: z.number().int().nonnegative(), amount_refunded: z.number().int().nonnegative(),
-});
-
 const cleanupSessionSchema = providerCheckoutSessionSchema.extend({
-  payment_intent: z.union([z.string(), z.object({ id: z.string(), latest_charge: z.union([z.string(), cleanupChargeSchema]).nullable().optional() })]).nullable().optional(),
   created: z.number().int().nonnegative(),
   metadata: z.record(z.string()).nullable(),
 });
@@ -408,22 +419,39 @@ export const listPurchaseTestSessions = async (request: Fetch, key: string, crea
   for (let page = 0; page < 20; page += 1) {
     const listed = z.object({ data: z.array(cleanupSessionSchema), has_more: z.boolean() }).parse(await providerCall(request, {
       key, method: 'GET', path: '/v1/checkout/sessions',
-      params: { limit: '100', 'expand[]': 'data.payment_intent.latest_charge', 'created[gte]': String(createdSinceSeconds), ...(cursor === null ? {} : { starting_after: cursor }) },
+      params: { limit: '100', 'created[gte]': String(createdSinceSeconds), ...(cursor === null ? {} : { starting_after: cursor }) },
     }));
     sessions.push(...listed.data.filter(({ created }) => created >= createdSinceSeconds));
     if (!listed.has_more) return sessions;
     cursor = listed.data.at(-1)?.id ?? null;
     if (cursor === null) break;
   }
-  throw new Error('purchase cleanup history exceeds the bounded session scan; inspect the dedicated fixture sandbox');
+  throw new PurchaseProviderInventoryError('purchase cleanup history exceeds the bounded session scan; inspect the dedicated fixture sandbox');
 };
 
-export const listedRefundTotal = (session: z.output<typeof cleanupSessionSchema>): number | null => {
-  const intent = session.payment_intent;
-  const charge = intent !== null && typeof intent === 'object' ? intent.latest_charge : null;
-  if (charge == null || typeof charge === 'string') return null;
-  if (charge.amount !== session.amount_total || charge.amount_refunded > charge.amount) throw new Error('listed cleanup charge does not match the test checkout total');
-  return charge.amount_refunded;
+export const listRecentRefundTotals = async (request: Fetch, key: string, createdSinceSeconds: number): Promise<Map<string, number>> => {
+  const totals = new Map<string, number>();
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  for (let page = 0; page < 20; page++) {
+    const parsed = providerRefundListSchema.safeParse(await providerCall(request, {
+      key, method: 'GET', path: '/v1/refunds',
+      params: { limit: '100', 'created[gte]': String(createdSinceSeconds), ...(cursor === null ? {} : { starting_after: cursor }) },
+    }));
+    if (!parsed.success) throw new PurchaseProviderInventoryError('refund inventory is invalid; inspect the fixture sandbox before buying');
+    const listed = parsed.data;
+    for (const refund of listed.data) {
+      if (seen.has(refund.id)) continue;
+      seen.add(refund.id);
+      if (refund.status === 'succeeded' && refund.payment_intent !== null) {
+        totals.set(refund.payment_intent, (totals.get(refund.payment_intent) ?? 0) + refund.amount);
+      }
+    }
+    if (!listed.has_more) return totals;
+    cursor = listed.data.at(-1)?.id ?? null;
+    if (cursor === null) break;
+  }
+  throw new PurchaseProviderInventoryError('refund inventory exceeds 2000 sandbox refunds; inspect the fixture sandbox before buying');
 };
 
 export const refundTestRemainder = async (
@@ -434,14 +462,14 @@ export const refundTestRemainder = async (
   if (session.payment_status !== 'paid') return;
   const intent = paymentIntentOf(session);
   if (intent === null || !/^pi_[A-Za-z0-9]+$/.test(intent) || session.amount_total !== expectedTotalCents
-    || (expectedPaymentIntent !== undefined && intent !== expectedPaymentIntent)) throw new Error('cleanup test payment does not match the fixed scenario');
+    || (expectedPaymentIntent !== undefined && intent !== expectedPaymentIntent)) throw new PurchaseProviderInventoryError('cleanup test payment does not match the fixed scenario; inspect the fixture sandbox');
   const refunds = await listPaymentRefunds(request, key, intent);
   if (refunds.some((refund) => refund.status !== 'succeeded' && refund.status !== 'failed' && refund.status !== 'canceled')) {
     throw new PurchaseProviderUnavailable('cleanup is waiting for a provider refund to settle');
   }
   const refunded = refunds.filter((refund) => refund.status === 'succeeded').reduce((total, refund) => total + refund.amount, 0);
   if (refunded === expectedTotalCents) return;
-  if (refunded > expectedTotalCents) throw new Error('cleanup refund total exceeds the test checkout total');
+  if (refunded > expectedTotalCents) throw new PurchaseProviderInventoryError('cleanup refund total exceeds the test checkout total; inspect the fixture sandbox');
   const amount = expectedTotalCents - refunded;
   const created = createdTestRefundSchema.parse(await providerCall(request, {
     key, method: 'POST', path: '/v1/refunds',

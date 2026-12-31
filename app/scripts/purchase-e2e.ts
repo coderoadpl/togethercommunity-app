@@ -41,6 +41,8 @@ import {
   listPaymentRefunds,
   refundTestRemainder,
   PurchaseProviderUnavailable,
+  PurchaseProviderPermissionError,
+  PurchaseProviderInventoryError,
   listWebhookEndpoints,
   PAID_CHECKOUT_EVENT_TYPES,
   PROVIDER_API_ORIGIN,
@@ -54,7 +56,7 @@ import {
   type ProviderEvent,
 } from './purchase-e2e-provider.js';
 
-import { waitForAppCapacity, PurchaseRateLimitError } from './purchase-e2e-app-requests.js';
+import { waitForAppCapacity, PurchaseRateLimitError, PurchaseMeasurementDeadlineError } from './purchase-e2e-app-requests.js';
 import { recoverPreviousPurchases, PurchaseRecoveryError } from './purchase-e2e-recovery.js';
 
 type Fetch = typeof fetch;
@@ -217,7 +219,7 @@ const createRun = <Name extends string>(names: readonly Name[]) => {
         checks.push({ name, status: 'failed', ms: Date.now() - startedAt, detail: cause instanceof Error ? cause.message : String(cause),
           ...(cause instanceof PurchaseProviderUnavailable ? { inconclusive: true } : {}),
           ...(cause instanceof PurchaseDeploymentChanged ? { inconclusive: true, deploymentChanged: true } : {}),
-          ...(cause instanceof PurchaseConfigurationError || cause instanceof PurchaseRecoveryError || cause instanceof PurchaseRateLimitError ? { configuration: true } : {}) });
+          ...(cause instanceof PurchaseMeasurementDeadlineError || cause instanceof PurchaseConfigurationError || cause instanceof PurchaseRecoveryError || cause instanceof PurchaseRateLimitError || cause instanceof PurchaseProviderPermissionError || cause instanceof PurchaseProviderInventoryError ? { configuration: true } : {}) });
         return null;
       }
     },
@@ -726,6 +728,7 @@ const runProductionPurchaseE2e = async (
   timing: Timing,
 ): Promise<PurchaseE2eResult> => {
   const run = createRun(PRODUCTION_CHECKS);
+  const runStartedAt = timing.now();
   let cleanupComplete = false;
   const result = (): PurchaseE2eResult => run.result();
   const refused = purchaseTargetProblems(options);
@@ -752,8 +755,27 @@ const runProductionPurchaseE2e = async (
     return result();
   }
 
-  const runDeadline = timing.now() + 7 * 60_000;
-  const appCall = <T>(operation: () => Promise<Result<T, AppError>>, deadline = runDeadline) => waitForAppCapacity(operation, timing, deadline);
+  const runDeadline = runStartedAt + 4 * 60_000;
+  const measurementExpired = () => new PurchaseMeasurementDeadlineError('purchase measurement deadline reached; cleanup follows');
+  const activeRequest: Fetch = async (input, init) => {
+    if (timing.now() >= runDeadline) throw measurementExpired();
+    const signal = AbortSignal.timeout(Math.max(1, runDeadline - timing.now()));
+    try {
+      const response = await request(input, { ...init, signal: init?.signal == null ? signal : AbortSignal.any([signal, init.signal]) });
+      if (timing.now() >= runDeadline || signal.aborted) throw measurementExpired();
+      return response;
+    } catch (cause) {
+      if (timing.now() >= runDeadline || signal.aborted) throw measurementExpired();
+      throw cause;
+    }
+  };
+  const appCall = async <T>(operation: () => Promise<Result<T, AppError>>, deadline = runDeadline, measuring = true) => {
+    const limit = measuring ? Math.min(deadline, runDeadline) : deadline;
+    if (measuring && timing.now() >= runDeadline) throw measurementExpired();
+    const response = await waitForAppCapacity(operation, timing, limit);
+    if (measuring && timing.now() >= runDeadline) throw measurementExpired();
+    return response;
+  };
   const api = createApiClient({ baseUrl: origin, fetchImpl: request, refuseRedirects: { label: 'purchase e2e' } });
   const shop = createShopManagementClient({ baseUrl: origin, apiKey: options.shopKey, fetchImpl: request });
   const eventsSinceSeconds = Math.floor((timing.now() - CLOCK_SKEW_MS) / 1000);
@@ -763,18 +785,18 @@ const runProductionPurchaseE2e = async (
   let paidLockerSession: string | null = null;
   const startedCheckouts: PurchaseSmokeCheckout[] = [];
   const key = options.keys.restricted;
-  let fixtureReseeded = false;
-  const readResult = async (checkout: PurchaseSmokeCheckout, deadline = runDeadline): Promise<PurchaseSmokeResult> => {
-    const saved = checkResultIdentity(valueOf(await appCall(() => shop.getPurchaseSmokeResult(checkout.reference), deadline), 'purchase smoke result'), checkout);
+  let orderMissing = false;
+  const readResult = async (checkout: PurchaseSmokeCheckout, deadline = runDeadline, measuring = true): Promise<PurchaseSmokeResult> => {
+    const saved = checkResultIdentity(valueOf(await appCall(() => shop.getPurchaseSmokeResult(checkout.reference), deadline, measuring), 'purchase smoke result'), checkout);
     if (saved.order === null) {
-      fixtureReseeded = true;
-      throw new PurchaseDeploymentChanged('fixture reseeded during purchase');
+      orderMissing = true;
+      throw new PurchaseDeploymentChanged('purchase order missing after checkout start; fixture reseed or lost order');
     }
     return saved;
   };
 
   const describePreflightFailure = (cause: unknown): Error => {
-    if (cause instanceof PurchaseProviderUnavailable || cause instanceof PurchaseApplicationUnavailable || cause instanceof PurchaseRateLimitError) return cause;
+    if (cause instanceof PurchaseProviderUnavailable || cause instanceof PurchaseApplicationUnavailable || cause instanceof PurchaseRateLimitError || cause instanceof PurchaseMeasurementDeadlineError || cause instanceof PurchaseProviderPermissionError) return cause;
     const message = cause instanceof Error ? cause.message : String(cause);
     if (/Invalid API key|exclusive fixture purchase key is required/i.test(message)) {
       return new PurchaseConfigurationError('shop key rejected; issue a new purchase-smoke key in the verified owner session and store it as PURCHASE_E2E_PRODUCTION_SHOP_KEY');
@@ -837,8 +859,8 @@ const runProductionPurchaseE2e = async (
 
   try {
     for (const scenario of PRODUCTION_SCENARIOS) {
-      if (fixtureReseeded) {
-        for (const name of [`start-${scenario}`, `pay-${scenario}`, `paid-${scenario}`] as const) run.skip(name, 'fixture reseeded during purchase');
+      if (orderMissing) {
+        for (const name of [`start-${scenario}`, `pay-${scenario}`, `paid-${scenario}`] as const) run.skip(name, 'purchase order missing after checkout start; fixture reseed or lost order');
         continue;
       }
       const checkout = await run.step(`start-${scenario}`, async () => {
@@ -859,7 +881,7 @@ const runProductionPurchaseE2e = async (
         continue;
       }
       const paid = await run.step(`pay-${scenario}`, () => {
-        return completeTestCheckout(request, options.keys, checkout.sessionId,
+        return completeTestCheckout(activeRequest, options.keys, checkout.sessionId,
           { ...TEST_BUYER_ADDRESS, email: SMOKE_TENANT_MEMBER_EMAIL }, PRODUCTION_TOTALS[scenario]);
       });
       if (paid === null) {
@@ -872,7 +894,7 @@ const runProductionPurchaseE2e = async (
         const [publicResult, result, events] = await Promise.all([
           appCall(() => api.publicCheckoutSessionStatus(checkout.sessionId), deadline),
           readResult(checkout, deadline),
-          listRecentEvents(request, key, eventsSinceSeconds),
+          listRecentEvents(activeRequest, key, eventsSinceSeconds),
         ]);
         const publicStatus = valueOf(publicResult, 'public checkout status');
         const status = publicStatus.status;
@@ -937,7 +959,7 @@ const runProductionPurchaseE2e = async (
     }).join('; '), (summary) => `${summary}. pending_webhooks = 0 means the provider stopped retrying, not that the platform applied the event; the applied state is proven only by the receipt, which the server writes in the same transaction that applies the event.`);
 
     await run.step('api-version', async () => {
-      const endpoints = fixtureTestEndpoints(await listWebhookEndpoints(request, key), origin);
+      const endpoints = fixtureTestEndpoints(await listWebhookEndpoints(activeRequest, key), origin);
       const endpoint = endpoints.length === 1 ? endpoints[0] : undefined;
       if (endpoint === undefined) throw new Error('the provider must list exactly one test-mode endpoint of the fixture workspace');
       if (endpoint.api_version !== STRIPE_WEBHOOK_API_VERSION) throw new Error('the fixture test endpoint does not use the pinned webhook API version');
@@ -957,7 +979,7 @@ const runProductionPurchaseE2e = async (
       await run.step(name, async () => {
         const intent = eventPaymentIntent(purchase.event);
         if (intent === null) throw new Error(`the checkout event for ${purchase.checkout.sessionId} names no payment intent`);
-        const amount = await refundTestCheckout(request, key, purchase.checkout.sessionId, intent, PRODUCTION_TOTALS[scenario],
+        const amount = await refundTestCheckout(activeRequest, key, purchase.checkout.sessionId, intent, PRODUCTION_TOTALS[scenario],
           partialAmount, `purchase-e2e:${options.runId}:${scenario}`);
         let latest = '';
         const receipt = await pollFor(timing, timing.refundTimeoutMs, async (deadline) => {
@@ -977,17 +999,19 @@ const runProductionPurchaseE2e = async (
 
     const replaySession = paidLockerSession;
     if (replaySession === null) run.skip('replay', 'the parcel-locker payment was not confirmed');
-    else await run.step('replay', () => replayLockerCheckout(request, key, replaySession));
+    else await run.step('replay', () => replayLockerCheckout(activeRequest, key, replaySession));
   } finally {
     const cleaned = await run.step('cleanup', async () => {
       const failures: unknown[] = [];
-      for (const checkout of startedCheckouts) {
+      await Promise.all(startedCheckouts.map(async (checkout) => {
         try {
           const expectedIntent = results.get(checkout.scenario)?.event;
           await refundTestRemainder(request, key, checkout.sessionId, PRODUCTION_TOTALS[checkout.scenario],
             expectedIntent === undefined ? undefined : eventPaymentIntent(expectedIntent) ?? undefined);
         } catch (cause) { failures.push(cause); }
-      }
+      }));
+      const permission = failures.find((cause) => cause instanceof PurchaseProviderPermissionError);
+      if (permission !== undefined) throw permission;
       if (failures.some((cause) => !(cause instanceof PurchaseProviderUnavailable))) throw new Error('test payment cleanup failed; the next run will sweep owned leftovers');
       if (failures.length > 0) throw new PurchaseProviderUnavailable('provider unavailable during cleanup; the next run will sweep owned leftovers');
       return true;
@@ -997,7 +1021,7 @@ const runProductionPurchaseE2e = async (
   const digital = results.get('digital-course');
   if (digital === undefined || !cleanupComplete) run.skip('course-access-refunded', 'paid proof and successful cleanup are required');
   else await run.step('course-access-refunded', () => pollFor(timing, timing.refundTimeoutMs, async (deadline) => {
-    const saved = await readResult(digital.checkout, deadline);
+    const saved = await readResult(digital.checkout, deadline, false);
     const access = saved.courseAccess;
     return saved.refundState === 'full' && access?.linkedToOrder === true
       && access.productId === SMOKE_PURCHASE_COURSE_PRODUCT_ID && access.courseId === SMOKE_PURCHASE_COURSE_ID && !access.retainedByOtherOrder && !access.active ? true : null;
@@ -1254,7 +1278,7 @@ export const purchaseE2eLog = (result: PurchaseE2eResult): string => {
       : /application (?:health )?request/.test(check.detail ?? '') ? 'application request failed, timed out or redirected; no purchase started' : /fingerprint|production database/i.test(check.detail ?? '')
       ? 'database fingerprint mismatch; verify PRODUCTION_DATABASE_FINGERPRINT; no credentials sent'
       : /commit mismatch/.test(check.detail ?? '') ? 'deployment commit mismatch; no credentials sent' : 'target identity check failed; no credentials sent';
-    const detail = check.configuration === true && check.detail === 'application request capacity deadline reached; next run measures again' ? ` — ${check.detail}` : check.deploymentChanged === true ? ' — fixture reseeded during purchase; result is inconclusive' : check.name === 'cleanup-previous' && check.configuration === true && check.detail !== null
+    const detail = check.configuration === true && check.detail === 'purchase measurement deadline reached; cleanup follows' ? ` — ${check.detail}` : check.configuration === true && check.detail?.startsWith('provider authorization rejected; verify ') === true ? ` — ${check.detail}` : check.configuration === true && check.detail === 'application request capacity deadline reached; next run measures again' ? ` — ${check.detail}` : check.deploymentChanged === true ? ' — fixture reseed or lost purchase order; result is inconclusive' : check.name === 'cleanup-previous' && check.configuration === true && check.detail !== null
       ? ` — ${check.detail}` : check.name === 'key-expiry' && check.detail !== null && check.detail !== '' ? ` — ${check.detail}` : (check.name === 'preflight' || check.name === 'shop-key') && check.status === 'failed' && check.detail !== null
       ? ` — ${check.detail}` : check.name === 'target' && check.status === 'failed' ? ` — ${targetDetail}`
         : check.name === 'target-final' && check.status === 'failed' ? ' — application health request failed after purchase' : '';

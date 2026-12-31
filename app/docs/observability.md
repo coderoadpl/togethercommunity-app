@@ -478,7 +478,7 @@ synthetic demo tenant instead of the deployment that matters.
 | `SMOKE_TENANT` | prod-health, prod-smoke, main-watchdog | `acme` — the tenant slug the production smoke variables build their default host from. |
 | `PROD_HEALTH_HOST` | prod-health, main-watchdog | `<SMOKE_TENANT>.togethercommunity.app` — the host `/api/health` and `/api/health/deep` are probed on. |
 | `MAIN_WATCHDOG_ACKNOWLEDGED_SHA` | main-watchdog | Empty — nothing is acknowledged. The owner sets it to the full commit at the head of `main` when that commit can get no `ci` push run (see [Main watchdog](#main-watchdog)). |
-| `PROD_SMOKE_DELIVERY` | prod-smoke, purchase-prod-smoke | Unset or `hosting`: successful Production provider events; `cluster`: ten-minute served-SHA polling instead. Manual dispatch repeats a measurement in the active delivery mode; only canonical targets count as production, and cluster dispatch also requires `main`. |
+| `PROD_SMOKE_DELIVERY` | prod-smoke | Unset or `hosting`: successful Production provider events; `cluster`: ten-minute served-SHA polling instead. Manual dispatch repeats a measurement in the active delivery mode; only canonical targets count as production, and cluster dispatch also requires `main`. |
 | `PROD_BASE_URL` | prod-smoke, purchase-prod-smoke | `https://<SMOKE_TENANT>.togethercommunity.app` — the deployment smoked by a dispatch that leaves `base_url` empty; `deployment_status` runs always smoke the tenant smoke host. It must be a canonical https origin, and any value other than the tenant smoke host makes such a dispatch summary-only. The purchase monitor has no fallback and rejects an empty variable before buying. |
 | `STAGING_HOST` | staging-smoke, staging-links | `acme.staging.togethercommunity.app`, a host of the retired serverless staging that answers 404. Set the variable to the seeded tenant host of the Kubernetes staging: the smoke measures it, and it is published as the deployment's environment URL and pinned on the promotion pull request. |
 | `STAGING_IMAGE_BUILDS` | build-staging-image | Unset / non-`true` — opt-in gate for building and publishing the Kubernetes staging image on pushes to `staging` (see [Kubernetes staging README](../../deploy/k8s/overlays/staging/README.md)). |
@@ -803,12 +803,12 @@ Actions API or deadline stops the purchase before any commit status is published
 API reads allow three attempts with two-second pauses; timeout and API failure
 have distinct messages. A new deployment can
 still start reseeding during purchase: a missing order after a successful checkout
-start or a changed served SHA makes the result inconclusive, and provider cleanup
+start (fixture reseed or a lost order) or a changed served SHA makes the result inconclusive, and provider cleanup
 still runs. The cluster marker is recorded before reseeding,
 so a failed reseed does not hide a deployed SHA; an attempt marker, including handled failures before purchase, prevents the
 same cluster SHA from buying again on every smoke poll. The purchase job rechecks
-that marker after acquiring its concurrency group, so two probes for the same SHA
-cannot both start purchases. After a recorded failure
+that marker after acquiring its concurrency group, with three read attempts. A
+failed marker read records no attempt, so the next run can measure that SHA. Two probes for the same SHA cannot both start purchases. After a recorded failure
 before purchase, that commit is next measured by a daily or manual run; a newer
 served commit can supersede it. Without a marker, the
 probe reads health and retries an unattempted SHA after queued cancellation,
@@ -853,10 +853,15 @@ Exit codes are 0 (passed), 1 (failed check), 2 (invalid configuration),
 inconclusive result is retried in the same job. Provider-only failures name
 `provider-unavailable`. Production paid-event polls allow 45 seconds per scenario
 and refund polls 60 seconds each. `rate_limited` responses wait for
-`retryAfterSeconds` within the current request/poll deadline; exhausted capacity
-produces `error`. This repeats a rate-limited request, not the purchase measurement.
-The single invocation has a seven-minute deadline within a 25-minute job budget,
-including setup and up to ten minutes waiting for basic smoke. The final health
+`retryAfterSeconds` only when it is a valid positive integer and the full wait
+fits in the current request/poll deadline; otherwise no wait is started. Business
+caps without that field immediately produce their named preflight `error`. This repeats a rate-limited request, not the purchase measurement.
+The invocation has a four-minute measurement deadline and a seven-minute outer
+limit, within a 25-minute job budget including setup and up to ten minutes waiting
+for basic smoke. The remaining three minutes reserve 60 seconds for four parallel
+cleanup lanes (each at most four requests of 15 seconds), 60 seconds for the final
+access poll, 15 seconds for final health and 45 seconds of margin. Cleanup uses the
+original request budget even after measurement ends. The final health
 check after cleanup must still report the initial SHA; drift prevents success for that SHA. Logs contain
 check names and safe configuration guidance,
 without provider identifiers or response bodies. `--validate-config` makes no
@@ -897,20 +902,27 @@ test mode is rate-limited more strictly than live mode
 8. `refund-full` and `refund-partial` — use the provider API to refund all of the digital course and 5.00 PLN of the courier parcel. The runner re-reads the test session it paid and refuses an unrelated payment intent. The provider retry key is derived from the run ID and scenario. The own-checkout result must show the expected refund state and amount and an applied `charge.refunded` receipt for that amount. Full digital refunds must retain access while another paid fixture order funds it.
 9. `replay` — reads the confirmed parcel-locker session in API version `2020-03-02` and in the pinned webhook version. It runs both payloads through the local adapter and checks the total, the 12.99 PLN delivery fee and the Polish delivery address. The replay posts nothing to the deployed host.
 10. `cleanup` — finally refunds the remaining paid amount of every started scenario and checks successful provider refunds. Interrupted cleanup is retried by the next run's owned-session sweep, including after reseeding removed its order. It retains checkout/order records and does not expire unpaid sessions or recover older sessions without the new reference metadata. The scan uses a seven-day creation window,
-   capped at 2,000 sandbox sessions. Expanded latest-charge totals filter out fully
-   refunded sessions older than ten minutes without application reads. Ten minutes
+   capped at 2,000 sandbox sessions. A separate, paginated refund inventory over the same creation window sums only
+   successful refunds by payment intent and filters out fully refunded sessions
+   older than ten minutes without application reads. Both inventories have a
+   2,000-record page bound; an overflowing refund inventory produces `error`. Ten minutes
    covers the seven-minute runner plus webhook settling; fresh refunds still get
    reconciled. Unrefunded sessions take priority, newest first. At most eight
-   sessions and 32 application requests (including rate-limited attempts) are
-   handled per sweep. Additional unrefunded sessions stop buying with `error`;
+   owned sessions and 32 application requests (including rate-limited attempts) are
+   handled per sweep. Results returning `not_found` consume requests, but no owned
+   session slot. Additional owned unrefunded sessions stop buying with `error`;
    the next run continues cleanup. A preserved full-refund receipt avoids creating
    another refund. Older sessions require operator cleanup.
    The listing and refund sweep is bounded to 90 seconds; only afterwards does
    one shared 60-second application reconciliation window start. Missing orders
    after reseed need no reconciliation, but their provider payment must still be
    fully refunded. A missing result during polling also resolves that entry.
-   A provider refund not yet applied stops new purchases with `error`; the next
-   run retries, with reseed reserved for persistent failures.
+   A provider refund not yet applied stops new purchases with `error`. Sessions
+   older than ten minutes are no longer checked against application state once
+   fully refunded at the provider: parcel reconciliation then needs operator
+   inspection; the retaining paid-course-order guard still protects course
+   purchases. The 32-request budget can shorten reconciliation for a large backlog,
+   and webhooks at the polling boundary can miss the window; both produce `error`.
 11. `course-access-refunded` — after cleanup, waits for the full digital refund and verifies that no other paid test order funds the course and the linked grant is inactive. The bundle contains the same course, so revocation is checked after its cleanup refund too.
 
 `pending_webhooks = 0` means the provider stopped retrying, not that the
@@ -1064,7 +1076,7 @@ this key; it never reaches the deployed application.
 
 | Resource (Dashboard) | Level | Permission | Calls it covers |
 | --- | --- | --- | --- |
-| Checkout Sessions | Read | `checkout_session_read` | `GET /v1/checkout/sessions`, `GET /v1/checkout/sessions/{id}` |
+| Checkout Sessions | Read | `checkout_session_read` | `GET /v1/checkout/sessions`, `GET /v1/checkout/sessions/{id}` (without expansion) |
 | Events | Read | `event_read` | `GET /v1/events` |
 | Charges and Refunds | Write | `charge_write` | `POST /v1/refunds` (the provider-side refund), `GET /v1/refunds` |
 | Webhook Endpoints | Read | `webhook_read` | `GET /v1/webhook_endpoints` (reports the endpoint's API version) |

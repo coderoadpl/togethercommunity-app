@@ -90,7 +90,7 @@ describe('purchase smoke workflows', () => {
     const upload = job?.steps.find((step) => step.name === 'Record the cluster purchase attempt');
     if (write?.run === undefined || upload === undefined) throw new Error('attempt marker missing');
     const context = { cancelled: () => cancelled, github: { event_name: 'workflow_run' },
-      needs: { probe: { outputs: { expected_sha: 'a'.repeat(40) } } }, steps: { smoke: { outputs: { attempted } }, deduplicate: { outputs: {} } } };
+      needs: { probe: { outputs: { expected_sha: 'a'.repeat(40) } } }, steps: { smoke: { outputs: { attempted } }, deduplicate: { outputs: {}, outcome: 'success' } } };
     expect(evaluate(write.if ?? '', context)).toBe(records);
     expect(evaluate(upload.if ?? '', context)).toBe(records);
     expect(write.env?.['EXPECTED_SHA']).toBe('${{ needs.probe.outputs.expected_sha }}');
@@ -198,7 +198,7 @@ printf '{"jobs":[{"name":"smoke","status":"in_progress","steps":[{"name":"Run th
     const context = {
       github: { event_name: 'workflow_run' },
       needs: { probe: { result: 'failure' }, 'status-start': { result: 'success', outputs: { matched: 'true' } } },
-      steps: { alias: { outputs: { matched: 'true' } }, deduplicate: { outputs: {} } },
+      steps: { alias: { outputs: { matched: 'true' } }, deduplicate: { outputs: {}, outcome: 'success' } },
     };
     expect(evaluate(purchase?.if ?? '', context)).toBe(false);
     const collect = job?.steps.find((step) => step.name === 'Collect the failing checks')?.run;
@@ -559,12 +559,13 @@ esac
       const bin = join(directory, 'bin'); mkdirSync(bin);
       writeFileSync(join(bin, 'gh'), `#!/bin/bash
 case "$2" in
-  */artifacts?*) printf '{"artifacts":[{"id":42,"expired":false,"created_at":"2026-12-01T00:00:00Z","workflow_run":{"head_branch":"main","head_repository_id":17}}]}' ;;
+  */artifacts[?]*) printf '{"artifacts":[{"id":42,"expired":false,"created_at":"2026-12-01T00:00:00Z","workflow_run":{"head_branch":"main","head_repository_id":17}}]}' ;;
   */zip) echo zip ;;
   *) exit 8 ;;
 esac
 `, { mode: 0o755 });
       writeFileSync(join(bin, 'unzip'), '#!/bin/bash\ncat "$MARKER_FILE"\n', { mode: 0o755 });
+      writeFileSync(join(bin, 'timeout'), '#!/bin/bash\nshift\nexec "$@"\n', { mode: 0o755 });
       const marker = join(directory, 'marker');
       const execute = () => executeStatusScript(step.run ?? '', { PATH: `${bin}:${process.env.PATH ?? ''}`, MARKER_FILE: marker,
         EXPECTED_SHA: 'a'.repeat(40), REPOSITORY: 'owner/repo', REPOSITORY_ID: '17', RUNNER_TEMP: directory });
@@ -583,6 +584,54 @@ esac
       if (collector === undefined) throw new Error('collector missing');
       expect(executeStatusScript(collector, { DUPLICATE: 'true' })).toBe('failing=\n');
       expect(JSON.stringify(job)).not.toContain('alert');
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  it.each(['metadata', 'archive', 'sha', 'exhausted'])('retries locked marker %s reads and leaves exhausted reads unmeasured', (failure) => {
+    const job = readWorkflow('purchase-prod-smoke.yml').jobs['smoke'];
+    const script = job?.steps.find(({ id }) => id === 'deduplicate')?.run;
+    if (script === undefined) throw new Error('deduplication missing');
+    const directory = mkdtempSync(join(tmpdir(), 'purchase-dedup-retry-'));
+    try {
+      const bin = join(directory, 'bin'); mkdirSync(bin);
+      const count = join(directory, 'count'); writeFileSync(count, '0');
+      const output = join(directory, 'output'); writeFileSync(output, '');
+      writeFileSync(join(bin, 'timeout'), '#!/bin/bash\nshift\nexec "$@"\n', { mode: 0o755 });
+      writeFileSync(join(bin, 'sleep'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
+      writeFileSync(join(bin, 'gh'), `#!/bin/bash
+case "$2" in
+  */artifacts[?]*)
+    count=$(cat "$COUNT_FILE")
+    count=$((count + 1))
+    printf '%s' "$count" > "$COUNT_FILE"
+    if [ "$FAILURE" = exhausted ] || { [ "$FAILURE" = metadata ] && [ "$count" -lt 3 ]; }; then exit 8; fi
+    printf '{"artifacts":[{"id":42,"expired":false,"created_at":"2026-12-01T00:00:00Z","workflow_run":{"head_branch":"main","head_repository_id":17}}]}' ;;
+  */zip)
+    if [ "$FAILURE" = archive ] && [ "$(cat "$COUNT_FILE")" -lt 3 ]; then exit 8; fi
+    echo zip ;;
+  *) exit 8 ;;
+esac
+`, { mode: 0o755 });
+      writeFileSync(join(bin, 'unzip'), `#!/bin/bash
+if [ "$FAILURE" = sha ] && [ "$(cat "$COUNT_FILE")" -lt 3 ]; then echo unreadable; else printf '%s' "$EXPECTED_SHA"; fi
+`, { mode: 0o755 });
+      const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+        cwd: directory, encoding: 'utf8', timeout: 15_000,
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, COUNT_FILE: count, FAILURE: failure,
+          EXPECTED_SHA: 'a'.repeat(40), REPOSITORY: 'owner/repo', REPOSITORY_ID: '17', RUNNER_TEMP: directory, GITHUB_OUTPUT: output },
+      });
+      expect(result.error).toBeUndefined();
+      expect(readFileSync(count, 'utf8')).toBe('3');
+      expect(result.status, result.stderr).toBe(failure === 'exhausted' ? 1 : 0);
+      expect(readFileSync(output, 'utf8')).toBe(failure === 'exhausted' ? 'skip=false\n' : 'skip=false\nskip=true\n');
+      if (failure === 'exhausted') {
+        expect(result.stdout).toContain('deployment-marker: API unavailable or unreadable after three reads; no purchase started; next run may measure this SHA');
+        const context = { github: { event_name: 'workflow_run' }, needs: { probe: { outputs: { expected_sha: 'a'.repeat(40) } } },
+          steps: { smoke: { outputs: { attempted: '' } }, deduplicate: { outcome: 'failure', outputs: { skip: 'false' } } } };
+        for (const step of job?.steps ?? []) {
+          if (step.name === 'Write the cluster purchase target' || step.name === 'Record the cluster purchase attempt') expect(evaluate(step.if ?? '', context)).toBe(false);
+        }
+      }
     } finally { rmSync(directory, { recursive: true, force: true }); }
   });
 

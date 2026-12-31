@@ -613,6 +613,7 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+      id-token: write
     defaults:
       run:
         working-directory: app
@@ -631,6 +632,12 @@ jobs:
           node-version: 24
           cache: pnpm
           cache-dependency-path: app/pnpm-lock.yaml
+      - name: Sign in to the image registry
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/registry-login
+        with:
+          role-arn: ${{ secrets.ECR_PUBLIC_ROLE_ARN }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         timeout-minutes: 10
       - run: pnpm install --frozen-lockfile
@@ -645,6 +652,7 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+      id-token: write
     defaults:
       run:
         working-directory: app
@@ -667,6 +675,12 @@ jobs:
           node-version: 24
           cache: pnpm
           cache-dependency-path: app/pnpm-lock.yaml
+      - name: Sign in to the image registry
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/registry-login
+        with:
+          role-arn: ${{ secrets.ECR_PUBLIC_ROLE_ARN }}
       - name: 'Start service container: postgres'
         timeout-minutes: 6
         uses: ./.github/actions/service-container

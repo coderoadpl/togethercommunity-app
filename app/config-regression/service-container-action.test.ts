@@ -53,7 +53,7 @@ const SERVICE_JOBS = [
   { job: 'check', service: 'postgres', port: '5432:5432', url: ['DATABASE_URL', 'localhost:5432'], registryLogin: true },
   { job: 'smoke', service: 'postgres', port: '5432:5432', url: ['DATABASE_URL', 'localhost:5432'], registryLogin: true },
   { job: 'e2e', service: 'postgres', port: '5432:5432', url: ['E2E_DATABASE_URL', 'localhost:5432'], registryLogin: true },
-  { job: 'previous-release', service: 'postgres', port: '5432:5432', url: ['E2E_DATABASE_URL', 'localhost:5432'], registryLogin: false },
+  { job: 'previous-release', service: 'postgres', port: '5432:5432', url: ['E2E_DATABASE_URL', 'localhost:5432'], registryLogin: true },
   { job: 'telemetry-mongodb', service: 'mongodb', port: '27017:27017', url: ['MONGODB_TEST_URL', '127.0.0.1:27017'], registryLogin: true },
 ] as const;
 
@@ -431,19 +431,19 @@ describe('registry-login composite action', () => {
     }
   });
 
-  it('keeps previous-release fork-safe with read-only contents and no secrets', () => {
+  it('keeps previous-release fork-safe with optional registry sign-in', () => {
     const previous = jobOf('previous-release');
-    expect(previous.permissions).toEqual({ contents: 'read' });
-    expect(JSON.stringify(previous)).not.toContain('secrets.');
-    expect(previous.steps.some((step) => step.uses === registryAction)).toBe(false);
+    expect(previous.permissions).toEqual({ contents: 'read', 'id-token': 'write' });
+    const secretReferences = JSON.stringify(previous).match(/secrets\.[A-Za-z0-9_]+/gu) ?? [];
+    expect(secretReferences).toEqual(['secrets.ECR_PUBLIC_ROLE_ARN']);
   });
 
-  it('calls the action only in the service container jobs', () => {
+  it('calls registry sign-in in every image-pulling job', () => {
     const callers = Object.entries(ci.jobs)
       .filter(([, entry]) => entry.steps.some((step) => step.uses === registryAction))
       .map(([id]) => id);
 
-    expect(callers.sort()).toEqual(SERVICE_JOBS.filter((entry) => entry.registryLogin).map((entry) => entry.job).sort());
+    expect(callers.sort()).toEqual([...SERVICE_JOBS.map((entry) => entry.job), 'backup-image'].sort());
   });
 
   it.each(['success', 'failure'])('keeps the gate verdict when optional sign-in fails and check is %s', (conclusion) => {

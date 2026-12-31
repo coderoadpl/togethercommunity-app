@@ -171,28 +171,40 @@ describe('dispatch-ci workflow binding', () => {
     });
   });
 
-  it('builds and checks the backup image with bounded read-only CI access', () => {
+  it('builds and checks the backup image with bounded registry access', () => {
     const backup = job('backup-image');
     expect(Object.keys(backup).sort()).toEqual(['needs', 'if', 'runs-on', 'timeout-minutes', 'permissions', 'defaults', 'steps'].sort());
     expect(backup['runs-on']).toBe('ubuntu-24.04');
     expect(backup['timeout-minutes']).toBe(45);
-    expect(backup.permissions).toEqual({ contents: 'read' });
+    expect(backup.permissions).toEqual({ contents: 'read', 'id-token': 'write' });
     expect(backup.defaults?.run['working-directory']).toBe('app');
     expect(backup.steps.map((step) => step.uses?.split('@')[0] ?? step.run)).toEqual([
-      'actions/checkout', 'pnpm/action-setup', 'actions/setup-node', 'docker/setup-buildx-action',
+      'actions/checkout', 'pnpm/action-setup', 'actions/setup-node', './.github/actions/registry-login', 'docker/setup-buildx-action',
       'pnpm install --frozen-lockfile', 'pnpm run backup:image:check',
     ]);
     expect(backup.steps[0]?.with?.['persist-credentials']).toBe(false);
     expect(backup.steps[1]?.with).toEqual({ package_json_file: 'app/package.json' });
     expect(backup.steps[2]?.with).toEqual({ 'node-version': 24, cache: 'pnpm', 'cache-dependency-path': 'app/pnpm-lock.yaml' });
+    expect(backup.steps[3]).toMatchObject({
+      name: 'Sign in to the image registry',
+      uses: './.github/actions/registry-login',
+      'continue-on-error': true,
+      'timeout-minutes': 2,
+      with: { 'role-arn': '${{ secrets.ECR_PUBLIC_ROLE_ARN }}' },
+    });
     for (const step of backup.steps) {
       expect(step['timeout-minutes']).toBeGreaterThan(0);
       expect(step['timeout-minutes']).toBeLessThanOrEqual(30);
       expect(step.if).toBeUndefined();
-      expect(step['continue-on-error']).toBeUndefined();
-      if (step.uses !== undefined) expect(step.uses).toMatch(pinned);
+      if (step.name === 'Sign in to the image registry') {
+        expect(step['continue-on-error']).toBe(true);
+        expect(step['timeout-minutes']).toBe(2);
+      } else {
+        expect(step['continue-on-error']).toBeUndefined();
+      }
+      if (step.uses !== undefined && !step.uses.startsWith('./')) expect(step.uses).toMatch(pinned);
     }
-    expect(JSON.stringify(backup)).not.toContain('secrets.');
+    expect(JSON.stringify(backup).match(/secrets\.[A-Za-z0-9_]+/gu)).toEqual(['secrets.ECR_PUBLIC_ROLE_ARN']);
     expect(packageJson.scripts['backup:image:check']).toBe('tsx scripts/backup-image-ci.ts');
     expect(manifest.jobs.find((entry) => entry.id === 'backup-image')).toEqual({
       id: 'backup-image', mode: 'required', matrix: null,
@@ -205,11 +217,11 @@ describe('dispatch-ci workflow binding', () => {
     expect(Object.keys(previous).sort()).toEqual(['needs', 'if', 'runs-on', 'timeout-minutes', 'permissions', 'defaults', 'env', 'steps'].sort());
     expect(previous['runs-on']).toBe('ubuntu-24.04');
     expect(previous['timeout-minutes']).toBe(45);
-    expect(previous.permissions).toEqual({ contents: 'read' });
+    expect(previous.permissions).toEqual({ contents: 'read', 'id-token': 'write' });
     expect(needsOf('previous-release')).toEqual([manifest.planJob]);
     expect(previous.if).toBe(`${planOutput('run-previous-release')} == 'true'`);
     expect(previous.env).toEqual({ E2E_DATABASE_URL: 'postgres://together:together@localhost:5432/together' });
-    expect(JSON.stringify(previous)).not.toContain('secrets.');
+    expect(JSON.stringify(previous).match(/secrets\.[A-Za-z0-9_]+/gu)).toEqual(['secrets.ECR_PUBLIC_ROLE_ARN']);
 
     const checkout = previous.steps.find((step) => step.uses?.startsWith('actions/checkout@') === true);
     expect(checkout?.with).toMatchObject({
@@ -218,7 +230,7 @@ describe('dispatch-ci workflow binding', () => {
       'fetch-tags': true,
     });
     expect(previous.steps.map((step) => step.uses?.split('@')[0] ?? step.run?.split('\n')[0])).toEqual([
-      'actions/checkout', 'pnpm/action-setup', 'actions/setup-node',
+      'actions/checkout', 'pnpm/action-setup', 'actions/setup-node', './.github/actions/registry-login',
       './.github/actions/service-container', 'set -euo pipefail',
       'pnpm install --frozen-lockfile', 'pnpm run e2e:previous-release',
     ]);
@@ -226,7 +238,6 @@ describe('dispatch-ci workflow binding', () => {
     expect(service?.with?.image).toBe('public.ecr.aws/docker/library/postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57');
     expect(previous.steps.find((step) => step.name === 'Verify PostgreSQL 17')?.run).toContain("SHOW server_version_num");
     expect(previous.steps.find((step) => step.name === 'Run previous release E2E')?.['timeout-minutes']).toBe(30);
-
   });
 
   it('validates the release backup Dockerfile, build context and platform with the same buildx setup', async () => {

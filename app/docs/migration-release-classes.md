@@ -51,8 +51,9 @@ possibly older clients. Temporary databases for local PoC, subscription, and
 marketing E2E scripts also use PostgreSQL 17.
 The required `previous-release` CI job checks out the complete Git history and release tags,
 migrates a fresh PostgreSQL 17 database with the current code, then installs and runs
-the newest reachable `vX.Y.Z` release against that schema. It fails clearly when no
-release tag is available, and labels checkout or server failures with the selected tag.
+the newest `vX.Y.Z` release in the repository whose commit does not contain the
+current HEAD against that schema. It fails clearly when no release tag is available,
+and labels checkout or server failures with the selected tag.
 
 The self-host quickstart probe is an explicit exception: the `smoke` job also
 runs `quickstart:probe`, which starts `docker-compose.yml` and applies migrations

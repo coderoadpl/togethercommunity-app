@@ -267,7 +267,8 @@ shipped parcel-locker order, the staff refund notice, product safety data, and a
 pending proposal written by the current server. It uses a fresh PostgreSQL
 database, fake payments and e-mail, and a temporary release checkout. It never
 runs the old migrator and does not test deployment readiness. The default is
-the newest release tag reachable from HEAD; use full Git history and tags.
+the newest semver release tag in the repository whose commit does not contain
+HEAD; use full Git history and tags.
 Set `PREVIOUS_RELEASE_TAG` explicitly when the deployed release tag is not in
 the branch history, and `PREVIOUS_RELEASE_CHECKOUT_ROOT` to place the checkout
 outside the system temporary directory. This script is not part of Vitest; the

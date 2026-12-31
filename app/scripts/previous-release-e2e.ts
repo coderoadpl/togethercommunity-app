@@ -26,7 +26,8 @@ import {
 import { DEMO_SEED_PASSWORD } from '#core/domain/index.js';
 
 import { createAuthE2eTransport } from './auth-e2e-transport.js';
-import { bootServer, delay, ephemeralPort, killServer, readServerOutput, rootDir, run } from './server-harness.js';
+import { bootServer, delay, ephemeralPort, killServer, readServerOutput, rootDir } from './server-harness.js';
+import { runCheckedCommand, selectPreviousRelease } from './previous-release-selection.js';
 import { baseDatabaseUrl, dropDatabase, migrateAndSeed, setupDatabase, smokeDatabaseUrl } from './smoke-database.js';
 
 const tenantId = 'tenant-studio';
@@ -49,23 +50,7 @@ const compliance = {
   safetyWarnings: 'Keep away from fire.',
 };
 
-const command = async (program: string, args: string[], cwd = rootDir, label = `${program} ${args.join(' ')}`): Promise<string> => {
-  const result = await run(program, args, {}, cwd);
-  assert.equal(result.code, 0, `${label} failed:\n${result.stdout}${result.stderr}`);
-  return result.stdout.trim();
-};
-
-const releaseTag = /^v\d+\.\d+\.\d+$/u;
-const previousRelease = async () => {
-  const override = process.env['PREVIOUS_RELEASE_TAG'];
-  const tag = override ?? (await command('git', ['tag', '--merged', 'HEAD', '--no-contains', 'HEAD', '--sort=-version:refname']))
-    .split('\n').find((name) => releaseTag.test(name));
-  assert(tag !== undefined && releaseTag.test(tag), 'No previous release tag found; fetch full Git history and tags or set PREVIOUS_RELEASE_TAG=vX.Y.Z');
-  const sha = await command('git', ['rev-parse', '--verify', `refs/tags/${tag}^{commit}`]);
-  const head = await command('git', ['rev-parse', 'HEAD']);
-  assert.notEqual(sha, head, 'The previous release must not be HEAD');
-  return { tag, sha };
-};
+const command = runCheckedCommand;
 
 const withReleaseCheckout = async <T>(release: { tag: string; sha: string }, action: (appDir: string) => Promise<T>): Promise<T> => {
   const checkoutRoot = process.env['PREVIOUS_RELEASE_CHECKOUT_ROOT'] ?? join(tmpdir(), 'together-previous-release');
@@ -284,7 +269,7 @@ const readFixtures = async (api: Api, fixture: Awaited<ReturnType<typeof writeFi
 
 const started = performance.now();
 try {
-  const release = await previousRelease();
+  const release = await selectPreviousRelease();
   console.log(`previous-release-e2e: testing ${release.tag} (${release.sha})`);
   await setupDatabase(baseDatabaseUrl);
   try {

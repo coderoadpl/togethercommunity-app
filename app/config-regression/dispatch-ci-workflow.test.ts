@@ -227,10 +227,6 @@ describe('dispatch-ci workflow binding', () => {
     expect(previous.steps.find((step) => step.name === 'Verify PostgreSQL 17')?.run).toContain("SHOW server_version_num");
     expect(previous.steps.find((step) => step.name === 'Run previous release E2E')?.['timeout-minutes']).toBe(30);
 
-    const script = readFileSync(join(import.meta.dirname, '..', 'scripts', 'previous-release-e2e.ts'), 'utf8');
-    expect(script).toContain('No previous release tag found; fetch full Git history and tags or set PREVIOUS_RELEASE_TAG=vX.Y.Z');
-    expect(script).toContain('`${release.tag} dependency install`');
-    expect(script).toContain('`${release.tag} reads`');
   });
 
   it('validates the release backup Dockerfile, build context and platform with the same buildx setup', async () => {

@@ -887,7 +887,9 @@ test mode is rate-limited more strictly than live mode
 10. `cleanup` — finally refunds the remaining paid amount of every started scenario and checks successful provider refunds. Interrupted cleanup is retried by the next run's owned-session sweep, including after reseeding removed its order. It retains checkout/order records and does not expire unpaid sessions or recover older sessions without the new reference metadata. The scan uses a seven-day creation window,
    capped at 2,000 sandbox sessions; only sessions in that window trigger refund
    lookups, skipping sessions the server already reports as fully refunded. Older
-   sessions require operator cleanup.
+   sessions require operator cleanup. Pending application reconciliation shares one
+   refund timeout across the sweep; an unapplied provider refund stops the run
+   before a new checkout and names the required reseed.
 11. `course-access-refunded` — after cleanup, waits for the full digital refund and verifies that no other paid test order funds the course and the linked grant is inactive. The bundle contains the same course, so revocation is checked after its cleanup refund too.
 
 `pending_webhooks = 0` means the provider stopped retrying, not that the

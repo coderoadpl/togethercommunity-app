@@ -1186,12 +1186,19 @@ describe('production purchase machine run', () => {
       .toEqual(['payment_intent=pi_2&amount=500', 'payment_intent=pi_2&amount=3599', 'payment_intent=pi_3&amount=3799', 'payment_intent=pi_4&amount=13699']);
   });
 
-  it('refuses a production host outside the fixed platform domain even when the caller names that domain', async () => {
-    const { calls, request } = recordingFetch(() => jsonResponse({ ok: true, data: health('production', true, PRODUCTION_FINGERPRINT) }));
-    const result = await runPurchaseE2e({ ...productionOptions(), baseUrl: 'https://acme.other.example.test/' }, request, scriptedTiming());
-    expect(result.failing).toEqual(['target']);
-    expect(calls).toEqual([]);
-  });
+  it.each(['https://acme.other.example.test', 'https://other.example.test', 'https://studio.example.test'])(
+    'refuses production host %s before any request or credential use', async (baseUrl) => {
+      const { calls, request } = recordingFetch(() => { throw new Error('a refused target must never reach fetch'); });
+      const result = await runPurchaseE2e({ ...productionOptions(), baseUrl }, request, scriptedTiming());
+      expect(result).toMatchObject({ outcome: 'failed', commitStatus: 'error', retrySafe: true, failing: ['target'] });
+      expect(result.checks.filter(({ status }) => status !== 'skipped').map(({ name }) => name)).toEqual(['target']);
+      expect(calls).toEqual([]);
+      for (const value of [productionEnv.PURCHASE_E2E_PRODUCTION_SHOP_KEY,
+        productionEnv.PURCHASE_E2E_PRODUCTION_STRIPE_KEY, productionEnv.PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY]) {
+        expect(purchaseE2eLog(result)).not.toContain(value);
+      }
+    },
+  );
 
   it('refuses a different production database before sending any credentials', async () => {
     const { calls, request } = recordingFetch(() => jsonResponse({ ok: true, data: health('production', true, STAGING_FINGERPRINT) }));
@@ -1364,6 +1371,128 @@ describe('purchase result and cleanup contract', () => {
     }, scriptedTiming());
     expect(checkByName(result, 'cleanup-previous')?.status).toBe('ok');
     expect(refundQueries).toBe(0);
+  });
+
+  it.each([false, true])('waits for the application after a full provider refund (already recorded: %s)', async (alreadyRefunded) => {
+    const fake = productionFetch();
+    const timing = { ...scriptedTiming(), refundTimeoutMs: 40 };
+    fake.confirmed.add('cs_test_1');
+    if (alreadyRefunded) fake.refunds.set('cs_test_1', 9900);
+    let started = false;
+    let pendingReads = 0;
+    const result = await runPurchaseE2e(productionOptions(), async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === PURCHASE_SMOKE_ROUTES.start.path) {
+        expect(pendingReads).toBe(4);
+        started = true;
+      }
+      const response = await fake.request(input, init);
+      if (!started && url.pathname.endsWith(`/${productionScenarios[0]?.reference ?? ''}/result`)) {
+        const body = z.object({ ok: z.literal(true), data: z.record(z.unknown()) }).parse(await response.json());
+        pendingReads++;
+        return jsonResponse({ ...body, data: { ...body.data, refundState: pendingReads >= 4 ? 'full' : 'none' } });
+      }
+      return response;
+    }, timing);
+    expect(checkByName(result, 'cleanup-previous')?.status).toBe('ok');
+    expect(started).toBe(true);
+    expect(fake.calls.some(({ url }) => url.pathname.endsWith('/confirm'))).toBe(true);
+  });
+
+  it.each([false, true])('stops before starting or paying when the application never applies a provider refund (already recorded: %s)', async (alreadyRefunded) => {
+    const fake = productionFetch();
+    const timing = scriptedTiming();
+    const began = timing.now();
+    fake.confirmed.add('cs_test_1');
+    if (alreadyRefunded) fake.refunds.set('cs_test_1', 9900);
+    const result = await runPurchaseE2e(productionOptions(), async (input, init) => {
+      const response = await fake.request(input, init);
+      if (new URL(String(input)).pathname.endsWith(`/${productionScenarios[0]?.reference ?? ''}/result`)) {
+        const body = z.object({ ok: z.literal(true), data: z.record(z.unknown()) }).parse(await response.json());
+        return jsonResponse({ ...body, data: { ...body.data, refundState: 'none' } });
+      }
+      return response;
+    }, timing);
+    expect(result).toMatchObject({ outcome: 'failed', commitStatus: 'error', failing: ['cleanup-previous'] });
+    expect(purchaseE2eLog(result)).toContain('refund recorded by the provider was not applied by the application; reseed required');
+    expect(timing.now() - began).toBe(timing.refundTimeoutMs);
+    expect(fake.calls.some(({ url }) => url.pathname === PURCHASE_SMOKE_ROUTES.start.path || url.pathname.endsWith('/confirm'))).toBe(false);
+  });
+
+  it('uses one reconciliation deadline for several pending sessions without extending it per session', async () => {
+    const fake = productionFetch();
+    const timing = scriptedTiming();
+    const began = timing.now();
+    for (const scenario of productionScenarios) {
+      fake.confirmed.add(scenario.sessionId);
+      fake.refunds.set(scenario.sessionId, scenario.amount);
+    }
+    const reads = new Map<string, number>();
+    const result = await runPurchaseE2e(productionOptions(), async (input, init) => {
+      const url = new URL(String(input));
+      const scenario = productionScenarios.find(({ reference }) => url.pathname.endsWith(`/${reference}/result`));
+      const response = await fake.request(input, init);
+      if (scenario !== undefined) {
+        const body = z.object({ ok: z.literal(true), data: z.record(z.unknown()) }).parse(await response.json());
+        const count = (reads.get(scenario.sessionId) ?? 0) + 1;
+        reads.set(scenario.sessionId, count);
+        return jsonResponse({ ...body, data: { ...body.data,
+          refundState: scenario.scenario === 'digital-course' && count >= 3 ? 'full' : 'none' } });
+      }
+      return response;
+    }, timing);
+    expect(result).toMatchObject({ outcome: 'failed', commitStatus: 'error', failing: ['cleanup-previous'] });
+    expect(timing.now() - began).toBe(timing.refundTimeoutMs);
+    expect(reads.get('cs_test_1')).toBe(3);
+    for (const scenario of productionScenarios.slice(1)) expect(reads.get(scenario.sessionId)).toBe(3);
+    expect(fake.calls.some(({ url }) => url.pathname === PURCHASE_SMOKE_ROUTES.start.path)).toBe(false);
+  });
+
+  it('completes recovery and all four scenarios within the seven-minute workflow budget with production polling windows', async () => {
+    const fake = productionFetch();
+    const timing = { ...scriptedTiming(), pollIntervalMs: 3000, webhookTimeoutMs: 45_000, refundTimeoutMs: 60_000 };
+    const began = timing.now();
+    const reference = '00000000-0000-4000-8000-000000000009';
+    const sessionId = 'cs_test_previous';
+    let reconciliationReads = 0;
+    const result = await runPurchaseE2e(productionOptions(), async (input, init) => {
+      const url = new URL(String(input));
+      if (url.origin === PROVIDER_API_ORIGIN && url.pathname === '/v1/checkout/sessions') {
+        return jsonResponse({ data: [{ id: sessionId, created: began / 1000, livemode: false, amount_total: 9900,
+          payment_intent: 'pi_previous', payment_status: 'paid', metadata: { tenantId: SMOKE_TENANT_ID, purchaseSmokeReference: reference } }], has_more: false });
+      }
+      if (url.origin === PROVIDER_API_ORIGIN && url.pathname === '/v1/refunds' && url.searchParams.get('payment_intent') === 'pi_previous') {
+        return jsonResponse({ data: [{ id: 're_previous', amount: 9900, status: 'succeeded', payment_intent: 'pi_previous' }], has_more: false });
+      }
+      if (url.pathname.endsWith(`/${reference}/result`)) {
+        reconciliationReads++;
+        const applied = timing.now() - began >= 57_000;
+        return jsonResponse({ ok: true, data: { runId: 'previous-run', scenario: 'digital-course', reference, sessionId,
+          order: null, courseAccess: null, paid: true, refundState: applied ? 'full' : 'none',
+          refundedAmountCents: applied ? 9900 : 0, receipts: [] } });
+      }
+      return fake.request(input, init);
+    }, timing);
+    expect(result.ok).toBe(true);
+    expect(reconciliationReads).toBe(21);
+    expect(timing.now() - began).toBeGreaterThanOrEqual(57_000);
+    expect(timing.now() - began).toBeLessThan(7 * 60_000);
+    expect(fake.confirmed.size).toBe(4);
+    for (const scenario of productionScenarios) expect(fake.refunds.get(scenario.sessionId)).toBe(scenario.amount);
+  });
+
+  it('adds no result queries before starting when there are no previous payments', async () => {
+    const fake = productionFetch();
+    let started = false;
+    const recoveryReads: string[] = [];
+    const result = await runPurchaseE2e(productionOptions(), async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === PURCHASE_SMOKE_ROUTES.start.path) started = true;
+      if (!started && productionScenarios.some(({ reference }) => url.pathname.endsWith(`/${reference}/result`))) recoveryReads.push(url.pathname);
+      return fake.request(input, init);
+    }, scriptedTiming());
+    expect(result.ok).toBe(true);
+    expect(recoveryReads).toEqual([]);
   });
 
   it('distinguishes a fingerprint mismatch from deployment SHA drift before sending credentials', async () => {

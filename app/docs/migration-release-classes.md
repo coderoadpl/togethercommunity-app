@@ -94,6 +94,14 @@ regardless of the query spelling. `AS` inside a column definition is not a
 query marker. Nested block comments are unsupported and fall back to unknown.
 These conservative limits can over-classify migrations.
 
+The runner's default 5000 ms instruction lock-wait limit applies to row locks in
+data migrations as well as schema locks. An `UPDATE` or `DELETE` can therefore
+fail with SQLSTATE `55P03`, rolling back the migration transaction. This budget
+neither changes a release class nor proves that running alongside another
+version is appropriate. Advisory migration serialization has its separate
+five-minute wait. See [migration statement limits and failure fields](deployment-environments.md#migration-statement-limits-and-failure-fields)
+for explicit budgets, transaction scope, and error fields.
+
 ## Application-only JSON compatibility
 
 Coupon-unlocked delivery adds `unlockedByCouponIds` inside existing shipping-rate

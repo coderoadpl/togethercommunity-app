@@ -5,8 +5,9 @@ import { databaseIdentityFingerprint } from '#adapters/crypto/database-fingerpri
 
 import { databaseConnectionTarget } from './connection-target.js';
 import { lockNotAvailable, queryCanceled, safePgFailure } from './pg-errors.js';
+import type { PgFailureContext } from './pg-errors.js';
 
-const { readFileSync } = process.getBuiltinModule('node:fs');
+const { accessSync, constants, readFileSync } = process.getBuiltinModule('node:fs');
 const { join } = process.getBuiltinModule('node:path');
 
 const JOURNAL = 'public.__drizzle_migrations';
@@ -14,6 +15,7 @@ const LEGACY_JOURNAL = 'drizzle.__drizzle_migrations';
 const LEGACY_JOURNAL_WRITER_TAG = '0105_record_skipped_0080';
 const LOCK_NAME = 'together:migrations';
 const DEFAULT_LOCK_WAIT_MS = 300_000;
+const DEFAULT_SCHEMA_LOCK_WAIT_MS = 5_000;
 const DEFAULT_FENCE_LOCK_WAIT_MS = 3_000;
 const RECOVERY_DOC = 'docs/deployment-environments.md#migration-journal';
 const DIVERGED_JOURNALS_DOC = 'docs/deployment-environments.md#diverged-journals';
@@ -116,7 +118,14 @@ const journalTags = (migrationsFolder: string): string[] => {
 
 const readMigrations = (migrationsFolder: string): Migration[] => {
   const tags = journalTags(migrationsFolder);
-  return readMigrationFiles({ migrationsFolder }).map((migration, index) => {
+  const files = (() => {
+    try { return readMigrationFiles({ migrationsFolder }); }
+    catch (error) {
+      for (const tag of tags) accessSync(join(migrationsFolder, `${tag}.sql`), constants.R_OK);
+      throw error;
+    }
+  })();
+  return files.map((migration, index) => {
     const tag = tags[index];
     if (tag === undefined) throw new Error(`The migration journal in ${migrationsFolder} changed while it was read`);
     return { tag, sql: migration.sql, hash: migration.hash, folderMillis: migration.folderMillis };
@@ -292,9 +301,7 @@ const statementsOf = (migration: Migration): readonly string[] =>
     : migration.sql;
 
 const applyBudget = async (client: pg.Client, options?: MigrationPreflightOptions): Promise<void> => {
-  if (options?.lockTimeoutMs !== undefined) {
-    await client.query("select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)", [options.lockTimeoutMs]);
-  }
+  await client.query("select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)", [options?.lockTimeoutMs ?? DEFAULT_SCHEMA_LOCK_WAIT_MS]);
   if (options?.statementTimeoutMs !== undefined) {
     await client.query("select set_config('statement_timeout', least(nullif(extract(epoch from current_setting('statement_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)", [options.statementTimeoutMs]);
   }
@@ -303,6 +310,7 @@ const applyBudget = async (client: pg.Client, options?: MigrationPreflightOption
 const applyPending = async (
   client: pg.Client,
   migrations: readonly Migration[],
+  progress: PgFailureContext,
   budget?: MigrationPreflightOptions,
 ): Promise<number> => {
   const last = (
@@ -313,10 +321,13 @@ const applyPending = async (
   let applied = 0;
   for (const migration of migrations) {
     if (last !== undefined && Number(last.created_at) >= migration.folderMillis) continue;
-    for (const statement of statementsOf(migration)) {
+    progress.migrationTag = migration.tag;
+    for (const [index, statement] of statementsOf(migration).entries()) {
+      progress.statement = index + 1;
       await applyBudget(client, budget);
       await client.query(statement);
     }
+    delete progress.statement;
     await applyBudget(client, budget);
     await client.query(`insert into ${JOURNAL} ("hash", "created_at") values ($1, $2)`, [
       migration.hash,
@@ -487,6 +498,7 @@ const serialized = async <T>(
   lockWaitMs: number,
   work: (acceptedLegacyRows?: readonly LegacyRow[]) => Promise<T>,
   preflight?: { options: MigrationRunOptions; migrations: readonly Migration[] },
+  progress?: PgFailureContext,
 ): Promise<T> => {
   // Under a repeatable read or serializable default the snapshot would predate the lock, and a
   // session-level lock taken before BEGIN would not survive a transaction-mode pooler.
@@ -494,23 +506,27 @@ const serialized = async <T>(
   try {
     if (preflight !== undefined) {
       const { options, migrations } = preflight;
-      await applyBudget(client, options);
+      if (timeoutBudget(options) !== undefined) await applyBudget(client, options);
       await client.query('SAVEPOINT migration_preflight_reads');
       await checkPreflight(client, migrations, options);
       await client.query('ROLLBACK TO SAVEPOINT migration_preflight_reads');
       await client.query('RELEASE SAVEPOINT migration_preflight_reads');
     }
     await acquireRunLock(client, lockWaitMs, timeoutBudget(preflight?.options));
+    await applyBudget(client, preflight?.options);
     const acceptedLegacyRows = preflight === undefined ? undefined
       : await checkPreflight(client, preflight.migrations, preflight.options);
     const result = await work(acceptedLegacyRows);
+    if (progress?.migrationTag !== undefined) progress.phase = 'commit';
     await client.query('COMMIT');
     return result;
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
     if (error instanceof MigrationRefusal) throw error;
     if (timeoutBudget(preflight?.options) !== undefined && (lockNotAvailable(error) || queryCanceled(error))) {
-      throw new MigrationRefusal(`${BUDGET_REFUSAL} (${safePgFailure(error)})`, { cause: error });
+      const failure = progress?.migrationTag === undefined ? safePgFailure(error)
+        : safePgFailure(error, { fixedFields: true, ...progress });
+      throw new MigrationRefusal(`${BUDGET_REFUSAL} (${failure})`, { cause: error });
     }
     if (preflight !== undefined && error instanceof pg.DatabaseError && error.code === '42501') {
       throw new MigrationRefusal(`Migration preflight: session role lacks required privileges; this transaction was rolled back (${safePgFailure(error)})`, { cause: error });
@@ -547,7 +563,7 @@ const prepareJournal = async (
   return { copiedJournalRows, fencedLegacyJournal };
 };
 
-const migratePrepared = async (client: pg.Client, migrations: readonly Migration[], budget?: MigrationPreflightOptions): Promise<number> => {
+const migratePrepared = async (client: pg.Client, migrations: readonly Migration[], progress: PgFailureContext, budget?: MigrationPreflightOptions): Promise<number> => {
   const tables = await journalTables(client);
   if (!tables.current || (tables.legacy && !(await legacyFence(client)).fenced)) {
     throw new MigrationRefusal(
@@ -556,8 +572,19 @@ const migratePrepared = async (client: pg.Client, migrations: readonly Migration
   }
   if (tables.legacy) await refuseDivergedLegacyJournal(client, migrations);
   await refuseUntrackedSchema(client);
-  return applyPending(client, migrations, budget);
+  return applyPending(client, migrations, progress, budget);
 };
+
+interface MigrationFailureDetails {
+  cause: unknown;
+  context: PgFailureContext;
+}
+
+const failureDetails = new WeakMap<object, MigrationFailureDetails>();
+
+export const migrationFailureDetails = (error: unknown): MigrationFailureDetails =>
+  (typeof error === 'object' && error !== null ? failureDetails.get(error) : undefined)
+  ?? { cause: error, context: {} };
 
 export const runMigrations = async (options: MigrationRunOptions): Promise<MigrationRunResult> => {
   const lockWaitMs = positiveWait(options.lockWaitMs ?? DEFAULT_LOCK_WAIT_MS, 'migration lock wait');
@@ -573,14 +600,23 @@ export const runMigrations = async (options: MigrationRunOptions): Promise<Migra
   const client = new pg.Client({ connectionString: options.connectionString });
   // A dropped connection also rejects the pending query, which is what reports the failure.
   client.on('error', () => undefined);
-  await client.connect();
+  const progress: PgFailureContext = {};
   try {
-    // The fence commits before any migration runs, so neither a deadlock with an earlier release's
-    // migrator nor a failed migration can roll it back, and its exclusive lock is held only briefly.
-    const journal = await serialized(client, lockWaitMs, (acceptedLegacyRows) => prepareJournal(client, migrations, fenceLockWaitMs, preflight?.options, acceptedLegacyRows), preflight);
-    const applied = await serialized(client, lockWaitMs, () => migratePrepared(client, migrations, preflight?.options), preflight);
-    return { applied, ...journal };
-  } finally {
-    await client.end();
+    try {
+      await client.connect();
+      // The fence commits before any migration runs, so neither a deadlock with an earlier release's
+      // migrator nor a failed migration can roll it back, and its exclusive lock is held only briefly.
+      const journal = await serialized(client, lockWaitMs, (acceptedLegacyRows) => prepareJournal(client, migrations, fenceLockWaitMs, preflight?.options, acceptedLegacyRows), preflight);
+      const applied = await serialized(client, lockWaitMs, () => migratePrepared(client, migrations, progress, preflight?.options), preflight, progress);
+      delete progress.migrationTag;
+      delete progress.phase;
+      return { applied, ...journal };
+    } finally {
+      await client.end().catch(() => undefined);
+    }
+  } catch (error) {
+    const annotated = typeof error === 'object' && error !== null ? error : { cause: error };
+    failureDetails.set(annotated, { cause: error, context: { ...progress } });
+    throw annotated;
   }
 };

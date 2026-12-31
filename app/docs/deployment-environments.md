@@ -192,8 +192,7 @@ acts on the old table.
 
 The default path refuses in six cases, each with no migration applied. `db:migrate`
 prints the refusal as one line on stderr, without a stack trace, and exits 1;
-any other failure, such as a migration statement that fails, is reported with
-its stack trace.
+other failures also exit 1 and use the fixed fields described below.
 
 | Message begins with | Cause | Recovery |
 |---|---|---|
@@ -204,10 +203,62 @@ its stack trace.
 | `drizzle.__drizzle_migrations holds <n> row(s) that public.__drizzle_migrations lacks` | An earlier release's migrator wrote the old journal while it had no fence. | [Diverged journals](#diverged-journals). |
 | `The database has <n> application table(s) but no migration journal` | The database was restored or copied without its journal. | See the last paragraph of [upgrade from the drizzle schema](#upgrade-from-the-drizzle-schema). |
 
+### Migration statement limits and failure fields
+
+After acquiring the advisory migration lock, the runner sets a transaction-local
+`lock_timeout` of at most 5000 ms before migration SQL and journal operations.
+A smaller positive current session or role setting takes precedence. An explicit
+`MIGRATION_LOCK_TIMEOUT_MS` replaces the 5000 ms default, including when it is
+larger; zero is rejected. The default does not enable preflight. The advisory
+lock retains its separate five-minute wait (`lockWaitMs` for programmatic
+callers), and the legacy journal fence retains its three-second wait. Explicit
+preflight timeout budgets can shorten these waits.
+
+The instruction limit applies to both schema locks and row-lock waits in data
+migrations, including `UPDATE` and `DELETE`. It is a limit per lock acquisition,
+not a total migration duration or a limit on how long an acquired lock is held.
+A lock timeout reports PostgreSQL SQLSTATE `55P03` (`lock_not_available`), rolls
+back the current transaction, and exits non-zero without an automatic retry.
+The separately committed journal preparation remains in place. Settings are
+local to the dedicated migration connection's transactions. The runner reapplies
+the limit before every SQL chunk and journal insert; SQL inside a chunk can
+change it until the next boundary.
+
+Apart from the controlled refusal messages above, stderr uses space-separated
+fields: `migration` when known, `statement` during migration SQL, `phase=commit`
+at commit, and `class`. A PostgreSQL driver error may add `sqlstate` and a
+positive numeric `position`; class `23` constraint errors may also add `schema`,
+`table`, `column`, and `constraint` when supplied by the driver. `statement` is
+the one-based ordinal of a SQL chunk separated by `--> statement-breakpoint`,
+and `position` is PostgreSQL's one-based character position within that chunk.
+At commit, the tag identifies the last migration executed, which need not be
+the migration that introduced a deferred constraint violation. For example:
+
+```text
+migration=0001_example statement=2 class=DatabaseError sqlstate=42601 position=1
+migration=0001_example phase=commit class=DatabaseError sqlstate=23505 schema=public table=example constraint=example_key
+```
+
+Non-database failures may add `code` from the closed allowlist in
+[`pg-errors.ts`](../adapters/db/pg-errors.ts): the system codes `ECONNREFUSED`,
+`ENOTFOUND`, `EAI_AGAIN`, `EHOSTUNREACH`, `ENETUNREACH`, `ETIMEDOUT`, `ECONNRESET`,
+`EPIPE`, `ENOENT`, `EACCES`, and the listed
+TLS and certificate-validation codes. The list follows Node 24's
+[common system errors](https://nodejs.org/docs/latest-v24.x/api/errors.html#common-system-errors),
+[Node error codes](https://nodejs.org/docs/latest-v24.x/api/errors.html#nodejs-error-codes),
+and [OpenSSL error codes](https://nodejs.org/docs/latest-v24.x/api/errors.html#openssl-error-codes).
+For example, a refused connection prints `class=Error code=ECONNREFUSED`, an
+unknown host prints `class=Error code=ENOTFOUND`, and a missing migration file
+prints `class=Error code=ENOENT`. A non-driver `EPIPE` is `code=EPIPE`, never a
+SQLSTATE. Unlisted codes are omitted. Nested causes and aggregate members use
+the same fields; messages and stack traces are not part of this format.
+
 ### Optional migration preflight
 
-With all options unset, the runner uses its original SQL sequence and permission
-requirements. Operators may opt in through these environment variables:
+With all options unset, the runner skips the optional preflight checks and keeps
+its existing permission requirements, while applying the default instruction
+lock limit above. A newer journal is still accepted by that default path.
+Operators may opt in through these environment variables:
 
 | Variable | Expectation or budget |
 |---|---|

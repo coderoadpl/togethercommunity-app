@@ -25,6 +25,12 @@
     ]
   ],
   [
+    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)",
+    [
+      5000
+    ]
+  ],
+  [
     "\n      select\n        exists (\n          select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace\n          where n.nspname = 'public' and c.relname = '__drizzle_migrations' and c.relkind in ('r', 'p')\n        ) as current,\n        exists (\n          select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace\n          where n.nspname = 'drizzle' and c.relname = '__drizzle_migrations' and c.relkind in ('r', 'p')\n        ) as legacy\n    "
   ],
   [
@@ -65,6 +71,12 @@
     ]
   ],
   [
+    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)",
+    [
+      5000
+    ]
+  ],
+  [
     "\n      select\n        exists (\n          select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace\n          where n.nspname = 'public' and c.relname = '__drizzle_migrations' and c.relkind in ('r', 'p')\n        ) as current,\n        exists (\n          select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace\n          where n.nspname = 'drizzle' and c.relname = '__drizzle_migrations' and c.relkind in ('r', 'p')\n        ) as legacy\n    "
   ],
   [
@@ -77,7 +89,19 @@
     "select created_at from public.__drizzle_migrations order by created_at desc limit 1"
   ],
   [
+    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)",
+    [
+      5000
+    ]
+  ],
+  [
     "CREATE TABLE runner_probe (id integer);"
+  ],
+  [
+    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)",
+    [
+      5000
+    ]
   ],
   [
     "insert into public.__drizzle_migrations (\"hash\", \"created_at\") values ($1, $2)",
@@ -87,7 +111,19 @@
     ]
   ],
   [
+    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)",
+    [
+      5000
+    ]
+  ],
+  [
     "INSERT INTO runner_probe VALUES (1);"
+  ],
+  [
+    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)",
+    [
+      5000
+    ]
   ],
   [
     "insert into public.__drizzle_migrations (\"hash\", \"created_at\") values ($1, $2)",

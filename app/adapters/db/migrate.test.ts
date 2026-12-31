@@ -32,6 +32,7 @@ beforeAll(() => {
       nested: new Error('MARKER-7', { cause: new Error('MARKER-8', { cause: driver }) }),
       aggregate: new AggregateError([new Error('MARKER-9'), new Error('MARKER-10', { cause: driver })], 'MARKER-11'),
       ordinary: new TypeError('MARKER-12'), value: 'MARKER-13',
+      nodeCode: Object.assign(new Error('MARKER-15'), { code: process.env.MIGRATION_TEST_CODE }),
       connection: driver, cleanup: driver, cleanupDuringMigration: driver,
       refusal: new MigrationRefusal('Migration preflight: session role differs from expectation', { cause: driver }),
     };
@@ -41,7 +42,7 @@ beforeAll(() => {
       async end() { if (scenario === 'cleanup' || scenario === 'cleanupDuringMigration') throw failures[scenario]; }
       async query(text) {
         if (text === 'SELECT 42;' && scenario !== 'success' && scenario !== 'cleanup') throw failures[scenario];
-        if (text.includes('current_setting')) return { rows: [{ lock_timeout: '5s', lock_timeout_ms: 5000, statement_timeout: '0' }] };
+        if (text.includes('current_setting')) return { rows: [{ lock_timeout: '0', statement_timeout: '0' }] };
         if (text.includes('as current')) return { rows: [{ current: true, legacy: false }] };
         if (text.includes('count(*)')) return { rows: [{ count: 1 }] };
         return { rows: [] };
@@ -52,11 +53,11 @@ beforeAll(() => {
 
 afterAll(() => { rmSync(folder, { recursive: true, force: true }); });
 
-const invoke = (scenario: string, additions: NodeJS.ProcessEnv = {}) => spawnSync(process.execPath, [
+const invoke = (scenario: string, additions: NodeJS.ProcessEnv = {}, cwd = folder) => spawnSync(process.execPath, [
   '--import', import.meta.resolve('tsx'), '--import', preload,
   join(import.meta.dirname, 'migrate.ts'),
 ], {
-  cwd: folder, encoding: 'utf8', timeout: 20_000,
+  cwd, encoding: 'utf8', timeout: 20_000,
   env: {
     PATH: process.env['PATH'], DATABASE_URL: 'postgres://example:example@127.0.0.1:48912/example',
     VERCEL_ENV: 'test', MIGRATION_TEST_SCENARIO: scenario, ...additions,
@@ -75,23 +76,23 @@ const expectFailure = (scenario: string, expected: string): void => {
 
 describe('migration entry point', () => {
   it.each(['direct', 'nested', 'aggregate'])('prints only the fixed fields for %s', (scenario) => {
-    expectFailure(scenario, `migration=${tag} class=DatabaseError sqlstate=22P02`);
+    expectFailure(scenario, `migration=${tag} statement=1 class=DatabaseError sqlstate=22P02`);
   });
 
   it('prints only the fixed fields for a constraint error', () => {
-    expectFailure('constraint', `migration=${tag} class=DatabaseError sqlstate=23505 schema=public table=runner_probe column=email constraint=runner_probe_email_key`);
+    expectFailure('constraint', `migration=${tag} statement=1 class=DatabaseError sqlstate=23505 schema=public table=runner_probe column=email constraint=runner_probe_email_key`);
   });
 
   it('prints only the fixed fields for an ordinary error', () => {
-    expectFailure('ordinary', `migration=${tag} class=TypeError`);
+    expectFailure('ordinary', `migration=${tag} statement=1 class=TypeError`);
   });
 
   it('prints only the fixed fields for a thrown value', () => {
-    expectFailure('value', `migration=${tag} class=UnknownError`);
+    expectFailure('value', `migration=${tag} statement=1 class=UnknownError`);
   });
 
   it('prints only the fixed fields when cleanup fails during a migration', () => {
-    expectFailure('cleanupDuringMigration', `migration=${tag} class=DatabaseError sqlstate=22P02`);
+    expectFailure('cleanupDuringMigration', `migration=${tag} statement=1 class=DatabaseError sqlstate=22P02`);
   });
 
   it('preserves a refusal with a nested cause', () => {
@@ -108,6 +109,25 @@ describe('migration entry point', () => {
     expect(result.stdout).toBe(startLine);
     expect(result.stderr).toBe('MIGRATION_EXPECT_PENDING must be a JSON array of tags and SHA-256 hashes\n');
     expect(result.stdout + result.stderr).not.toContain('MARKER-');
+  });
+
+  it.each(['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE', 'ENOENT', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID'])('prints only the fixed fields for %s', (code) => {
+    const result = invoke('nodeCode', { MIGRATION_TEST_CODE: code });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe(startLine);
+    expect(result.stderr).toBe(`migration=${tag} statement=1 class=Error code=${code}\n`);
+  });
+
+  it('prints only the fixed fields for a missing migration file', () => {
+    const root = join(folder, 'missing');
+    mkdirSync(join(root, 'drizzle', 'meta'), { recursive: true });
+    writeFileSync(join(root, 'drizzle', 'meta', '_journal.json'), JSON.stringify({ entries: [{ tag }] }));
+    const result = invoke('success', {}, root);
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe(startLine);
+    expect(result.stderr).toBe('class=Error code=ENOENT\n');
   });
 
   it('preserves the release script output format', () => {

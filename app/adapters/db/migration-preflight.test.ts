@@ -1,11 +1,11 @@
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { databaseIdentityFingerprint } from '#adapters/crypto/database-fingerprint.js';
+import { databaseHostFingerprint, databaseIdentityFingerprint } from '#adapters/crypto/database-fingerprint.js';
 
 import { createContentHash } from '../crypto/content-hash.js';
 
-import { MigrationRefusal, migrationPreflightFromEnv, runMigrations } from './migration-runner.js';
+import { MigrationRefusal, migrationFailureDetails, migrationPreflightFromEnv, runMigrations } from './migration-runner.js';
 import type { MigrationPreflightOptions } from './migration-runner.js';
 import { uniqueTestDatabaseName } from './test-database-name.js';
 
@@ -690,6 +690,83 @@ describe('migration lock waits', () => {
     });
   };
 
+  it('lets the advisory lock wait longer than the instruction limit', async () => {
+    await withDatabase(async (url) => {
+      await runMigrations({ connectionString: url, migrationsFolder: folderOf([first]) });
+      await withClient(url, async (holder) => {
+        await holder.query('BEGIN');
+        await holder.query("SELECT pg_advisory_xact_lock(hashtextextended('together:migrations', 0))");
+        const result = runMigrations({ connectionString: url, migrationsFolder: folderOf([first, second]) })
+          .catch((error: unknown) => error);
+        try { await holder.query('SELECT pg_sleep(12)'); }
+        finally { await holder.query('ROLLBACK'); }
+        expect(await result).toMatchObject({ applied: 1 });
+      });
+    });
+  });
+
+  it('preserves a frozen failure and its migration context', async () => {
+    await withDatabase(async (url) => {
+      const failure = Object.freeze(new Error('MARKER-1'));
+      const original: unknown = pg.Client.prototype.query;
+      if (typeof original !== 'function') throw new Error('Missing pg query');
+      Reflect.set(pg.Client.prototype, 'query', async function checked(this: pg.Client, ...args: unknown[]): Promise<unknown> {
+        if (args[0] === 'SELECT 99;') throw failure;
+        return Reflect.apply(original, this, args);
+      });
+      try {
+        await expect(runMigrations({ connectionString: url,
+          migrationsFolder: folderOf([first, { tag: '0001_failure', sql: 'SELECT 99;' }]),
+        })).rejects.toBe(failure);
+        expect(migrationFailureDetails(failure)).toEqual({ cause: failure, context: { migrationTag: '0001_failure', statement: 1 } });
+      } finally { Reflect.set(pg.Client.prototype, 'query', original); }
+    });
+  });
+
+  it('keeps the advisory refusal at the configured wait', async () => {
+    await withDatabase(async (url) => {
+      await withClient(url, async (holder) => {
+        await holder.query('BEGIN');
+        await holder.query("SELECT pg_advisory_xact_lock(hashtextextended('together:migrations', 0))");
+        try {
+          await expect(runMigrations({ connectionString: url, migrationsFolder: folderOf([first]), lockWaitMs: 150 }))
+            .rejects.toThrow('Another migration run held the migration lock for more than 150 ms; nothing was applied. Run one migrator at a time.');
+        } finally { await holder.query('ROLLBACK'); }
+      });
+    });
+  });
+
+  it.each([
+    { name: 'unique constraint', sql: "INSERT INTO failure_probe VALUES (2, 'MARKER-2', '1');", deferred: false,
+      fields: 'statement=1 class=DatabaseError sqlstate=23505 schema=public table=failure_probe constraint=failure_probe_email_key' },
+    { name: 'not-null constraint', sql: "INSERT INTO failure_probe VALUES (2, NULL, '1');", deferred: false,
+      fields: 'statement=1 class=DatabaseError sqlstate=23502 schema=public table=failure_probe column=email' },
+    { name: 'conversion', sql: 'SELECT input::integer FROM failure_probe;', deferred: false,
+      fields: 'statement=1 class=DatabaseError sqlstate=22P02' },
+    { name: 'syntax', sql: "INSERT INTO failure_probe VALUES (2, 'second', '1');--> statement-breakpointSELEC 2;", deferred: false,
+      fields: 'statement=2 class=DatabaseError sqlstate=42601 position=1' },
+    { name: 'deferred constraint', sql: "INSERT INTO failure_probe VALUES (2, 'MARKER-2', '1');", deferred: true,
+      fields: 'phase=commit class=DatabaseError sqlstate=23505 schema=public table=failure_probe constraint=failure_probe_email_key' },
+  ])('prints only the fixed fields for a real $name failure', async ({ sql, fields, deferred }) => {
+    await withDatabase(async (url) => {
+      const setup = { tag: '0000_probe', sql: 'CREATE TABLE failure_probe (id integer PRIMARY KEY, '
+        + `email text NOT NULL CONSTRAINT failure_probe_email_key UNIQUE${deferred ? ' DEFERRABLE INITIALLY DEFERRED' : ''}, input text);`
+        + "--> statement-breakpointINSERT INTO failure_probe VALUES (1, 'MARKER-2', 'MARKER-1');" };
+      await runMigrations({ connectionString: url, migrationsFolder: folderOf([setup]) });
+      const result = invoke(url, [setup, { tag: '0001_failure', sql }]);
+      expect(result.error).toBeUndefined();
+      expect(result.signal).toBeNull();
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe(`Migrating database ${databaseHostFingerprint(url)} (environment test)\n`);
+      expect(result.stderr).toBe(`migration=0001_failure ${fields}\n`);
+      expect(result.stdout + result.stderr).not.toContain('MARKER-');
+      await withClient(url, async (client) => {
+        expect((await client.query('SELECT id FROM failure_probe ORDER BY id')).rows).toEqual([{ id: 1 }]);
+        expect((await client.query('SELECT * FROM public.__drizzle_migrations')).rows).toHaveLength(1);
+      });
+    });
+  });
+
   it.each([false, true])('prints only the fixed fields and keeps the transaction unchanged (earlier statement: %s)', async (earlierStatement) => {
     await withDatabase(async (url) => {
       await runMigrations({ connectionString: url, migrationsFolder: folderOf([first]) });
@@ -706,7 +783,7 @@ describe('migration lock waits', () => {
           const result = invoke(url, [first, alter]);
           expect(result.error).toBeUndefined();
           expect(result.status).toBe(1);
-          expect(result.stderr).toBe('migration=0001_alter class=DatabaseError sqlstate=55P03\n');
+          expect(result.stderr).toBe(`migration=0001_alter statement=${earlierStatement ? '2' : '1'} class=DatabaseError sqlstate=55P03\n`);
           expect(result.stdout + result.stderr).not.toContain('ALTER TABLE');
           expect(result.stdout + result.stderr).not.toContain('marker_column');
           expect(result.stdout).not.toContain('Migrations applied');
@@ -741,7 +818,6 @@ describe('migration lock waits', () => {
   });
 
   it.each([
-    { name: 'advisory', lock: "SELECT pg_advisory_xact_lock(hashtextextended('together:migrations', 0))" },
     { name: 'journal', lock: 'LOCK TABLE public.__drizzle_migrations IN ACCESS EXCLUSIVE MODE' },
     { name: 'schema', lock: 'LOCK TABLE runner_probe IN ACCESS SHARE MODE' },
   ])('bounds the default $name wait', async ({ lock }) => {

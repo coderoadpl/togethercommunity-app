@@ -1,3 +1,5 @@
+import pg from 'pg';
+
 const record = (value: unknown): Record<string, unknown> | null =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
     ? Object.fromEntries(Object.entries(value))
@@ -59,10 +61,16 @@ const constraintCategories: ReadonlyMap<string, string> = new Map([
   ['23514', 'check violation'], ['23P01', 'exclusion violation'],
 ]);
 
-export const safePgFailure = (cause: unknown, options?: { fixedFields: true; migrationTag?: string | undefined }): string => {
+export interface PgFailureContext {
+  migrationTag?: string;
+  statement?: number;
+  phase?: 'commit';
+}
+
+export const safePgFailure = (cause: unknown, options?: { fixedFields: true } & PgFailureContext): string => {
   if (options !== undefined) {
     try {
-      return fixedPgFailures(cause, options.migrationTag);
+      return fixedPgFailures(cause, options);
     } catch {
       return 'class=UnknownError';
     }
@@ -87,6 +95,25 @@ const property = (value: unknown, key: string): unknown => {
 const isSqlState = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Z0-9]{5}$/u.test(value);
 
+const nodeFailureCodes: ReadonlySet<unknown> = new Set([
+  'ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE', 'ENOENT', 'EACCES',
+  'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_TLS_CERT_ALTNAME_FORMAT', 'ERR_TLS_HANDSHAKE_TIMEOUT',
+  'ERR_TLS_INVALID_PROTOCOL_METHOD', 'ERR_TLS_INVALID_PROTOCOL_VERSION', 'ERR_TLS_PROTOCOL_VERSION_CONFLICT',
+  'CERT_CHAIN_TOO_LONG', 'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_REJECTED',
+  'CERT_REVOKED', 'CERT_SIGNATURE_FAILURE', 'CERT_UNTRUSTED', 'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'INVALID_CA', 'INVALID_PURPOSE', 'PATH_LENGTH_EXCEEDED', 'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY', 'UNABLE_TO_DECRYPT_CERT_SIGNATURE', 'UNABLE_TO_DECRYPT_CRL_SIGNATURE',
+  'UNABLE_TO_GET_CRL', 'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+]);
+
+const driverSqlState = (value: unknown): boolean => value instanceof pg.DatabaseError && isSqlState(property(value, 'code'));
+
+const numericPosition = (value: unknown): string | undefined => {
+  if (typeof value !== 'string' && typeof value !== 'number') return undefined;
+  const text = String(value);
+  return /^\d+$/u.test(text) && Number.isSafeInteger(Number(text)) && Number(text) > 0 ? text : undefined;
+};
+
 const fixedFields = (value: unknown): string => {
   const constructor = typeof value === 'object' && value !== null ? property(value, 'constructor') : undefined;
   const name = property(constructor, 'name');
@@ -94,8 +121,10 @@ const fixedFields = (value: unknown): string => {
     ? name : 'UnknownError';
   const fields = [`class=${errorClass}`];
   const code = property(value, 'code');
-  if (isSqlState(code)) {
+  if (value instanceof pg.DatabaseError && isSqlState(code)) {
     fields.push(`sqlstate=${code}`);
+    const position = numericPosition(property(value, 'position'));
+    if (position !== undefined) fields.push(`position=${position}`);
     if (code.startsWith('23')) {
       for (const key of ['schema', 'table', 'column', 'constraint']) {
         const identifier = property(value, key);
@@ -105,11 +134,11 @@ const fixedFields = (value: unknown): string => {
         }
       }
     }
-  }
+  } else if (nodeFailureCodes.has(code) && typeof code === 'string') fields.push(`code=${code}`);
   return fields.join(' ');
 };
 
-const fixedPgFailures = (cause: unknown, tag?: string): string => {
+const fixedPgFailures = (cause: unknown, context: PgFailureContext): string => {
   const pending: unknown[] = [cause];
   const seen = new Set<unknown>();
   const failures: string[] = [];
@@ -117,7 +146,7 @@ const fixedPgFailures = (cause: unknown, tag?: string): string => {
     const value = pending[index];
     if (seen.has(value)) continue;
     seen.add(value);
-    if (isSqlState(property(value, 'code'))) failures.push(fixedFields(value));
+    if (driverSqlState(value) || nodeFailureCodes.has(property(value, 'code'))) failures.push(fixedFields(value));
     const nested = property(value, 'cause');
     if (nested !== undefined) pending.push(nested);
     const errors = property(value, 'errors');
@@ -126,6 +155,10 @@ const fixedPgFailures = (cause: unknown, tag?: string): string => {
     }
   }
   if (failures.length === 0) failures.push(fixedFields(cause));
-  const prefix = tag === undefined ? '' : `migration=${/^[A-Za-z0-9_]+$/u.test(tag) ? tag : JSON.stringify(tag)} `;
-  return failures.map((failure) => prefix + failure).join('\n');
+  const { migrationTag: tag, statement, phase } = context;
+  const prefix: string[] = [];
+  if (tag !== undefined) prefix.push(`migration=${/^[A-Za-z0-9_]+$/u.test(tag) ? tag : JSON.stringify(tag)}`);
+  if (Number.isSafeInteger(statement) && statement !== undefined && statement > 0) prefix.push(`statement=${String(statement)}`);
+  if (phase === 'commit') prefix.push('phase=commit');
+  return failures.map((failure) => [...prefix, failure].join(' ')).join('\n');
 };

@@ -1,10 +1,8 @@
 import { databaseHostFingerprint } from '#adapters/crypto/database-fingerprint.js';
 
 import { normalizeDatabaseConnectionString } from './client.js';
-import { MigrationRefusal, migrationPreflightFromEnv, runMigrations } from './migration-runner.js';
+import { MigrationRefusal, migrationFailureDetails, migrationPreflightFromEnv, runMigrations } from './migration-runner.js';
 import { safePgFailure } from './pg-errors.js';
-
-let migrationTag: string | undefined;
 
 try {
   const connectionString =
@@ -18,7 +16,6 @@ try {
   const result = await runMigrations({
     connectionString: normalizeDatabaseConnectionString(connectionString),
     migrationsFolder: 'drizzle',
-    onMigration: (tag) => { migrationTag = tag; },
     ...migrationPreflightFromEnv(process.env),
   });
   if (result.copiedJournalRows !== null) {
@@ -33,6 +30,7 @@ try {
   }
   console.log(`Migrations applied (${String(result.applied)} new)`);
 } catch (error) {
-  console.error(error instanceof MigrationRefusal ? error.message : safePgFailure(error, { fixedFields: true, migrationTag }));
+  const { cause, context } = migrationFailureDetails(error);
+  console.error(error instanceof MigrationRefusal ? error.message : safePgFailure(cause, { fixedFields: true, ...context }));
   process.exitCode = 1;
 }

@@ -3,19 +3,12 @@
     "BEGIN ISOLATION LEVEL READ COMMITTED"
   ],
   [
-    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)",
-    [
-      5000
-    ]
+    "select current_setting('lock_timeout') as lock_timeout, current_setting('statement_timeout') as statement_timeout"
   ],
   [
-    "select current_setting('lock_timeout') as lock_timeout, (extract(epoch from current_setting('lock_timeout')::interval) * 1000)::int as lock_timeout_ms, current_setting('statement_timeout') as statement_timeout"
-  ],
-  [
-    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true), set_config('statement_timeout', $2, true)",
+    "select set_config('lock_timeout', $1, true), set_config('statement_timeout', '0', true)",
     [
-      5000,
-      "0"
+      "300000ms"
     ]
   ],
   [
@@ -27,8 +20,14 @@
   [
     "select set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)",
     [
-      "5s",
+      "0",
       "0"
+    ]
+  ],
+  [
+    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)",
+    [
+      5000
     ]
   ],
   [
@@ -50,19 +49,12 @@
     "BEGIN ISOLATION LEVEL READ COMMITTED"
   ],
   [
-    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)",
-    [
-      5000
-    ]
+    "select current_setting('lock_timeout') as lock_timeout, current_setting('statement_timeout') as statement_timeout"
   ],
   [
-    "select current_setting('lock_timeout') as lock_timeout, (extract(epoch from current_setting('lock_timeout')::interval) * 1000)::int as lock_timeout_ms, current_setting('statement_timeout') as statement_timeout"
-  ],
-  [
-    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true), set_config('statement_timeout', $2, true)",
+    "select set_config('lock_timeout', $1, true), set_config('statement_timeout', '0', true)",
     [
-      5000,
-      "0"
+      "300000ms"
     ]
   ],
   [
@@ -74,8 +66,14 @@
   [
     "select set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)",
     [
-      "5s",
+      "0",
       "0"
+    ]
+  ],
+  [
+    "select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)",
+    [
+      5000
     ]
   ],
   [

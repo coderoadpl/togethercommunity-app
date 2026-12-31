@@ -237,6 +237,10 @@ describe('pre-signing API transport', () => {
       expect(result.status === 0, result.stderr).toBe(accepted);
       if (accepted) expect(result.stdout).toContain(`Accepted CI run 100 (https://github.com/owner/repo/actions/runs/100) for commit ${sha}`);
       else expect(result.stdout).not.toContain('Accepted CI run');
+      if (apiExit !== 0) {
+        expect(result.stderr).toContain(workflow);
+        expect(result.stderr).toContain(sha);
+      }
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

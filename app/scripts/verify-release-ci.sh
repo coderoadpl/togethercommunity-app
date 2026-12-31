@@ -17,9 +17,12 @@ scratch="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/release-ci.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
 printf '[]\n' > "$scratch/runs.json"
 while IFS= read -r workflow; do
-  gh api --method GET --paginate --slurp \
+  if ! gh api --method GET --paginate --slurp \
     "repos/$GITHUB_REPOSITORY/actions/workflows/${workflow##*/}/runs?head_sha=$GITHUB_SHA&event=push&per_page=100" \
-    > "$scratch/pages.json"
+    > "$scratch/pages.json"; then
+    echo "Cannot verify $workflow for commit $GITHUB_SHA: GitHub workflow run request failed." >&2
+    exit 1
+  fi
   jq -e 'if type == "array" and all(.[]; .workflow_runs | type == "array")
     then [.[] | .workflow_runs[]] else error("Invalid workflow run pages") end' \
     "$scratch/pages.json" > "$scratch/page-runs.json"

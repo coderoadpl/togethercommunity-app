@@ -111,7 +111,6 @@ jobs:
         env:
           APP_VERSION: ${{ steps.version.outputs.version }}
           GHCR_TOKEN: ${{ github.token }}
-          GH_TOKEN: ${{ github.token }}
           EDGE_MODE: ${{ inputs.edge_mode }}
           VERIFIED_SHA: ${{ needs.verify.outputs.verified_sha }}
         run: |
@@ -145,7 +144,7 @@ jobs:
           kubectl kustomize "$release/flux" >/dev/null
           kubectl kustomize "$release/k8s/overlays/prod" >/dev/null
           assert_verified_commit
-          bash app/scripts/verify-release-ci.sh
+          GH_TOKEN="${{ github.token }}" bash app/scripts/verify-release-ci.sh
           cosign sign --yes "$APP_IMAGE@$app"
           cosign sign --yes "$EDGE_IMAGE@$edge"
           cosign sign --yes "$BACKUP_IMAGE@$backup"

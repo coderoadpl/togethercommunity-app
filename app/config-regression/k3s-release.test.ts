@@ -793,6 +793,7 @@ describe('release verification workflow', () => {
       env: z.record(z.string()),
       jobs: z.record(z.object({
         if: z.string(),
+        env: z.record(z.string()).optional(),
         needs: z.array(z.string()).optional(),
         environment: z.string().optional(),
         permissions: z.record(z.string()),
@@ -820,8 +821,16 @@ describe('release verification workflow', () => {
       const checkout = target?.steps.find(({ uses }) => uses?.startsWith('actions/checkout@'));
       expect(checkout?.with?.['ref']).toBe('${{ github.sha }}');
     }
+    expect(workflow.env['GH_TOKEN']).toBeUndefined();
+    expect(publish?.env?.['GH_TOKEN']).toBeUndefined();
+    for (const step of publish?.steps ?? []) expect(step.env?.['GH_TOKEN']).toBeUndefined();
     const signing = publish?.steps.find(({ run: command }) => command?.includes('cosign sign'))?.run ?? '';
-    expect(signing).toContain('assert_verified_commit\nbash app/scripts/verify-release-ci.sh\ncosign sign');
+    expect(signing).toContain('assert_verified_commit\nGH_TOKEN="${{ github.token }}" bash app/scripts/verify-release-ci.sh\ncosign sign');
+    expect(signing.split('\n').filter((line) => line.includes('GH_TOKEN')))
+      .toEqual(['GH_TOKEN="${{ github.token }}" bash app/scripts/verify-release-ci.sh']);
+    expect(signing).toContain('unset GHCR_TOKEN\n');
+    expect(signing.indexOf('unset GHCR_TOKEN\n')).toBeLessThan(signing.indexOf('docker buildx build'));
+
     expect(signing.match(/^assert_verified_commit$/gm)).toHaveLength(2);
   });
 
@@ -834,7 +843,8 @@ describe('release verification workflow', () => {
     const workflow = z.object({ env: z.record(z.string()), jobs: z.object({ publish: z.object({
       steps: z.array(z.object({ run: z.string().optional() })),
     }) }) }).parse(parse(readFileSync(join(repo, '.github/workflows/release-production.yml'), 'utf8')));
-    const signing = workflow.jobs.publish.steps.find(({ run: command }) => command?.includes('cosign sign'))?.run ?? '';
+    const signing = (workflow.jobs.publish.steps.find(({ run: command }) => command?.includes('cosign sign'))?.run ?? '')
+      .replaceAll('${{ github.token }}', 'test-token');
     const initialEnd = signing.indexOf('assert_verified_commit\n') + 'assert_verified_commit\n'.length;
     const firstSignature = signing.indexOf('cosign sign');
     const recheckStart = signing.lastIndexOf('assert_verified_commit\n', firstSignature);
@@ -856,16 +866,21 @@ describe('release verification workflow', () => {
         REQUIRED_CI_WORKFLOWS: workflow.env['REQUIRED_CI_WORKFLOWS'],
       };
       await expect(verifyRelease(verificationEnv, async () => Response.json({ workflow_runs: [greenRun] }))).resolves.toBe(sha);
-      writeFileSync(pages, JSON.stringify([{ workflow_runs: [greenRun, { ...greenRun, run_attempt: 2, status, conclusion }] }]));
-      writeFileSync(join(bin, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$@" > "$CI_QUERY"\ncat "$CI_RUN_PAGES"\n`);
-      chmodSync(join(bin, 'gh'), 0o755);
+      writeFileSync(pages, JSON.stringify({ workflow_runs: [greenRun, { ...greenRun, run_attempt: 2, status, conclusion }] }));
+      writeFileSync(join(bin, 'curl'), [
+        '#!/bin/sh', 'set -eu', String.raw`printf '%s\n' "$@" > "$CI_QUERY"`,
+        'while [ "$#" -gt 0 ]; do',
+        '  case "$1" in --output) cp "$CI_RUN_PAGES" "$2"; shift 2 ;; *) shift ;; esac',
+        'done', 'printf 200', '',
+      ].join('\n'));
+      chmodSync(join(bin, 'curl'), 0o755);
       const result = spawnSync('bash', ['--noprofile', '--norc', '-c', [
         `git() { printf '%s\\n' "$GITHUB_SHA"; }`,
-        'cosign() { printf signed > "$SIGNATURE_MARKER"; }',
+        'cosign() { [ -z "$GH_TOKEN" ]; printf signed > "$SIGNATURE_MARKER"; }',
         signing.slice(0, initialEnd), signing.slice(recheckStart, signatureEnd),
       ].join('\n')], {
         cwd: repo, encoding: 'utf8', env: {
-          ...process.env, ...verificationEnv, GH_TOKEN: 'test-token', VERIFIED_SHA: sha,
+          ...process.env, ...verificationEnv, GH_TOKEN: '', VERIFIED_SHA: sha,
           PATH: `${bin}:${process.env['PATH'] ?? ''}`, RUNNER_TEMP: directory,
           CI_RUN_PAGES: pages, CI_QUERY: query, SIGNATURE_MARKER: marker,
           APP_IMAGE: 'synthetic-image', app: `sha256:${'a'.repeat(64)}`,

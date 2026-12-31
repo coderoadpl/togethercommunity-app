@@ -84,7 +84,8 @@ describe('release CI verification', () => {
     expect(failures).toHaveLength(1);
     expect(failures[0]).toContain(`CI (${workflow}) for commit ${sha} was cancelled`);
     expect(failures[0]).toContain('Newer pushes to main cancel CI');
-    expect(failures[0]).toContain('CI must be run again for this commit and complete successfully before it can be released');
+    expect(failures[0]).toContain('Only rerun CI if this commit is still the current main head');
+    expect(failures[0]).toContain("If main has advanced, release its newer commit after that commit's CI succeeds");
   });
 
   it('requires every configured workflow to be successful', () => {
@@ -224,34 +225,73 @@ describe('GitHub API verification', () => {
 
 
 describe('pre-signing API transport', () => {
+  const response = (overrides: { status?: string; exit?: number; body?: unknown } = {}) => ({
+    status: '200', exit: 0, body: { workflow_runs: [run] }, ...overrides,
+  });
+
   it.each([
-    { pages: [{ workflow_runs: [run] }], apiExit: 1, accepted: false },
-    { pages: { workflow_runs: [run] }, apiExit: 0, accepted: false },
-    { pages: [{ workflow_runs: [{ ...run, run_attempt: null }] }], apiExit: 0, accepted: false },
-    { pages: [{ workflow_runs: [] }], apiExit: 0, accepted: false },
-    { pages: [{ workflow_runs: [{ ...run, conclusion: 'failure' }] },
-      { workflow_runs: [{ ...run, run_attempt: 2 }] }], apiExit: 0, accepted: true },
-    { pages: [{ workflow_runs: [run] },
-      { workflow_runs: [{ ...run, id: 101, conclusion: 'failure' }] }], apiExit: 0, accepted: false },
-  ])('fails closed on transport or invalid evidence and consumes every page: %o', ({ pages, apiExit, accepted }) => {
+    { responses: [response()], accepted: true, requests: 1 },
+    { responses: [response({ status: '502' }), response()], accepted: true, requests: 2 },
+    { responses: [response({ exit: 6, status: '000' }), response()], accepted: true, requests: 2 },
+    { responses: [response({ exit: 28, status: '000' }), response()], accepted: true, requests: 2 },
+    { responses: [response({ exit: 28, status: '200' }), response()], accepted: true, requests: 2 },
+    { responses: [response({ status: '503' })], accepted: false, requests: 3 },
+    { responses: [response({ exit: 28, status: '000' })], accepted: false, requests: 3 },
+    { responses: [response({ status: '403' }), response()], accepted: false, requests: 1 },
+    { responses: [response({ status: '429' }), response()], accepted: false, requests: 1 },
+    { responses: [response({ exit: 60, status: '000' }), response()], accepted: false, requests: 1 },
+    { responses: [response({ body: { workflow_runs: {} } }), response()], accepted: false, requests: 1 },
+    { responses: [response({ body: '{' }), response()], accepted: false, requests: 1 },
+    { responses: [response({ body: { workflow_runs: [{ ...run, run_attempt: null }] } }), response()], accepted: false, requests: 1 },
+    { responses: [response({ body: { workflow_runs: [] } })], accepted: false, requests: 1 },
+    { responses: [response({ body: { workflow_runs: Array.from({ length: 100 }, (_, id) => ({
+      ...run, id: id + 1, conclusion: 'failure',
+    })) } }), response({ body: { workflow_runs: [{ ...run, run_attempt: 2 }] } })], accepted: true, requests: 2 },
+    { responses: [response({ body: { workflow_runs: Array.from({ length: 100 }, (_, id) => ({
+      ...run, id: id + 1,
+    })) } }), response({ body: { workflow_runs: [{ ...run, id: 101, conclusion: 'failure' }] } })], accepted: false, requests: 2 },
+  ])('bounds transient retries, refuses invalid evidence and consumes every page: %o', ({ responses, accepted, requests }) => {
     const directory = mkdtempSync(join(tmpdir(), 'release-ci-transport-'));
     try {
       const bin = join(directory, 'bin');
+      const counter = join(directory, 'counter');
+      const query = join(directory, 'query');
       mkdirSync(bin);
-      writeFileSync(join(directory, 'pages.json'), JSON.stringify(pages));
-      writeFileSync(join(bin, 'gh'), `#!/bin/sh\ncat "$CI_RUN_PAGES"\nexit "$CI_API_EXIT"\n`);
-      chmodSync(join(bin, 'gh'), 0o755);
+      writeFileSync(counter, '0');
+      writeFileSync(join(directory, 'responses.json'), JSON.stringify(responses));
+      writeFileSync(join(bin, 'curl'), [
+        '#!/bin/sh', 'set -eu',
+        String.raw`printf '%s\n' "$@" >> "$CI_QUERY"`,
+        'counter=$(cat "$CI_COUNTER")', 'counter=$((counter + 1))',
+        String.raw`printf '%s\n' "$counter" > "$CI_COUNTER"`,
+        'output=', 'while [ "$#" -gt 0 ]; do',
+        '  case "$1" in --output) output="$2"; shift 2 ;; *) shift ;; esac', 'done',
+        String.raw`jq -c --argjson index "$((counter - 1))" '.[$index] // last' "$CI_RESPONSES" > "$CI_RESPONSE"`,
+        String.raw`jq -r '.body | if type == "string" then . else tojson end' "$CI_RESPONSE" > "$output"`,
+        String.raw`jq -r '.status' "$CI_RESPONSE"`,
+        String.raw`exit "$(jq -r '.exit' "$CI_RESPONSE")"`, '',
+      ].join('\n'));
+      chmodSync(join(bin, 'curl'), 0o755);
       const result = spawnSync('bash', [join(import.meta.dirname, 'verify-release-ci.sh')], {
         encoding: 'utf8', env: {
           ...process.env, ...env, GH_TOKEN: 'test-token', RUNNER_TEMP: directory,
-          PATH: `${bin}:${process.env['PATH'] ?? ''}`,
-          CI_RUN_PAGES: join(directory, 'pages.json'), CI_API_EXIT: String(apiExit),
+          PATH: `${bin}:${process.env['PATH'] ?? ''}`, CI_QUERY: query, CI_COUNTER: counter,
+          CI_RESPONSES: join(directory, 'responses.json'), CI_RESPONSE: join(directory, 'response.json'),
         },
       });
       expect(result.status === 0, result.stderr).toBe(accepted);
+      expect(Number(readFileSync(counter, 'utf8'))).toBe(requests);
+      const argumentsUsed = readFileSync(query, 'utf8');
+      expect(argumentsUsed).toContain(`https://api.github.com/repos/owner/repo/actions/workflows/ci.yml/runs?head_sha=${sha}&event=push&per_page=100&page=1`);
+      expect(argumentsUsed.match(/^--max-time$/gm)).toHaveLength(requests);
+      expect(argumentsUsed).toContain('--max-time\n15\n');
+      expect(argumentsUsed).toContain('--connect-timeout\n5\n');
+      if (responses.length > 1 && requests === 2 && responses[0]?.status === '200' && responses[0]?.exit === 0) {
+        expect(argumentsUsed).toContain('&page=2');
+      }
       if (accepted) expect(result.stdout).toContain(`Accepted CI run 100 (https://github.com/owner/repo/actions/runs/100) for commit ${sha}`);
       else expect(result.stdout).not.toContain('Accepted CI run');
-      if (apiExit !== 0) {
+      if (!accepted && (responses[0]?.status !== '200' || responses[0]?.exit !== 0)) {
         expect(result.stderr).toContain(workflow);
         expect(result.stderr).toContain(sha);
       }

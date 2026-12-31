@@ -115,11 +115,14 @@ and nothing more while the owner fixes one part after the other; see
 
    If an existing run was cancelled, inspect its cancellation first. CI uses
    `cancel-in-progress`, so a newer push to `main` can cancel an older commit's
-   run. After confirming the cancellation, the owner can rerun that existing
-   CI run for the same SHA and wait for its newest attempt to finish with
-   `success`. A newer push can cancel it again. Never rerun an unexplained
-   failure merely to turn it green: investigate and fix the cause through a
-   reviewed change instead.
+   run. Only rerun CI when its SHA is still the current head of `main`, and
+   wait for the newest attempt to finish with `success` before starting a new
+   release run. If a newer push exists, wait for that newer commit's CI and
+   release the newer commit instead: release dispatch uses the head of `main`.
+   Rerunning an older commit's CI can cancel the newer commit's CI because
+   both use the same concurrency group. Never rerun an unexplained failure
+   merely to turn it green: investigate and fix the cause through a reviewed
+   change instead.
 
 3. The owner publishes the signed release only after that exact commit passes
    verification, then updates the deployed cluster manifest digest. Do not

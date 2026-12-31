@@ -29,7 +29,7 @@ if valid_input then
      | if $run == null then
          {failure: "\($workflow) (main push) is missing for commit \($evidence.sha)"}
        elif $run.conclusion == "cancelled" then
-         {failure: "CI (\($workflow)) for commit \($evidence.sha) was cancelled. Newer pushes to main cancel CI for earlier commits through the ci-refs/heads/main concurrency group. CI must be run again for this commit and complete successfully before it can be released."}
+         {failure: "CI (\($workflow)) for commit \($evidence.sha) was cancelled. Newer pushes to main cancel CI for earlier commits through the ci-refs/heads/main concurrency group. Only rerun CI if this commit is still the current main head, and wait for success. If main has advanced, release its newer commit after that commit's CI succeeds."}
        elif $run.status != "completed" or $run.conclusion != "success" then
          {failure: "\($workflow) (main push) is \($run.status)/\($run.conclusion // "no conclusion") for commit \($evidence.sha)"}
        else {accepted: $run} end]

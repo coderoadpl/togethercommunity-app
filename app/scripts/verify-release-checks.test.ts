@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,6 +24,9 @@ const apiMock = (override: (path: string) => unknown | undefined = () => undefin
   const path = String(url).replace('https://api.github.com/repos/owner/repo/', '');
   const payload = override(path);
   if (payload !== undefined) return Response.json(payload);
+  if (path.startsWith('actions/runs/100/attempts/')) {
+    return Response.json({ ...run, run_attempt: Number(path.split('/').at(-1)), conclusion: 'cancelled' });
+  }
   if (path.startsWith(`actions/workflows/ci.yml/runs?head_sha=${sha}&event=push&`)) {
     return Response.json({ workflow_runs: [run] });
   }
@@ -50,8 +54,29 @@ describe('release CI verification', () => {
     expect(verifyReleaseChecks(sha, workflows, [])).toEqual([`${workflow} (main push) is missing for commit ${sha}`]);
   });
 
-  it('accepts the latest green rerun after an older failed attempt', () => {
-    expect(verifyReleaseChecks(sha, workflows, [{ ...run, conclusion: 'failure' }, { ...run, run_attempt: 2 }])).toEqual([]);
+  it.each(['failure', 'timed_out', 'startup_failure', 'action_required', 'success', 'neutral', 'unknown', null])(
+    'refuses a green rerun after an earlier %s attempt', (conclusion) => {
+      const failures = verifyReleaseChecks(sha, workflows, [{ ...run, run_attempt: 2 }], [{ ...run, conclusion }]);
+      expect(failures[0]).toContain(`for commit ${sha} failed on attempt 1 and was rerun`);
+      expect(failures[0]).toContain('a rerun to green is not release evidence');
+    },
+  );
+
+  it('accepts a green rerun only after a completed cancelled attempt', () => {
+    expect(verifyReleaseChecks(sha, workflows, [{ ...run, run_attempt: 2 }], [{ ...run, conclusion: 'cancelled' }])).toEqual([]);
+  });
+
+  it('refuses missing, unfinished or mismatched earlier attempt evidence', () => {
+    for (const prior of [[], [{ ...run, status: 'in_progress', conclusion: 'cancelled' }],
+      [{ ...run, head_sha: otherSha, conclusion: 'cancelled' }]]) {
+      expect(verifyReleaseChecks(sha, workflows, [{ ...run, run_attempt: 2 }], prior)).toHaveLength(1);
+    }
+  });
+
+  it('refuses a green third attempt after cancellation and failure', () => {
+    expect(verifyReleaseChecks(sha, workflows, [{ ...run, run_attempt: 3 }], [
+      { ...run, conclusion: 'cancelled' }, { ...run, run_attempt: 2, conclusion: 'failure' },
+    ])[0]).toContain('failed on attempt 2 and was rerun');
   });
 
   it('refuses the latest red rerun after an older green attempt', () => {
@@ -188,11 +213,43 @@ describe('GitHub API verification', () => {
     await expect(verifyRelease(env, request)).rejects.toThrow(`${workflow} (main push) is missing for commit ${sha}`);
   });
 
+  it.each([
+    { conclusions: ['failure'], accepted: false },
+    { conclusions: ['timed_out'], accepted: false },
+    { conclusions: ['cancelled'], accepted: true },
+    { conclusions: ['cancelled', 'failure'], accepted: false },
+  ])('reads every earlier attempt before deciding a rerun: %o', async ({ conclusions, accepted }) => {
+    const request = apiMock((path) => {
+      if (path.startsWith('actions/workflows/')) return { workflow_runs: [{ ...run, run_attempt: conclusions.length + 1 }] };
+      if (path.startsWith('actions/runs/100/attempts/')) {
+        const number = Number(path.split('/').at(-1));
+        return { ...run, run_attempt: number, conclusion: conclusions[number - 1] };
+      }
+      return undefined;
+    });
+    if (accepted) await expect(verifyRelease(env, request)).resolves.toBe(sha);
+    else await expect(verifyRelease(env, request)).rejects.toThrow('a rerun to green is not release evidence');
+    expect(request.mock.calls.map(([url]) => String(url)).filter((url) => url.includes('/attempts/'))).toEqual(
+      conclusions.map((_, index) => `https://api.github.com/repos/owner/repo/actions/runs/100/attempts/${String(index + 1)}`),
+    );
+  });
+
+  it.each(['http', 'json', 'shape'])('refuses unreadable earlier attempts without retrying permanent errors: %s', async (failure) => {
+    const request = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).includes('actions/workflows/')) return Response.json({ workflow_runs: [{ ...run, run_attempt: 2 }] });
+      if (failure === 'http') return new Response('', { status: 403 });
+      if (failure === 'json') return new Response('{');
+      return Response.json({ ...run, conclusion: undefined });
+    });
+    await expect(verifyRelease(env, request)).rejects.toThrow('earlier attempt 1 could not be read');
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it('records the accepted run id, URL, SHA and latest attempt in the job summary', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'release-ci-summary-'));
     try {
       const summary = join(directory, 'summary.md');
-      const request = apiMock(() => ({ workflow_runs: [{ ...run, conclusion: 'failure' }, { ...run, run_attempt: 2 }] }));
+      const request = apiMock((path) => path.startsWith('actions/workflows/') ? { workflow_runs: [{ ...run, run_attempt: 2 }] } : undefined);
       await expect(verifyRelease({ ...env, GITHUB_STEP_SUMMARY: summary }, request)).resolves.toBe(sha);
       const content = readFileSync(summary, 'utf8');
       expect(content).toContain('[100](https://github.com/owner/repo/actions/runs/100)');
@@ -225,6 +282,42 @@ describe('GitHub API verification', () => {
 
 
 describe('pre-signing API transport', () => {
+  it('delivers authorization through a header file without exposing the token in any curl argument', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'release-ci-header-'));
+    const token = randomUUID();
+    try {
+      const bin = join(directory, 'bin');
+      const argumentsFile = join(directory, 'arguments');
+      const headerFile = join(directory, 'header');
+      mkdirSync(bin);
+      writeFileSync(join(directory, 'page.json'), JSON.stringify({ workflow_runs: [run] }));
+      writeFileSync(join(bin, 'curl'), [
+        '#!/bin/sh', 'set -eu', String.raw`printf '%s\0' "$@" > "$CURL_ARGUMENTS"`,
+        'while [ "$#" -gt 0 ]; do', '  case "$1" in',
+        '    --header)',
+        '      case "$2" in @*) cat "${2#@}" > "$CURL_HEADER" ;; esac',
+        '      shift 2 ;;',
+        '    --output) cp "$CI_PAGE" "$2"; shift 2 ;;',
+        '    *) shift ;;', '  esac', 'done', 'printf 200', '',
+      ].join('\n'));
+      chmodSync(join(bin, 'curl'), 0o755);
+      const result = spawnSync('bash', [join(import.meta.dirname, 'verify-release-ci.sh')], {
+        encoding: 'utf8', env: {
+          ...process.env, ...env, GH_TOKEN: token, RUNNER_TEMP: directory,
+          PATH: `${bin}:${process.env['PATH'] ?? ''}`, CI_PAGE: join(directory, 'page.json'),
+          CURL_ARGUMENTS: argumentsFile, CURL_HEADER: headerFile,
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const argumentsUsed = readFileSync(argumentsFile, 'utf8').split('\0').slice(0, -1);
+      expect(argumentsUsed.every((argument) => !argument.includes(token))).toBe(true);
+      expect(argumentsUsed.some((argument) => argument.startsWith('@/dev/fd/'))).toBe(true);
+      expect(readFileSync(headerFile, 'utf8')).toBe(`Authorization: Bearer ${token}\n`);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   const response = (overrides: { status?: string; exit?: number; body?: unknown } = {}) => ({
     status: '200', exit: 0, body: { workflow_runs: [run] }, ...overrides,
   });
@@ -246,11 +339,26 @@ describe('pre-signing API transport', () => {
     { responses: [response({ body: { workflow_runs: [] } })], accepted: false, requests: 1 },
     { responses: [response({ body: { workflow_runs: Array.from({ length: 100 }, (_, id) => ({
       ...run, id: id + 1, conclusion: 'failure',
-    })) } }), response({ body: { workflow_runs: [{ ...run, run_attempt: 2 }] } })], accepted: true, requests: 2 },
+    })) } }), response({ body: { workflow_runs: [{ ...run, run_attempt: 2 }] } }),
+      response({ body: { ...run, conclusion: 'cancelled' } })], accepted: true, requests: 3, pagination: true },
     { responses: [response({ body: { workflow_runs: Array.from({ length: 100 }, (_, id) => ({
       ...run, id: id + 1,
-    })) } }), response({ body: { workflow_runs: [{ ...run, id: 101, conclusion: 'failure' }] } })], accepted: false, requests: 2 },
-  ])('bounds transient retries, refuses invalid evidence and consumes every page: %o', ({ responses, accepted, requests }) => {
+    })) } }), response({ body: { workflow_runs: [{ ...run, id: 101, conclusion: 'failure' }] } })], accepted: false, requests: 2, pagination: true },
+    ...[
+      { conclusions: ['failure'], accepted: false },
+      { conclusions: ['timed_out'], accepted: false },
+      { conclusions: ['cancelled'], accepted: true },
+      { conclusions: ['cancelled', 'failure'], accepted: false },
+    ].map(({ conclusions, accepted }) => ({
+      responses: [response({ body: { workflow_runs: [{ ...run, run_attempt: conclusions.length + 1 }] } }),
+        ...conclusions.map((conclusion, index) => response({ body: { ...run, run_attempt: index + 1, conclusion } }))],
+      accepted, requests: conclusions.length + 1, history: true,
+    })),
+    { responses: [response({ body: { workflow_runs: [{ ...run, run_attempt: 2 }] } }), response({ status: '403' })], accepted: false, requests: 2, history: true },
+    { responses: [response({ body: { workflow_runs: [{ ...run, run_attempt: 2 }] } }), response({ body: '{' })], accepted: false, requests: 2, history: true },
+    { responses: [response({ body: { workflow_runs: [{ ...run, run_attempt: 2 }] } }), response({ body: { ...run, conclusion: undefined } })], accepted: false, requests: 2, history: true },
+  ])('bounds transient retries, refuses invalid evidence and consumes every page: %o', (fixture) => {
+    const { responses, accepted, requests } = fixture;
     const directory = mkdtempSync(join(tmpdir(), 'release-ci-transport-'));
     try {
       const bin = join(directory, 'bin');
@@ -286,8 +394,10 @@ describe('pre-signing API transport', () => {
       expect(argumentsUsed.match(/^--max-time$/gm)).toHaveLength(requests);
       expect(argumentsUsed).toContain('--max-time\n15\n');
       expect(argumentsUsed).toContain('--connect-timeout\n5\n');
-      if (responses.length > 1 && requests === 2 && responses[0]?.status === '200' && responses[0]?.exit === 0) {
-        expect(argumentsUsed).toContain('&page=2');
+      if ('pagination' in fixture) expect(argumentsUsed).toContain('&page=2');
+      if ('history' in fixture) {
+        expect(argumentsUsed).toContain('/actions/runs/100/attempts/1');
+        if (!accepted) expect(result.stderr).toContain('attempt');
       }
       if (accepted) expect(result.stdout).toContain(`Accepted CI run 100 (https://github.com/owner/repo/actions/runs/100) for commit ${sha}`);
       else expect(result.stdout).not.toContain('Accepted CI run');

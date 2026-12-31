@@ -124,6 +124,7 @@ jobs:
           }
           assert_verified_commit
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          ci_token="$GHCR_TOKEN"
           unset GHCR_TOKEN
           tag="release-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-${GITHUB_SHA}"
           docker buildx build --file app/Dockerfile --platform linux/amd64 --push \
@@ -161,7 +162,7 @@ jobs:
           kubectl kustomize "$release/flux" >/dev/null
           kubectl kustomize "$release/k8s/overlays/prod" >/dev/null
           assert_verified_commit
-          GH_TOKEN="${{ github.token }}" bash app/scripts/verify-release-ci.sh
+          GH_TOKEN="$ci_token" bash app/scripts/verify-release-ci.sh
           cosign sign --yes "$APP_IMAGE@$app"
           cosign sign --yes "$EDGE_IMAGE@$edge"
           cosign sign --yes "$BACKUP_IMAGE@$backup"

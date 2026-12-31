@@ -35,6 +35,11 @@ Production is promoted through a pull request from `staging` to `main`.
    `success`. Check that exact commit, not the latest branch run. The release
    verifier refuses immediately when CI is missing or unfinished; it does not
    wait. For a missing or cancelled run, follow [the recovery below](#recovery-the-merge-commit-is-on-main-but-nothing-ran).
+   For a rerun, both release checks read every earlier attempt of that exact
+   CI run. Each must be completed with `cancelled`; an earlier failure, timeout,
+   unknown result, unfinished attempt or unreadable history refuses the release.
+   Rerunning failed CI to obtain success is not release evidence. Both checks
+   use the repository's shared `jq` filter and require `jq` on `PATH`.
    The owner then dispatches `.github/workflows/release-production.yml` on `main`
    with `edge_mode=default` and approves its protected signing environment. The
    workflow publishes signed app and edge images and a signed release artifact;

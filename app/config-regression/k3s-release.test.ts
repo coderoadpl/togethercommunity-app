@@ -893,10 +893,14 @@ describe('release verification workflow', () => {
     expect(publish?.env?.['GH_TOKEN']).toBeUndefined();
     for (const step of publish?.steps ?? []) expect(step.env?.['GH_TOKEN']).toBeUndefined();
     const signing = publish?.steps.find(({ run: command }) => command?.includes('cosign sign'))?.run ?? '';
-    expect(signing).toContain('assert_verified_commit\nGH_TOKEN="${{ github.token }}" bash app/scripts/verify-release-ci.sh\ncosign sign');
+    expect(signing).toContain('assert_verified_commit\nGH_TOKEN="$ci_token" bash app/scripts/verify-release-ci.sh\ncosign sign');
     expect(signing.split('\n').filter((line) => line.includes('GH_TOKEN')))
-      .toEqual(['GH_TOKEN="${{ github.token }}" bash app/scripts/verify-release-ci.sh']);
-    expect(signing).toContain('unset GHCR_TOKEN\n');
+      .toEqual(['GH_TOKEN="$ci_token" bash app/scripts/verify-release-ci.sh']);
+    expect(signing).not.toMatch(/\$\{\{[^}]*token[^}]*\}\}/i);
+    expect(signing.split('\n').filter((line) => line.includes('ci_token'))).toEqual([
+      'ci_token="$GHCR_TOKEN"', 'GH_TOKEN="$ci_token" bash app/scripts/verify-release-ci.sh',
+    ]);
+    expect(signing).toContain('ci_token="$GHCR_TOKEN"\nunset GHCR_TOKEN\n');
     expect(signing.indexOf('unset GHCR_TOKEN\n')).toBeLessThan(signing.indexOf('docker buildx build'));
 
     expect(signing.match(/^assert_verified_commit$/gm)).toHaveLength(2);
@@ -911,9 +915,11 @@ describe('release verification workflow', () => {
     const workflow = z.object({ env: z.record(z.string()), jobs: z.object({ publish: z.object({
       steps: z.array(z.object({ run: z.string().optional() })),
     }) }) }).parse(parse(readFileSync(join(repo, '.github/workflows/release-production.yml'), 'utf8')));
-    const signing = (workflow.jobs.publish.steps.find(({ run: command }) => command?.includes('cosign sign'))?.run ?? '')
-      .replaceAll('${{ github.token }}', 'test-token');
+    const signing = workflow.jobs.publish.steps.find(({ run: command }) => command?.includes('cosign sign'))?.run ?? '';
     const initialEnd = signing.indexOf('assert_verified_commit\n') + 'assert_verified_commit\n'.length;
+    const captureStart = signing.indexOf('ci_token="$GHCR_TOKEN"\n');
+    const captureEnd = signing.indexOf('unset GHCR_TOKEN\n', captureStart) + 'unset GHCR_TOKEN\n'.length;
+    expect(captureStart).toBeGreaterThan(initialEnd);
     const firstSignature = signing.indexOf('cosign sign');
     const recheckStart = signing.lastIndexOf('assert_verified_commit\n', firstSignature);
     const signatureEnd = signing.indexOf('\n', firstSignature);
@@ -935,22 +941,27 @@ describe('release verification workflow', () => {
       };
       await expect(verifyRelease(verificationEnv, async () => Response.json({ workflow_runs: [greenRun] }))).resolves.toBe(sha);
       writeFileSync(pages, JSON.stringify({ workflow_runs: [greenRun, { ...greenRun, run_attempt: 2, status, conclusion }] }));
+      writeFileSync(join(directory, 'prior.json'), JSON.stringify({ ...greenRun, conclusion: 'cancelled' }));
       writeFileSync(join(bin, 'curl'), [
-        '#!/bin/sh', 'set -eu', String.raw`printf '%s\n' "$@" > "$CI_QUERY"`,
+        '#!/bin/sh', 'set -eu', String.raw`printf '%s\n' "$@" >> "$CI_QUERY"`,
         'while [ "$#" -gt 0 ]; do',
-        '  case "$1" in --output) cp "$CI_RUN_PAGES" "$2"; shift 2 ;; *) shift ;; esac',
-        'done', 'printf 200', '',
+        '  case "$1" in --output) output="$2"; shift 2 ;; *) request="$1"; shift ;; esac',
+        'done', 'case "$request" in',
+        '  */attempts/1) cp "$CI_PRIOR_ATTEMPT" "$output" ;;',
+        '  *) cp "$CI_RUN_PAGES" "$output" ;;', 'esac', 'printf 200', '',
       ].join('\n'));
       chmodSync(join(bin, 'curl'), 0o755);
       const result = spawnSync('bash', ['--noprofile', '--norc', '-c', [
         `git() { printf '%s\\n' "$GITHUB_SHA"; }`,
-        'cosign() { [ -z "$GH_TOKEN" ]; printf signed > "$SIGNATURE_MARKER"; }',
-        signing.slice(0, initialEnd), signing.slice(recheckStart, signatureEnd),
+        "cosign() { bash -c '[ -z \"${GH_TOKEN+x}\" ] && [ -z \"${ci_token+x}\" ] && [ -z \"${GHCR_TOKEN+x}\" ]'; printf signed > \"$SIGNATURE_MARKER\"; }",
+        signing.slice(0, initialEnd), signing.slice(captureStart, captureEnd),
+        "bash -c '[ -z \"${GH_TOKEN+x}\" ] && [ -z \"${ci_token+x}\" ] && [ -z \"${GHCR_TOKEN+x}\" ]'",
+        signing.slice(recheckStart, signatureEnd),
       ].join('\n')], {
         cwd: repo, encoding: 'utf8', env: {
-          ...process.env, ...verificationEnv, GH_TOKEN: '', VERIFIED_SHA: sha,
+          ...process.env, ...verificationEnv, GH_TOKEN: undefined, GITHUB_TOKEN: undefined, GHCR_TOKEN: 'test-token', VERIFIED_SHA: sha,
           PATH: `${bin}:${process.env['PATH'] ?? ''}`, RUNNER_TEMP: directory,
-          CI_RUN_PAGES: pages, CI_QUERY: query, SIGNATURE_MARKER: marker,
+          CI_RUN_PAGES: pages, CI_PRIOR_ATTEMPT: join(directory, 'prior.json'), CI_QUERY: query, SIGNATURE_MARKER: marker,
           APP_IMAGE: 'synthetic-image', app: `sha256:${'a'.repeat(64)}`,
         },
       });
